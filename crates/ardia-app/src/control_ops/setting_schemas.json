@@ -27,6 +27,15 @@
   "synced": false
  },
  {
+  "key": "restoreTabsUnloaded",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": false
+ },
+ {
   "key": "separateDownloadFolders",
   "schema": {
    "type": "boolean"
@@ -71,6 +80,9 @@
      },
      "url": {
       "type": "string"
+     },
+     "brandColor": {
+      "type": "string"
      }
     },
     "required": [
@@ -84,6 +96,42 @@
   "default": [],
   "writable": false,
   "why": "customSearchEngines is set with search.add, search.update and search.remove",
+  "synced": true
+ },
+ {
+  "key": "customSiteSearches",
+  "schema": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "keyword": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "brandColor": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "keyword",
+     "url"
+    ]
+   }
+  },
+  "default": [],
+  "writable": false,
+  "why": "customSiteSearches is set with search.addSite, search.updateSite and search.removeSite",
   "synced": true
  },
  {
@@ -145,6 +193,15 @@
  },
  {
   "key": "commandBarHistory",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "commandBarSwitchToTab",
   "schema": {
    "type": "boolean"
   },
@@ -323,6 +380,19 @@
   "synced": true
  },
  {
+  "key": "tabSwitcherProfiles",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "current",
+    "all"
+   ]
+  },
+  "default": "current",
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "tabSwitcherView",
   "schema": {
    "type": "string",
@@ -333,15 +403,6 @@
    ]
   },
   "default": "thumbnails",
-  "writable": true,
-  "synced": true
- },
- {
-  "key": "keepTopAppsRunning",
-  "schema": {
-   "type": "boolean"
-  },
-  "default": false,
   "writable": true,
   "synced": true
  },
@@ -460,6 +521,20 @@
    ]
   },
   "default": "peek",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "switchToExistingTab",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "off",
+    "sameWindow",
+    "everywhere"
+   ]
+  },
+  "default": "off",
   "writable": true,
   "synced": true
  },
@@ -645,6 +720,66 @@
   "synced": true
  },
  {
+  "key": "pipCaptionSize",
+  "schema": {
+   "type": "integer",
+   "minimum": 75,
+   "maximum": 140
+  },
+  "default": 100,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionOpacity",
+  "schema": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 100
+  },
+  "default": 76,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionWeight",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "regular",
+    "medium",
+    "bold"
+   ]
+  },
+  "default": "medium",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionPosition",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "top",
+    "bottom"
+   ]
+  },
+  "default": "bottom",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionLines",
+  "schema": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 3
+  },
+  "default": 2,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "playingNowAcrossProfiles",
   "schema": {
    "type": "boolean"
@@ -670,6 +805,28 @@
   "default": true,
   "writable": true,
   "synced": true
+ },
+ {
+  "key": "defaultPageZoom",
+  "schema": {
+   "type": "number",
+   "enum": [
+    0.5,
+    0.67,
+    0.75,
+    0.8,
+    0.9,
+    1,
+    1.1,
+    1.25,
+    1.5,
+    1.75,
+    2
+   ]
+  },
+  "default": 1,
+  "writable": true,
+  "synced": false
  },
  {
   "key": "blockAutoplayEverywhere",
@@ -785,13 +942,36 @@
   "synced": false
  },
  {
-  "key": "sidebarTextSize",
+  "key": "language",
   "schema": {
    "type": "string",
    "enum": [
-    "default",
-    "large",
-    "larger"
+    "system",
+    "en",
+    "zh-Hans"
+   ]
+  },
+  "default": "system",
+  "writable": true,
+  "synced": false
+ },
+ {
+  "key": "sidebarTextSize",
+  "schema": {
+   "anyOf": [
+    {
+     "type": "string",
+     "enum": [
+      "default",
+      "large",
+      "larger"
+     ]
+    },
+    {
+     "type": "integer",
+     "minimum": 11,
+     "maximum": 20
+    }
    ]
   },
   "default": "default",
@@ -881,6 +1061,15 @@
   "default": 0.8,
   "writable": true,
   "synced": true
+ },
+ {
+  "key": "appIconTintWithTheme",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": false
  },
  {
   "key": "fadeUnloadedTabs",
@@ -1042,9 +1231,29 @@
   "schema": {
    "type": "boolean"
   },
-  "default": false,
+  "default": true,
   "writable": false,
   "why": "cliControl is set with nothing: the ardia command can't switch its own control",
+  "synced": false
+ },
+ {
+  "key": "cliPrivateWindows",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": false,
+  "why": "cliPrivateWindows is set with nothing: a program can't let itself into private windows",
+  "synced": false
+ },
+ {
+  "key": "cliRemoteControl",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": false,
+  "why": "cliRemoteControl is set with nothing: a program can't enable remote control on its own",
   "synced": false
  },
  {
@@ -1055,15 +1264,6 @@
   "default": true,
   "writable": false,
   "why": "showCliPill is set with nothing: the ardia command can't hide its own control pill",
-  "synced": true
- },
- {
-  "key": "compactCliPill",
-  "schema": {
-   "type": "boolean"
-  },
-  "default": false,
-  "writable": true,
   "synced": true
  },
  {
@@ -1099,6 +1299,16 @@
   "synced": false
  },
  {
+  "key": "copyUrlHintsShown",
+  "schema": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "default": 0,
+  "writable": true,
+  "synced": false
+ },
+ {
   "key": "appearance",
   "schema": {
    "type": "string",
@@ -1109,6 +1319,27 @@
    ]
   },
   "default": "auto",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "adaptiveDarkMode",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "adaptiveDarkModeSites",
+  "schema": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "boolean"
+   }
+  },
+  "default": {},
   "writable": true,
   "synced": true
  },
@@ -1157,6 +1388,21 @@
    ]
   },
   "default": "hover",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "addressBarAction",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "copyLink",
+    "bookmark",
+    "share",
+    "findOnPage"
+   ]
+  },
+  "default": "copyLink",
   "writable": true,
   "synced": true
  },
@@ -1235,6 +1481,24 @@
   "synced": true
  },
  {
+  "key": "dragWindowFromAnySite",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "slidingTabHighlight",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "commandBarPlacement",
   "schema": {
    "type": "string",
@@ -1252,7 +1516,7 @@
   "key": "commandBarStart",
   "schema": {
    "type": "object",
-   "description": "What a new tab's command bar (⌘T) lists before you type. Set by plugins in config.json; there is no Settings row.",
+   "description": "What a new tab's command bar (⌘T) lists before you type.",
    "additionalProperties": false,
    "properties": {
     "openTabs": {
@@ -1261,11 +1525,11 @@
      "properties": {
       "hidePinned": {
        "type": "boolean",
-       "description": "Leave out pinned tabs (the sidebar's pinned rows)."
+       "description": "Leave out pinned tab rows when commandBarShowPinned is unset."
       },
       "hideTopApps": {
        "type": "boolean",
-       "description": "Leave out Top Apps (the pinned tiles)."
+       "description": "Leave out Top Apps (the pinned tiles) in Expanded."
       },
       "limit": {
        "type": "integer",
@@ -1280,6 +1544,33 @@
   "default": {},
   "writable": true,
   "synced": false
+ },
+ {
+  "key": "newTabCommandBar",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "expanded",
+    "compact"
+   ],
+   "description": "How the new tab command bar opens before you type."
+  },
+  "default": "expanded",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "commandBarShowPinned",
+  "schema": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "description": "Show pinned tab rows before typing. Null follows commandBarStart or the layout default."
+  },
+  "default": null,
+  "writable": true,
+  "synced": true
  },
  {
   "key": "pressMotion",
@@ -1395,6 +1686,24 @@
   "synced": true
  },
  {
+  "key": "mouseGestures",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "middleClickAutoscroll",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "openLinksInLittleArdia",
   "schema": {
    "type": "boolean"
@@ -1402,6 +1711,15 @@
   "default": true,
   "writable": true,
   "synced": false
+ },
+ {
+  "key": "openLinksInApps",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
  },
  {
   "key": "littleArdiaOpensNewTabLinks",

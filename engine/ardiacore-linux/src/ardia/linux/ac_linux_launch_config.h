@@ -9,6 +9,10 @@
 #include "base/files/file_path.h"
 #include "base/values.h"
 
+namespace base {
+class CommandLine;
+}
+
 namespace ardiacore {
 
 struct LinuxPackageInfo {
@@ -37,9 +41,15 @@ struct LinuxDesktopEnvironment {
   std::optional<std::string> autostart_directory;
   std::vector<std::string> application_directories;
   std::vector<std::string> search_path;
+  std::string current_desktop;
 };
 
+void CaptureLinuxLaunchArgs();
 void InitializeLinuxLaunchConfig();
+
+void MergeLinuxFeatures(base::CommandLine* command_line,
+                        std::string_view list,
+                        std::string_view features);
 
 std::optional<std::string> WellFormedLinuxVersion(std::string_view text);
 
@@ -48,6 +58,12 @@ const LinuxPackageInfo& LinuxPackage();
 const LinuxCliEnvironment& LinuxCli();
 
 const LinuxDesktopEnvironment& LinuxDesktop();
+
+bool LinuxAppLibraryMode();
+
+const std::vector<std::string>& LinuxLaunchArgs();
+
+base::FilePath LinuxAppLibraryPath();
 
 base::FilePath LinuxConfigFolder(const base::FilePath& user_data_directory);
 

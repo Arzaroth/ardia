@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,7 +6,6 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
 use ardia_state::actions::Topics;
-use ardia_state::bookmarks::BookmarkNode;
 use ardia_state::{BrowserState, Interest, TabId, WindowId};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -56,6 +55,8 @@ pub const EVENTS: &[&str] = &[
     "permission.prompted",
     "password.prompted",
     "menu.opened",
+    "challenge.shown",
+    "challenge.cleared",
 ];
 
 const NAMED_ONLY: &[&str] = &[
@@ -67,6 +68,8 @@ const NAMED_ONLY: &[&str] = &[
     "system.wake",
     "user.idle",
     "user.active",
+    "challenge.shown",
+    "challenge.cleared",
 ];
 
 const MIN_IDLE_SECONDS: i64 = 60;
@@ -202,12 +205,16 @@ pub fn write_permitted(
     permit: &(dyn Fn() -> bool + Send + Sync),
     line: &str,
 ) -> bool {
+    let mut framed = Vec::with_capacity(line.len() + 1);
+    framed.extend_from_slice(line.as_bytes());
+    framed.push(b'\n');
     let mut stream = writer.lock();
     if !permit() {
         ardia_telemetry::counts::count("cli_socket_lines_withheld");
         return false;
     }
-    writeln!(stream, "{line}")
+    stream
+        .write_all(&framed)
         .and_then(|()| stream.flush())
         .is_ok()
 }
@@ -224,13 +231,62 @@ struct IdleRecord {
     restored_at: Option<i64>,
 }
 
+struct EventSnapshot {
+    tabs: Arc<ardia_state::state::TabMap>,
+    windows: Arc<ardia_state::state::WindowMap>,
+    window_order: Arc<Vec<WindowId>>,
+    focus_order: Arc<Vec<WindowId>>,
+    splits: Arc<ardia_state::state::SplitMap>,
+    profiles: Arc<ardia_state::state::ProfileMap>,
+    profile_order: Arc<Vec<ardia_state::ProfileId>>,
+    settings: Arc<ardia_state::settings::Settings>,
+    downloads: Arc<ardia_state::downloads::DownloadList>,
+    bookmarks: Option<Arc<bookmarks::Baseline>>,
+}
+
+impl EventSnapshot {
+    fn capture(state: &BrowserState, bookmarks: Option<Arc<bookmarks::Baseline>>) -> Self {
+        Self {
+            tabs: Arc::clone(&state.tabs),
+            windows: Arc::clone(&state.windows),
+            window_order: Arc::clone(&state.window_order),
+            focus_order: Arc::clone(&state.focus_order),
+            splits: Arc::clone(&state.splits),
+            profiles: Arc::clone(&state.profiles),
+            profile_order: Arc::clone(&state.profile_order),
+            settings: Arc::clone(&state.settings),
+            downloads: Arc::clone(&state.downloads),
+            bookmarks,
+        }
+    }
+
+    fn view(&self) -> BrowserState {
+        static EMPTY: std::sync::LazyLock<BrowserState> =
+            std::sync::LazyLock::new(BrowserState::default);
+        let mut state = EMPTY.clone();
+        state.tabs = Arc::clone(&self.tabs);
+        state.windows = Arc::clone(&self.windows);
+        state.window_order = Arc::clone(&self.window_order);
+        state.focus_order = Arc::clone(&self.focus_order);
+        state.splits = Arc::clone(&self.splits);
+        state.profiles = Arc::clone(&self.profiles);
+        state.profile_order = Arc::clone(&self.profile_order);
+        state.settings = Arc::clone(&self.settings);
+        state.downloads = Arc::clone(&self.downloads);
+        if let Some(bookmarks) = &self.bookmarks {
+            state.bookmarks = bookmarks.view();
+        }
+        state
+    }
+}
+
 #[derive(Default)]
 struct Book {
     writers: HashMap<u64, (Writer, Permit)>,
     queues: HashMap<u64, Queue>,
     subs: HashMap<u64, Subscription>,
     watching: Option<ardia_state::Subscription>,
-    prev: Option<Arc<BrowserState>>,
+    prev: Option<EventSnapshot>,
     idle: HashMap<i64, HashMap<TabId, IdleRecord>>,
     touched: HashMap<TabId, i64>,
     commits: HashMap<TabId, Commit>,
@@ -325,6 +381,11 @@ pub fn closed(connection: u64) {
             .retain(|(listed, _), _| *listed != connection);
         book.launch_sent.remove(&connection);
         book.subs.remove(&connection);
+        if !wants(book, "bookmarks.changed")
+            && let Some(prev) = &mut book.prev
+        {
+            prev.bookmarks = None;
+        }
         book.subs.is_empty()
     });
     refresh_user_idle();
@@ -340,6 +401,11 @@ pub fn retire_connection(connection: u64) {
             .retain(|(listed, _), _| *listed != connection);
         book.launch_sent.remove(&connection);
         book.subs.remove(&connection);
+        if !wants(book, "bookmarks.changed")
+            && let Some(prev) = &mut book.prev
+        {
+            prev.bookmarks = None;
+        }
         book.subs.is_empty()
     });
     refresh_user_idle();
@@ -369,14 +435,10 @@ const SYSTEM_SIGNALS: &[&str] = &[
 ];
 
 pub fn stop_all() {
-    let plugin = crate::plugins::service::is_plugin_connection;
     let watching = with_book(|book| {
-        book.subs.retain(|c, _| plugin(*c));
-        book.queues.retain(|c, _| plugin(*c));
-        book.pending_replay.retain(|(c, _), _| plugin(*c));
-        if !book.subs.is_empty() {
-            return None;
-        }
+        book.subs.clear();
+        book.queues.clear();
+        book.pending_replay.clear();
         book.idle.clear();
         book.prev = None;
         book.watching.take()
@@ -435,17 +497,21 @@ pub fn event_line(name: &str, time: i64, data: &Value) -> String {
     json!({ "event": name, "time": time, "data": { "truncated": true } }).to_string()
 }
 
+fn minimized_url(url: &str) -> String {
+    url.split(['?', '#']).next().unwrap_or_default().to_owned()
+}
+
 pub fn redacted(data: &Value) -> Value {
     let mut out = data.clone();
     if let Some(fields) = out.as_object_mut() {
         if let Some(Value::String(url)) = fields.get("url") {
-            let short = crate::plugins::workspace::minimized_url(url);
+            let short = minimized_url(url);
             fields.insert("url".into(), Value::String(short));
         }
         if let Some(Value::Array(urls)) = fields.get_mut("urls") {
             for url in urls.iter_mut() {
                 if let Value::String(text) = url {
-                    *text = crate::plugins::workspace::minimized_url(text);
+                    *text = minimized_url(text);
                 }
             }
         }
@@ -511,14 +577,6 @@ fn deliver_to(book: &mut Book, connection: u64, name: &'static str, data: &Value
     } else {
         event_line(name, time, &redacted(data))
     };
-    if crate::plugins::service::is_plugin_connection(connection) {
-        if let Some((writer, permit)) = book.writers.get(&connection)
-            && permit()
-        {
-            let _ = writeln!(writer.lock(), "{line}");
-        }
-        return;
-    }
     let Some(queue) = queue_for(book, connection) else {
         return;
     };
@@ -542,6 +600,22 @@ fn broadcast(book: &mut Book, events: Vec<(&'static str, Value)>) {
             deliver_to(book, *connection, name, data, time);
         }
     }
+}
+
+pub fn note_challenge(tab: &TabId, name: &'static str, extra: Value) {
+    with_book(|book| {
+        if !wants(book, name) {
+            return;
+        }
+        let Some(state) = book.prev.as_ref().map(EventSnapshot::view) else {
+            return;
+        };
+        if !eligible_tab(&state, tab.as_str()) {
+            return;
+        }
+        let data = merged(tab_data(&state, tab.as_str()), extra);
+        broadcast(book, vec![(name, data)]);
+    });
 }
 
 pub fn emit(name: &'static str, data: Value) {
@@ -577,13 +651,6 @@ pub fn send_line(connection: u64, line: String) -> bool {
             }
         }
     })
-}
-
-pub fn deliver_now(connection: u64, name: &'static str, data: Value) {
-    with_book(|book| {
-        let time = ardia_state::store::now_ms();
-        deliver_to(book, connection, name, &data, time);
-    });
 }
 
 fn shown_url(url: &str) -> String {
@@ -1398,7 +1465,7 @@ pub fn diff(
             }
         }
     }
-    if !Arc::ptr_eq(&prev.bookmarks, &next.bookmarks) {
+    if wanted("bookmarks.changed") && !Arc::ptr_eq(&prev.bookmarks, &next.bookmarks) {
         for data in bookmark_changes(prev, next) {
             send("bookmarks.changed", data);
         }
@@ -1406,112 +1473,8 @@ pub fn diff(
     out
 }
 
-const MAX_BOOKMARK_IDS: usize = 1000;
-
-fn same_bookmark(a: &BookmarkNode, b: &BookmarkNode) -> bool {
-    match (a, b) {
-        (
-            BookmarkNode::Url {
-                title: ta,
-                parent_id: pa,
-                url: ua,
-                ..
-            },
-            BookmarkNode::Url {
-                title: tb,
-                parent_id: pb,
-                url: ub,
-                ..
-            },
-        ) => ta == tb && pa == pb && ua == ub,
-        (
-            BookmarkNode::Folder {
-                title: ta,
-                parent_id: pa,
-                children: ca,
-                ..
-            },
-            BookmarkNode::Folder {
-                title: tb,
-                parent_id: pb,
-                children: cb,
-                ..
-            },
-        ) => ta == tb && pa == pb && ca == cb,
-        _ => false,
-    }
-}
-
-fn bookmark_owners(state: &BrowserState, key: &str) -> Vec<String> {
-    state
-        .profile_order
-        .iter()
-        .filter(|p| !p.is_incognito() && state.engine_profile(p) == key)
-        .map(|p| p.to_string())
-        .collect()
-}
-
-pub fn bookmark_changes(prev: &BrowserState, next: &BrowserState) -> Vec<Value> {
-    let mut by_profile: Vec<(String, [Vec<String>; 3])> = Vec::new();
-    let mut note = |owners: &[String], bucket: usize, id: &str| {
-        for owner in owners {
-            let slot = match by_profile.iter().position(|(p, _)| p == owner) {
-                Some(at) => at,
-                None => {
-                    by_profile.push((owner.clone(), Default::default()));
-                    by_profile.len() - 1
-                }
-            };
-            by_profile[slot].1[bucket].push(id.to_owned());
-        }
-    };
-    for (key, tree) in next.bookmarks.iter() {
-        let before = prev.bookmarks.get(key);
-        if before.is_some_and(|b| Arc::ptr_eq(b, tree)) {
-            continue;
-        }
-        let owners = bookmark_owners(next, key);
-        let loaded_before = before.is_some();
-        for node in tree.nodes() {
-            match before.and_then(|b| b.get(node.id().as_str())) {
-                None if loaded_before => note(&owners, 0, node.id().as_str()),
-                None => {}
-                Some(was) if !same_bookmark(was, node) => note(&owners, 1, node.id().as_str()),
-                Some(_) => {}
-            }
-        }
-        if let Some(before) = before {
-            for node in before.nodes() {
-                if tree.get(node.id().as_str()).is_none() {
-                    note(&owners, 2, node.id().as_str());
-                }
-            }
-        }
-    }
-    for (key, tree) in prev.bookmarks.iter() {
-        if next.bookmarks.contains_key(key) {
-            continue;
-        }
-        let owners = bookmark_owners(prev, key);
-        for node in tree.nodes() {
-            note(&owners, 2, node.id().as_str());
-        }
-    }
-    let capped =
-        |ids: &[String]| -> Vec<String> { ids.iter().take(MAX_BOOKMARK_IDS).cloned().collect() };
-    by_profile
-        .into_iter()
-        .map(|(profile, [added, changed, removed])| {
-            json!({
-                "profile": profile,
-                "count": added.len() + changed.len() + removed.len(),
-                "added": capped(&added),
-                "changed": capped(&changed),
-                "removed": capped(&removed),
-            })
-        })
-        .collect()
-}
+mod bookmarks;
+pub use bookmarks::bookmark_changes;
 
 fn shown_tabs(state: &BrowserState) -> HashSet<TabId> {
     crate::menu_bridge::focused_window(state)
@@ -1614,7 +1577,13 @@ fn idle_needs(book: &Book) -> BTreeSet<i64> {
 
 fn on_update(state: &Arc<BrowserState>) {
     with_book(|book| {
-        let prev = book.prev.replace(Arc::clone(state));
+        let bookmarks = wants(book, "bookmarks.changed").then(|| {
+            bookmarks::Baseline::capture(
+                state,
+                book.prev.as_ref().and_then(|p| p.bookmarks.as_ref()),
+            )
+        });
+        let prev = book.prev.replace(EventSnapshot::capture(state, bookmarks));
         if prev
             .as_ref()
             .is_some_and(|p| !Arc::ptr_eq(&p.tabs, &state.tabs))
@@ -1630,7 +1599,7 @@ fn on_update(state: &Arc<BrowserState>) {
         let mut events = match prev {
             Some(prev) => {
                 let wanted = |name: &str| wants(book, name);
-                diff(&prev, state, &wanted)
+                diff(&prev.view(), state, &wanted)
             }
             None => Vec::new(),
         };
@@ -1762,8 +1731,12 @@ impl AppCoordinator {
                     });
                 }
             }
-            if book.prev.is_none() {
-                book.prev = Some(Arc::clone(&state));
+            let bookmarks = wants(book, "bookmarks.changed");
+            let prev = book
+                .prev
+                .get_or_insert_with(|| EventSnapshot::capture(&state, None));
+            if bookmarks != prev.bookmarks.is_some() {
+                prev.bookmarks = bookmarks.then(|| bookmarks::Baseline::capture(&state, None));
             }
             !book.subs.is_empty() && book.watching.is_none()
         });
@@ -1787,6 +1760,7 @@ impl AppCoordinator {
         if with_book(|book| !book.idle.is_empty()) {
             start_idle_thread(self);
         }
+        crate::control_ops::challenge::watch(self);
         if SYSTEM_SIGNALS.iter().any(|name| sub.events.contains(name)) {
             crate::control_signals::start();
         }
@@ -1824,23 +1798,19 @@ const MAX_UNBOUND_COMMITS: usize = 4;
 
 pub(crate) type Seen = (ardia_engine::EngineEvent, ardia_engine::TabInfo);
 
-pub(crate) type UnboundCommits = std::collections::VecDeque<(
+pub(crate) type UnboundCommits = ardia_engine::recent::Recent<
     ardia_engine::EngineTabId,
-    Vec<crate::counted::Counted<Seen>>,
-)>;
+    VecDeque<crate::counted::Counted<Seen>>,
+    MAX_UNBOUND_TABS,
+>;
 
 fn stash_seen(unbound: &mut UnboundCommits, tab: ardia_engine::EngineTabId, seen: Seen) {
-    if let Some((_, events)) = unbound.iter_mut().find(|(t, _)| *t == tab) {
-        if events.len() >= MAX_UNBOUND_COMMITS {
-            events.remove(0);
-        }
-        events.push(crate::counted::Counted::new(seen));
-        return;
+    let seen = crate::counted::Counted::new(seen);
+    if let Some(events) = unbound.get_mut(&tab) {
+        ardia_engine::recent::push_capped::<_, MAX_UNBOUND_COMMITS>(events, seen);
+    } else {
+        unbound.insert(tab, VecDeque::from([seen]));
     }
-    if unbound.len() >= MAX_UNBOUND_TABS {
-        unbound.pop_front();
-    }
-    unbound.push_back((tab, vec![crate::counted::Counted::new(seen)]));
 }
 
 fn reported_after_pages(event: &ardia_engine::EngineEvent) -> bool {
@@ -1863,10 +1833,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_unbound_commits(&self, tab: ardia_engine::EngineTabId) {
-        self.bridge
-            .lock()
-            .unbound_commits
-            .retain(|(t, _)| *t != tab);
+        self.bridge.lock().unbound_commits.remove(&tab);
     }
 
     pub(crate) fn note_control_event_after_pages(
@@ -1891,13 +1858,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn replay_unbound_commits(&self, tab: ardia_engine::EngineTabId) {
-        let events = {
-            let unbound = &mut self.bridge.lock().unbound_commits;
-            let at = unbound.iter().position(|(t, _)| *t == tab);
-            at.and_then(|at| unbound.remove(at))
-                .map(|(_, events)| events)
-                .unwrap_or_default()
-        };
+        let events = self
+            .bridge
+            .lock()
+            .unbound_commits
+            .remove(&tab)
+            .unwrap_or_default();
         let Some(state_tab) = self.state_tab(tab) else {
             return;
         };
@@ -1951,6 +1917,9 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::DocumentCommitted { tab } => {
+                if let Some(state_tab) = self.state_tab(*tab) {
+                    crate::control_ops::challenge::navigated(&state_tab);
+                }
                 if !wanted("tab.navigated") && !wanted("page.error") {
                     return;
                 }
@@ -2263,7 +2232,6 @@ mod tests {
     ) -> (Arc<AppCoordinator>, Arc<Mutex<Vec<u8>>>, std::path::PathBuf) {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         use ardia_state::ids::IdGen;
-        use ardia_state::persistence::session::{LoadOptions, SessionData};
 
         let data = std::env::temp_dir().join(format!("w122-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
@@ -2280,13 +2248,9 @@ mod tests {
             approvals.to_value().to_string(),
         )
         .expect("approvals");
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("w122"),
-        ));
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "w122",
+        )));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = AppCoordinator::new(
             store,
@@ -2297,6 +2261,8 @@ mod tests {
                 ..crate::coordinator::CoordinatorConfig::default()
             },
         );
+        let held = Instant::now();
+        app.set_clock(move || held);
         app.set_waker(|| {});
         app.start();
         for _ in 0..12 {
@@ -2399,12 +2365,333 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    fn a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
+        on: &str,
+        no_opinion: Value,
+        connection: u64,
+    ) {
+        use ardia_state::actions::Action;
+        use ardia_state::windows::WindowKind;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": on, "match": ["*://private.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let (app, buffer, data) = hooked_app(&format!("private-{on}"), &hooks, connection);
+        let private = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("private window")
+            .window
+            .expect("window id");
+        app.open_url("https://private.test/page");
+        let lines = wait_for(&buffer, &app, |l| {
+            l.iter().any(|v| v.get("decide").is_some())
+        });
+        let decide = lines
+            .iter()
+            .find(|v| v.get("decide").is_some())
+            .cloned()
+            .expect("asked");
+        app.dispatch_action(Action::CloseWindow { window: private })
+            .expect("closed");
+        for _ in 0..8 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        crate::control_decide::answer(
+            connection,
+            &json!({"decide": decide["decide"], "answer": no_opinion}),
+        )
+        .expect("answered");
+        let _ = wait_for(&buffer, &app, |_| false);
+        let state = app.store().snapshot();
+        let opened: Vec<_> = state
+            .tabs
+            .values()
+            .filter(|t| t.url == "https://private.test/page")
+            .collect();
+        assert_eq!(opened.len(), 1, "{on}");
+        let tab = opened[0];
+        assert_eq!(
+            state.windows[&tab.window_id].kind,
+            WindowKind::Incognito,
+            "{on}"
+        );
+        assert_eq!(
+            tab.profile_id.incognito_original(),
+            ardia_state::ProfileId::default_profile(),
+            "{on}"
+        );
+        assert_eq!(little_ardia_windows(&app), 0, "{on}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    fn the_last_window_closing_waits_for_a_link_a_hook_still_holds(
+        on: &str,
+        refuse: Value,
+        connections: [u64; 2],
+    ) {
+        use crate::coordinator::ShellEffect;
+        use ardia_state::actions::Action;
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": on, "match": ["*://ask.test/*"], "run": ["/bin/cat"]}
+        ]});
+        for (opens, answer, connection) in [
+            (true, Value::Null, connections[0]),
+            (false, refuse, connections[1]),
+        ] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let (app, buffer, data) =
+                hooked_app(&format!("last-window-{on}-{opens}"), &hooks, connection);
+            app.open_url("https://ask.test/page");
+            let lines = wait_for(&buffer, &app, |l| {
+                l.iter().any(|v| v.get("decide").is_some())
+            });
+            let decide = lines
+                .iter()
+                .find(|v| v.get("decide").is_some())
+                .cloned()
+                .expect("asked");
+            for window in app.store().snapshot().window_order.iter().cloned() {
+                app.dispatch_quietly(Action::CloseWindow { window });
+            }
+            assert!(app.store().snapshot().windows.is_empty());
+            app.take_effects();
+
+            app.quit_if_no_window_is_left();
+            assert!(
+                !app.take_effects().contains(&ShellEffect::Quit),
+                "{on}: the link may still open a window"
+            );
+
+            crate::control_decide::answer(
+                connection,
+                &json!({"decide": decide["decide"], "answer": answer}),
+            )
+            .expect("answered");
+            let _ = wait_for(&buffer, &app, |_| !app.links_wait_on_hooks());
+            assert_eq!(
+                opened_urls(&app),
+                if opens {
+                    vec!["https://ask.test/page"]
+                } else {
+                    Vec::new()
+                },
+                "{on}"
+            );
+            assert!(
+                app.take_effects().contains(&ShellEffect::WindowsRanOut),
+                "{on}: the held check runs again once the link is settled"
+            );
+            app.quit_if_no_window_is_left();
+            assert_eq!(
+                app.take_effects().contains(&ShellEffect::Quit),
+                !opens,
+                "{on}: Ardia quits only if the link opened nothing"
+            );
+            let _ = std::fs::remove_dir_all(&data);
+        }
+    }
+
+    #[test]
+    fn the_last_window_closing_waits_for_a_link_link_opening_still_holds() {
+        the_last_window_closing_waits_for_a_link_a_hook_still_holds(
+            "link.opening",
+            json!({"drop": true}),
+            [4_122_021, 4_122_022],
+        );
+    }
+
+    #[test]
+    fn the_last_window_closing_waits_for_a_link_tab_opening_still_holds() {
+        the_last_window_closing_waits_for_a_link_a_hook_still_holds(
+            "tab.opening",
+            json!({"cancel": true}),
+            [4_122_023, 4_122_024],
+        );
+    }
+
+    #[test]
+    fn a_hook_that_never_answers_or_goes_away_cannot_hold_the_quit_forever() {
+        use crate::coordinator::ShellEffect;
+        use ardia_state::actions::Action;
+        let hooks = json!({"hooks": [
+            {"name": "Gate", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]},
+            {"name": "Ask", "on": "link.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let asked = |event: &'static str| {
+            move |lines: &[Value]| {
+                lines
+                    .iter()
+                    .any(|v| v.get("decide").is_some() && v["event"] == event)
+            }
+        };
+        for (hook_goes_away, connection) in [(false, 4_122_025), (true, 4_122_026)] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let (app, buffer, data) = hooked_app(
+                &format!("last-window-silent-{hook_goes_away}"),
+                &hooks,
+                connection,
+            );
+            let past_deadline = |app: &AppCoordinator| {
+                let later = app.clock_now() + Duration::from_secs(1);
+                app.set_clock(move || later);
+            };
+            app.open_url("https://ask.test/page");
+            assert!(asked("tab.opening")(&wait_for(
+                &buffer,
+                &app,
+                asked("tab.opening")
+            )));
+            for window in app.store().snapshot().window_order.iter().cloned() {
+                app.dispatch_quietly(Action::CloseWindow { window });
+            }
+            app.take_effects();
+            app.quit_if_no_window_is_left();
+            assert!(!app.take_effects().contains(&ShellEffect::Quit));
+
+            if hook_goes_away {
+                closed(connection);
+            } else {
+                past_deadline(&app);
+                assert!(asked("link.opening")(&wait_for(
+                    &buffer,
+                    &app,
+                    asked("link.opening")
+                )));
+                past_deadline(&app);
+            }
+            let _ = wait_for(&buffer, &app, |_| !app.links_wait_on_hooks());
+            assert!(
+                !app.links_wait_on_hooks(),
+                "hook_goes_away={hook_goes_away}: the link settles without an answer"
+            );
+            assert_eq!(opened_urls(&app), vec!["https://ask.test/page"]);
+            assert!(
+                app.take_effects().contains(&ShellEffect::WindowsRanOut),
+                "hook_goes_away={hook_goes_away}: the held check runs again"
+            );
+            app.quit_if_no_window_is_left();
+            assert!(!app.take_effects().contains(&ShellEffect::Quit));
+
+            for window in app.store().snapshot().window_order.iter().cloned() {
+                app.dispatch_quietly(Action::CloseWindow { window });
+            }
+            app.quit_if_no_window_is_left();
+            assert!(
+                app.take_effects().contains(&ShellEffect::Quit),
+                "hook_goes_away={hook_goes_away}: nothing is left holding the quit"
+            );
+            let _ = std::fs::remove_dir_all(&data);
+        }
+    }
+
+    #[test]
+    fn a_batch_waiting_on_a_hook_shares_one_new_incognito_window_after_its_window_closes() {
+        use ardia_state::actions::Action;
+        use ardia_state::windows::WindowKind;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let connection = 4_122_013;
+        let (app, buffer, data) = hooked_app("private-batch", &hooks, connection);
+        let private = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("private window")
+            .window
+            .expect("window id");
+        app.queue_urls(
+            [
+                "https://ask.test/first",
+                "https://free.test/second",
+                "https://free.test/third",
+            ]
+            .map(str::to_owned),
+        );
+        let lines = wait_for(&buffer, &app, |l| {
+            l.iter().any(|v| v.get("decide").is_some())
+        });
+        let decide = lines
+            .iter()
+            .find(|v| v.get("decide").is_some())
+            .cloned()
+            .expect("asked");
+        app.dispatch_action(Action::CloseWindow {
+            window: private.clone(),
+        })
+        .expect("closed");
+        for _ in 0..8 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        crate::control_decide::answer(
+            connection,
+            &json!({"decide": decide["decide"], "answer": {}}),
+        )
+        .expect("answered");
+        let _ = wait_for(&buffer, &app, |_| false);
+        let state = app.store().snapshot();
+        let private_windows: Vec<_> = state
+            .windows
+            .values()
+            .filter(|w| w.kind == WindowKind::Incognito)
+            .collect();
+        assert_eq!(private_windows.len(), 1, "one Incognito window takes over");
+        let replacement = private_windows[0];
+        assert_ne!(replacement.id, private);
+        let urls: Vec<&str> = replacement
+            .tab_ids
+            .iter()
+            .map(|t| state.tabs[t].url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://ask.test/first",
+                "https://free.test/second",
+                "https://free.test/third"
+            ]
+        );
+        assert_eq!(little_ardia_windows(&app), 0);
+        assert_eq!(opened_urls(&app).len(), 3, "{:?}", opened_urls(&app));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_link_waiting_on_tab_opening_stays_incognito_after_its_window_closes() {
+        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
+            "tab.opening",
+            json!({}),
+            4_122_011,
+        );
+    }
+
+    #[test]
+    fn a_link_waiting_on_link_opening_stays_incognito_after_its_window_closes() {
+        a_link_waiting_on_a_hook_stays_incognito_after_its_window_closes(
+            "link.opening",
+            Value::Null,
+            4_122_012,
+        );
+    }
+
     #[test]
     fn a_batch_waiting_on_a_hook_still_opens_in_its_order() {
         let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         use ardia_state::ids::IdGen;
-        use ardia_state::persistence::session::{LoadOptions, SessionData};
 
         let data = std::env::temp_dir().join(format!("w122-batch-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
@@ -2424,13 +2711,9 @@ mod tests {
             approvals.to_value().to_string(),
         )
         .expect("approvals");
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("w122"),
-        ));
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "w122",
+        )));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = AppCoordinator::new(
             store,
@@ -2441,6 +2724,8 @@ mod tests {
                 ..crate::coordinator::CoordinatorConfig::default()
             },
         );
+        let held = Instant::now();
+        app.set_clock(move || held);
         app.set_waker(|| {});
         app.start();
         for _ in 0..12 {
@@ -2502,7 +2787,6 @@ mod tests {
         use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine, PasswordPrompt};
         use ardia_state::actions::{Action, NewTab};
         use ardia_state::ids::IdGen;
-        use ardia_state::persistence::session::{LoadOptions, SessionData};
 
         let data = std::env::temp_dir().join(format!("w49-control-events-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
@@ -2523,13 +2807,7 @@ mod tests {
             approvals.to_value().to_string(),
         )
         .expect("approvals");
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("w49"),
-        ));
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch("w49")));
         let engine = Arc::new(MockBrowserEngine::started());
         let dyn_engine: Arc<dyn BrowserEngine> = engine.clone();
         let app = AppCoordinator::new(
@@ -2541,6 +2819,8 @@ mod tests {
                 ..crate::coordinator::CoordinatorConfig::default()
             },
         );
+        let held = Instant::now();
+        app.set_clock(move || held);
         app.set_waker(|| {});
         app.start();
         for _ in 0..12 {

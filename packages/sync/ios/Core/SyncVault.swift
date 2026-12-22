@@ -111,17 +111,29 @@ public final class SyncVault {
     return id
   }
 
+  public func write(scope: String, payload: Data, notAfterMs: Double?, now: () -> Date = Date.init) throws -> String? {
+    let id = SyncKeys.newFileId()
+    do {
+      try write(scope: scope, payload: payload, fileId: id, notAfterMs: notAfterMs, now: now)
+      return id
+    } catch is WriteExpired {
+      return nil
+    }
+  }
+
+  private struct WriteExpired: Error {}
+
   public struct ChainMissing: Error {
     public init() {}
   }
 
-  func write(scope: String, payload: Data, fileId id: String) throws {
+  func write(scope: String, payload: Data, fileId id: String, notAfterMs: Double? = nil, now: () -> Date = Date.init) throws {
     let sealed = try keys.seal(payload, scopeTag: try keys.scopeTag(scope), fileId: id)
     let directory = try scopeURL(scope)
     guard chainExists() else { throw ChainMissing() }
     do {
-      try place(sealed, in: directory, id: id)
-    } catch where !(error is SyncCoordination.TimedOut) && !chainExists() {
+      try place(sealed, in: directory, id: id, notAfterMs: notAfterMs, now: now)
+    } catch where !(error is SyncCoordination.TimedOut) && !(error is WriteExpired) && !chainExists() {
       throw ChainMissing()
     }
   }
@@ -131,7 +143,7 @@ public final class SyncVault {
     return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
   }
 
-  private func place(_ sealed: Data, in directory: URL, id: String) throws {
+  private func place(_ sealed: Data, in directory: URL, id: String, notAfterMs: Double?, now: () -> Date) throws {
     if !isDirectory(directory) {
       do {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -143,6 +155,7 @@ public final class SyncVault {
     let temporary = staging.appendingPathComponent(id)
     try sealed.write(to: temporary)
     try coordinate(writing: destination, options: .forReplacing) { url in
+      if let notAfterMs, now().timeIntervalSince1970 * 1000 >= notAfterMs { throw WriteExpired() }
       try self.fileManager.moveItem(at: temporary, to: url)
     }
   }
@@ -260,13 +273,18 @@ public final class SyncCoordination: @unchecked Sendable {
     public init() {}
   }
 
+  public typealias Schedule = @Sendable (TimeInterval, DispatchWorkItem) -> Void
+  public static let afterDelay: Schedule = { delay, work in DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: work) }
+
   public let timeout: TimeInterval
+  private let schedule: Schedule
   private let lock = NSLock()
   private var active: [ObjectIdentifier: NSFileCoordinator] = [:]
   private var cancelled = false
 
-  public init(timeout: TimeInterval) {
+  public init(timeout: TimeInterval, schedule: @escaping Schedule = SyncCoordination.afterDelay) {
     self.timeout = timeout
+    self.schedule = schedule
   }
 
   public func cancelAll() {
@@ -276,6 +294,8 @@ public final class SyncCoordination: @unchecked Sendable {
     }
     for coordinator in running { coordinator.cancel() }
   }
+
+  public var isCancelled: Bool { lock.withLock { cancelled } }
 
   public func resume() {
     lock.withLock { cancelled = false }
@@ -350,7 +370,7 @@ public final class SyncCoordination: @unchecked Sendable {
       }
       if expire { coordinator.cancel() }
     }
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
+    schedule(timeout, timer)
     body(coordinator) { [lock] in
       lock.withLock { () -> Bool in
         guard !attempt.expired, !self.cancelled else { return false }

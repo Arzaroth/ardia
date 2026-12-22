@@ -3,14 +3,14 @@ use crate::{
     BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, Decorations, DisplayId,
     DrawPhase, Drawable, Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global,
     InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformTextSystem, Point, Render, Result,
-    SharedString, Size, SystemNotification, SystemNotificationResponse, Task, TestDispatcher,
-    TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem, VisualContext, Window,
-    WindowBounds, WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode,
+    MouseMoveEvent, MouseUpEvent, Observation, Pixels, Platform, PlatformTextSystem, Point, Render,
+    Result, SharedString, Size, SystemNotification, SystemNotificationResponse, Task,
+    TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem, VisualContext,
+    Window, WindowBounds, WindowHandle, WindowOptions, WindowVisibility, app::GpuiMode,
     window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
-use futures::{Stream, StreamExt, channel::oneshot};
+use futures::{StreamExt, channel::oneshot};
 
 use std::{
     cell::RefCell, future::Future, ops::Deref, path::PathBuf, rc::Rc, sync::Arc, time::Duration,
@@ -39,10 +39,10 @@ pub struct TestAppContext {
     pub foreground_executor: ForegroundExecutor,
     #[doc(hidden)]
     pub dispatcher: TestDispatcher,
-    test_platform: Rc<TestPlatform>,
-    text_system: Arc<TextSystem>,
-    fn_name: Option<&'static str>,
-    on_quit: Rc<RefCell<Vec<Box<dyn FnOnce() + 'static>>>>,
+    pub(crate) test_platform: Rc<TestPlatform>,
+    pub(crate) text_system: Arc<TextSystem>,
+    pub(crate) fn_name: Option<&'static str>,
+    pub(crate) on_quit: Rc<RefCell<Vec<Box<dyn FnOnce() + 'static>>>>,
     #[doc(hidden)]
     pub app: Rc<AppCell>,
 }
@@ -709,43 +709,71 @@ impl TestAppContext {
         self.test_window(window).hit_test_native_view(position)
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_native_view_focused(&self, window: AnyWindowHandle, id: crate::NativeViewId) {
+        self.test_window(window).simulate_native_view_focused(id);
+    }
+
+    #[allow(missing_docs)]
+    pub fn simulate_key_down_before_native_view(
+        &self,
+        window: AnyWindowHandle,
+        event: crate::KeyDownEvent,
+    ) -> bool {
+        self.test_window(window)
+            .simulate_key_down_before_native_view(event)
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_woken_native_views(
+        &self,
+        window: AnyWindowHandle,
+    ) -> Vec<(crate::NativeViewId, crate::NativeViewId)> {
+        self.test_window(window).take_woken_native_views()
+    }
+
+    #[allow(missing_docs)]
+    pub fn revealed_native_views(&self, window: AnyWindowHandle) -> Vec<crate::NativeViewId> {
+        self.test_window(window).revealed_native_views()
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_refuses_native_view_wakes(&self, window: AnyWindowHandle, refuses: bool) {
+        self.test_window(window)
+            .set_refuses_native_view_wakes(refuses);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_native_view_placements_shown(&self, window: AnyWindowHandle, shown: bool) {
+        self.test_window(window)
+            .set_native_view_placements_shown(shown);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_shades_foreign_windows(&self, window: AnyWindowHandle, shades: bool) {
+        self.test_window(window).set_shades_foreign_windows(shades);
+    }
+
     /// Returns a stream of notifications whenever the Entity is updated.
-    pub fn notifications<T: 'static>(
-        &mut self,
-        entity: &Entity<T>,
-    ) -> impl Stream<Item = ()> + use<T> {
-        let (tx, rx) = futures::channel::mpsc::unbounded();
-        self.update(|cx| {
-            cx.observe(entity, {
-                let tx = tx.clone();
-                move |_, _| {
-                    let _ = tx.unbounded_send(());
-                }
-            })
-            .detach();
-            cx.observe_release(entity, move |_, _| tx.close_channel())
-                .detach()
-        });
-        rx
+    pub fn notifications<T: 'static>(&mut self, entity: &Entity<T>) -> Observation<()> {
+        crate::observe(entity, self)
     }
 
     /// Returns a stream of events emitted by the given Entity.
     pub fn events<Evt, T: 'static + EventEmitter<Evt>>(
         &mut self,
         entity: &Entity<T>,
-    ) -> futures::channel::mpsc::UnboundedReceiver<Evt>
+    ) -> Observation<Evt>
     where
         Evt: 'static + Clone,
     {
-        let (tx, rx) = futures::channel::mpsc::unbounded();
-        entity
-            .update(self, |_, cx: &mut Context<T>| {
-                cx.subscribe(entity, move |_entity, _handle, event, _cx| {
-                    let _ = tx.unbounded_send(event.clone());
-                })
+        let (tx, rx) = async_channel::unbounded();
+        let subscription = self.update(|cx| {
+            cx.subscribe(entity, move |_, event: &Evt, _| {
+                let _ = tx.try_send(event.clone());
             })
-            .detach();
-        rx
+        });
+        Observation::new(rx, subscription)
     }
 
     /// Runs until the given condition becomes true. (Prefer `run_until_parked` if you
@@ -967,6 +995,11 @@ impl VisualTestContext {
         self.cx.test_window(self.window).0.lock().deep_color
     }
 
+    #[allow(missing_docs)]
+    pub fn window_kind(&mut self) -> crate::WindowKind {
+        self.cx.test_window(self.window).0.lock().kind.clone()
+    }
+
     /// Read the document path off the window (set by `Window#set_document_path`)
     pub fn document_path(&mut self) -> Option<std::path::PathBuf> {
         self.cx
@@ -1090,6 +1123,49 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    #[allow(missing_docs)]
+    pub fn titlebar_double_clicks(&self) -> usize {
+        self.cx.test_window(self.window).titlebar_double_clicks()
+    }
+
+    #[allow(missing_docs)]
+    pub fn window_control_under_mouse(&self) -> Option<crate::WindowControlArea> {
+        self.cx.test_window(self.window).hit_test_window_control()
+    }
+
+    #[allow(missing_docs)]
+    pub fn window_minimizes(&self) -> usize {
+        self.cx.test_window(self.window).minimizes()
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_window_menu(&self) -> Option<crate::Point<crate::Pixels>> {
+        self.cx.test_window(self.window).take_window_menu()
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_window_controls(&self, controls: crate::WindowControls) {
+        self.cx
+            .test_window(self.window)
+            .set_window_controls(controls)
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_window_resize_edges(&self) -> Vec<crate::ResizeEdge> {
+        self.cx.test_window(self.window).take_resize_edges()
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_window_moves(&self) -> Vec<crate::WindowMoveRequest> {
+        self.cx.test_window(self.window).take_window_moves()
+    }
+
+    #[allow(missing_docs)]
+    pub fn titlebar_double_click_counter(&self) -> impl Fn() -> usize + 'static {
+        let window = self.cx.test_window(self.window);
+        move || window.titlebar_double_clicks()
+    }
+
     /// Returns the bounds of the element with the given debug selector.
     ///
     /// Returns `None` in builds without `debug_assertions`, which don't record
@@ -1111,6 +1187,7 @@ impl VisualTestContext {
         self.update(|window, cx| {
             let arena_scope = ElementArenaScope::enter(&cx.element_arena);
 
+            crate::fast::retained::draw_outside_frames(window);
             window.invalidator.set_phase(DrawPhase::Prepaint);
             let mut element = Drawable::new(f(window, cx));
             element.layout_as_root(space.into(), window, cx);
@@ -1135,6 +1212,17 @@ impl VisualTestContext {
         self.test_window(self.window)
             .simulate_input(event.to_platform_input());
         self.background_executor.run_until_parked();
+    }
+
+    #[allow(missing_docs)]
+    pub fn accept_external_drags(&self) {
+        self.test_window(self.window)
+            .set_start_external_drag_result(true);
+    }
+
+    #[allow(missing_docs)]
+    pub fn external_drag_files(&self) -> Vec<(PathBuf, bool)> {
+        self.test_window(self.window).external_drag_files()
     }
 
     /// Simulates the user blurring the window.
@@ -1352,12 +1440,95 @@ impl AnyWindowHandle {
 #[cfg(test)]
 mod tests {
     use crate::{
-        PathPromptOptions, SystemNotification, SystemNotificationAction,
-        SystemNotificationResponse, TestAppContext,
+        AppContext as _, EventEmitter, PathPromptOptions, SystemNotification,
+        SystemNotificationAction, SystemNotificationResponse, TestAppContext,
     };
+    use futures::{FutureExt as _, StreamExt as _, stream::FusedStream as _};
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    struct StreamEmitter;
+    impl EventEmitter<u32> for StreamEmitter {}
+
+    #[gpui::test]
+    fn entity_streams_unsubscribe_on_drop(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| StreamEmitter);
+        drop(cx.notifications(&entity));
+        drop(cx.events(&entity));
+
+        cx.read(|app| {
+            let id = entity.entity_id();
+            let observers = app.observers.remove(&id).into_iter().count();
+            let release_listeners = app.release_listeners.remove(&id).into_iter().count();
+            let event_listeners = app.event_listeners.remove(&id).into_iter().count();
+            assert_eq!((observers, release_listeners, event_listeners), (0, 0, 0));
+        });
+    }
+
+    #[gpui::test]
+    fn entity_streams_unsubscribe_when_condition_is_cancelled(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| StreamEmitter);
+        let condition = cx.condition(&entity, |_, _| false);
+        assert_eq!(condition.now_or_never(), None);
+        cx.read(|app| {
+            let id = entity.entity_id();
+            assert_eq!(app.observers.remove(&id).into_iter().count(), 0);
+            assert_eq!(app.release_listeners.remove(&id).into_iter().count(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn entity_streams_do_not_access_the_emitter(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| StreamEmitter);
+        cx.app.borrow_mut().entities.push_access_scope();
+        let mut events = cx.events(&entity);
+        let accessed = cx.app.borrow_mut().entities.pop_access_scope();
+        assert!(accessed.is_empty());
+        entity.update(cx, |_, cx| cx.emit(1));
+        assert_eq!(events.next().now_or_never(), Some(Some(1)));
+    }
+
+    #[gpui::test]
+    fn entity_streams_drain_on_release(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| StreamEmitter);
+        let mut notifications = cx.notifications(&entity);
+        let mut events = cx.events(&entity);
+        entity.update(cx, |_, cx| {
+            cx.notify();
+            cx.emit(1);
+            cx.emit(2);
+        });
+        drop(entity);
+        cx.update(|_| ());
+
+        assert!(!events.is_terminated());
+        assert_eq!(notifications.next().now_or_never(), Some(Some(())));
+        assert_eq!(notifications.next().now_or_never(), Some(None));
+        assert_eq!(events.next().now_or_never(), Some(Some(1)));
+        assert_eq!(events.next().now_or_never(), Some(Some(2)));
+        assert_eq!(events.next().now_or_never(), Some(None));
+        assert!(events.is_terminated());
+    }
+
+    #[test]
+    fn entity_streams_drain_on_app_drop() {
+        let mut cx = TestAppContext::single();
+        let entity = cx.new(|_| StreamEmitter);
+        let mut notifications = cx.notifications(&entity);
+        let mut events = cx.events(&entity);
+        entity.update(&mut cx, |_, cx| {
+            cx.notify();
+            cx.emit(1);
+        });
+        drop(entity);
+        drop(cx);
+
+        assert_eq!(notifications.next().now_or_never(), Some(Some(())));
+        assert_eq!(notifications.next().now_or_never(), Some(None));
+        assert_eq!(events.next().now_or_never(), Some(Some(1)));
+        assert_eq!(events.next().now_or_never(), Some(None));
+    }
 
     #[gpui::test]
     fn test_mobile_lifecycle_subscriptions(cx: &mut TestAppContext) {

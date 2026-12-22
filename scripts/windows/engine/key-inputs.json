@@ -2,7 +2,7 @@
   "series": "engine/patches/series",
   "series_win": "scripts/windows/engine/series-win",
   "win_patches": "scripts/windows/engine/patches",
-  "series_tags": ["all", "mac", "win"],
+  "series_tags": ["all", "win"],
   "trees": [
     "engine/chromium/src",
     "engine/ardiacore-desktop/src",
@@ -12,11 +12,14 @@
     "scripts/windows/engine"
   ],
   "files": [
+    "engine/pgo-profiles.json",
     "engine/patches/series.py",
     "scripts/windows/engine/inputs/EngineApi.h",
     "engine/ardiacore/src/ardia/core/ac_hooks.h",
     "engine/ardiacore/src/ardia/core/ac_content_hooks.h",
     "engine/ardiacore/src/ardia/core/ac_host_visibility.h",
+    "engine/ardiacore/src/ardia/core/ac_windowless_page.h",
+    "engine/ardiacore/src/ardia/core/ardia_page_snapshot.h",
     "engine/ardiacore/src/ardia/core/ac_launch_switches.cc",
     "engine/ardiacore/src/ardia/core/ac_launch_switches.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_document_reducer.cc",
@@ -52,7 +55,8 @@
   "excluded": [
     "engine/patches/build/tests",
     "scripts/windows/engine/check_inputs.py",
-    "scripts/windows/engine/prebuilt.json"
+    "scripts/windows/engine/prebuilt.json",
+    "scripts/windows/engine/syntax_check.py"
   ],
-  "excluded_patterns": ["scripts/windows/engine/*_test.py"]
+  "excluded_patterns": ["scripts/windows/engine/*_test.py", "scripts/windows/engine/accepted-*.txt"]
 }

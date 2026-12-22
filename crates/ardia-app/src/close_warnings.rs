@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 
 use ardia_state::actions::Action;
 use ardia_state::group_names::{Member, group_label};
@@ -8,9 +7,14 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use futures::channel::oneshot;
-use serde_json::json;
 
 use crate::coordinator::AppCoordinator;
+
+mod dialog_test;
+mod membership;
+use crate::platform::close_warnings as platform;
+
+pub use dialog_test::{read_pick, test_answer};
 
 pub const MIN_WINDOW_TABS: usize = 2;
 pub const QUIT_TITLE: &str = "Are you sure you want to quit Ardia?";
@@ -20,6 +24,10 @@ pub const QUIT_ASK_AGAIN: &str = "Don't ask again";
 pub const MOVE_ASK_AGAIN: &str = "Don't warn me again";
 pub const MOVE_MESSAGE: &str = "Moving tabs between profiles could result in some data being lost.";
 pub const CANCEL: &str = "Cancel";
+
+pub(crate) fn quit_question_tag(attempt: u64) -> String {
+    format!("quit-question-{attempt}")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WarningKind {
@@ -61,21 +69,22 @@ pub struct Warning {
 pub struct WarningAnswer {
     pub confirmed: bool,
     pub suppressed: bool,
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Default)]
 pub struct WarningAsk(std::sync::Arc<std::sync::atomic::AtomicU64>);
 
-const NO_SHEET: u64 = u64::MAX;
+pub(crate) const NO_SHEET: u64 = u64::MAX;
 
 impl WarningAsk {
-    fn showing(&self, request: Option<u64>) {
+    pub(crate) fn showing(&self, request: Option<u64>) {
         self.0
             .store(request.unwrap_or(0), std::sync::atomic::Ordering::Release);
     }
 
-    fn had_none(&self) {
-        self.0.store(NO_SHEET, std::sync::atomic::Ordering::Release);
+    pub(crate) fn had_none(&self) {
+        self.showing(Some(NO_SHEET));
     }
 
     fn request(&self) -> u64 {
@@ -87,24 +96,49 @@ impl WarningAsk {
     }
 
     pub fn take_away(&self) -> bool {
-        let request = self.request();
-        #[cfg(target_os = "macos")]
-        {
-            request != 0
-                && request != NO_SHEET
-                && ardia_engine::macos::dialogs::Alert::take_away(request).is_ok()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = request;
-            false
-        }
+        platform::take_away(self.request())
     }
 }
 
 thread_local! {
     static CONFIRMED: Cell<bool> = const { Cell::new(false) };
     static ASKING: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    static CAPTURE_WARNINGS: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    static PENDING_WARNING_REPLIES: std::cell::RefCell<Vec<oneshot::Sender<WarningAnswer>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) struct WarningCaptureGuard;
+
+#[cfg(test)]
+impl WarningCaptureGuard {
+    pub(crate) fn new() -> Self {
+        CAPTURE_WARNINGS.with(|flag| flag.set(true));
+        PENDING_WARNING_REPLIES.with(|replies| replies.borrow_mut().clear());
+        Self
+    }
+
+    pub(crate) fn take_reply(&self) -> Option<oneshot::Sender<WarningAnswer>> {
+        PENDING_WARNING_REPLIES.with(|replies| {
+            let mut replies = replies.borrow_mut();
+            if replies.is_empty() {
+                None
+            } else {
+                Some(replies.remove(0))
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for WarningCaptureGuard {
+    fn drop(&mut self) {
+        CAPTURE_WARNINGS.with(|flag| flag.set(false));
+        PENDING_WARNING_REPLIES.with(|replies| replies.borrow_mut().clear());
+    }
 }
 
 pub fn without_warnings<R>(run: impl FnOnce() -> R) -> R {
@@ -313,7 +347,7 @@ fn group_warning(state: &BrowserState, group: &str) -> Option<Warning> {
         },
         confirm: "Close Group".to_owned(),
         suppression: ASK_AGAIN,
-        closing: Vec::new(),
+        closing: membership::group_members(&g.tab_ids),
     })
 }
 
@@ -365,7 +399,7 @@ fn group_move_warning(
         message: MOVE_MESSAGE.to_owned(),
         confirm: "Move Group".to_owned(),
         suppression: MOVE_ASK_AGAIN,
-        closing: Vec::new(),
+        closing: membership::group_members(&g.tab_ids),
     })
 }
 
@@ -393,7 +427,7 @@ pub fn closes_unnamed_tabs(
         return false;
     };
     warning_for(state, &next, action)
-        .is_some_and(|fresh| fresh.closing.iter().any(|tab| !named.contains(tab)))
+        .is_some_and(|fresh| membership::has_unnamed(named, &fresh.closing))
 }
 
 pub fn home_after_declined_move(
@@ -422,43 +456,6 @@ pub fn quit_warning(state: &BrowserState) -> Option<Warning> {
     })
 }
 
-pub fn read_pick(pick: &str) -> WarningAnswer {
-    let words: Vec<&str> = pick
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|w| !w.is_empty())
-        .collect();
-    WarningAnswer {
-        confirmed: words.contains(&"confirm"),
-        suppressed: words.contains(&"suppress"),
-    }
-}
-
-pub fn test_answer(warning: &Warning, file: &Path) -> Option<WarningAnswer> {
-    let dump = json!({
-        "kind": "confirm",
-        "warning": warning.kind.setting(),
-        "title": warning.title,
-        "message": warning.message,
-        "confirmTitle": warning.confirm,
-        "cancelTitle": CANCEL,
-        "suppression": warning.suppression,
-        "windowId": warning.window.as_ref().map(|w| w.as_str()),
-    });
-    if let Ok(bytes) = serde_json::to_vec_pretty(&dump) {
-        let staged = file.with_extension("json.tmp");
-        if std::fs::write(&staged, bytes).is_ok() {
-            let _ = std::fs::rename(&staged, file);
-        }
-    }
-    let mut pick_name = file.as_os_str().to_owned();
-    pick_name.push(".pick");
-    let pick_file = PathBuf::from(pick_name);
-    let pick = std::fs::read_to_string(&pick_file).ok();
-    let _ = std::fs::remove_file(&pick_file);
-    pick.map(|pick| read_pick(&pick))
-}
-
 impl AppCoordinator {
     pub fn ask_warning(&self, warning: &Warning) -> oneshot::Receiver<WarningAnswer> {
         self.ask_warning_with(warning, false).0
@@ -469,8 +466,22 @@ impl AppCoordinator {
         warning: &Warning,
         sheet_only: bool,
     ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
+        self.ask_dismissable_warning(warning, sheet_only, None)
+    }
+
+    pub(crate) fn ask_dismissable_warning(
+        &self,
+        warning: &Warning,
+        sheet_only: bool,
+        dismissable_as: Option<String>,
+    ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
         let ask = WarningAsk::default();
         let (answer, reply) = oneshot::channel();
+        #[cfg(test)]
+        if CAPTURE_WARNINGS.with(Cell::get) {
+            PENDING_WARNING_REPLIES.with(|replies| replies.borrow_mut().push(answer));
+            return (reply, ask);
+        }
         let test = std::env::var(crate::control_peer::TEST_ENV).ok();
         if let Some(picked) = crate::menu_test::dialog_test_file(
             self.config.scratch,
@@ -482,79 +493,7 @@ impl AppCoordinator {
             let _ = answer.send(picked);
             return (reply, ask);
         }
-        #[cfg(target_os = "macos")]
-        {
-            use ardia_engine::macos::dialogs::Alert;
-            let alert = Alert::confirm(&warning.title, &warning.message, &warning.confirm, CANCEL)
-                .suppression(warning.suppression);
-            let parent = warning
-                .window
-                .as_ref()
-                .filter(|_| self.config.hosts_native_windows)
-                .and_then(|window| self.engine_window(window))
-                .and_then(|engine_window| {
-                    self.engine()
-                        .and_then(|engine| engine.native_window_handle(engine_window).ok())
-                });
-            let sheet = parent.is_some();
-            if sheet_only && !sheet {
-                ask.had_none();
-                let _ = answer.send(WarningAnswer::default());
-                return (reply, ask);
-            }
-            let shown = alert.show(parent.as_ref());
-            ask.showing(shown.request());
-            let asked = ask.clone();
-            let kind = warning.kind;
-            self.spawn(async move {
-                let mut response = shown.await;
-                if sheet_only && response.is_err() {
-                    asked.had_none();
-                } else if sheet && let Err(problem) = &response {
-                    log::info!(
-                        "{kind:?} couldn't attach to its window ({problem}), so it asks app-wide"
-                    );
-                    let app_wide = alert.show(None);
-                    asked.showing(app_wide.request());
-                    response = app_wide.await;
-                }
-                let answered = match response {
-                    Ok(response) => WarningAnswer {
-                        confirmed: response.chose(0),
-                        suppressed: response.suppressed,
-                    },
-                    Err(problem) => {
-                        log::warn!("{kind:?} couldn't be shown ({problem}), so nothing changes");
-                        WarningAnswer::default()
-                    }
-                };
-                let _ = answer.send(answered);
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            if warning.kind == WarningKind::Quitting && !sheet_only {
-                let confirmed = self.ask_confirm_with(
-                    warning.window.clone(),
-                    warning.title.clone(),
-                    warning.message.clone(),
-                    warning.confirm.clone(),
-                    CANCEL,
-                );
-                self.spawn(async move {
-                    let _ = answer.send(WarningAnswer {
-                        confirmed: confirmed.await.unwrap_or_default(),
-                        suppressed: false,
-                    });
-                });
-            } else {
-                log::warn!(
-                    "{:?} has no dialog on this platform, so nothing changes",
-                    warning.kind
-                );
-                let _ = answer.send(WarningAnswer::default());
-            }
-        }
+        self.show_warning(warning, sheet_only, dismissable_as.as_deref(), &ask, answer);
         (reply, ask)
     }
 
@@ -628,13 +567,27 @@ impl AppCoordinator {
     }
 
     pub fn request_quit_from_user(&self) {
+        self.disarm_held_update("another quit was asked for");
         self.ask_before_quitting(false);
+    }
+
+    pub fn request_quit_to_relaunch(&self) {
+        self.disarm_held_update("another quit was asked for");
+        let claimed = self.claim_quit_attempt(false);
+        self.mark_quit_relaunches();
+        if let Some(attempt) = claimed {
+            self.ask_before_quitting_in(attempt);
+        }
     }
 
     pub(crate) fn ask_before_quitting(&self, from_system: bool) {
         let Some(attempt) = self.claim_quit_attempt(from_system) else {
             return;
         };
+        self.ask_before_quitting_in(attempt);
+    }
+
+    fn ask_before_quitting_in(&self, attempt: u64) {
         let state = self.store().snapshot();
         let Some(warning) = quit_warning(&state)
             .filter(|_| !self.is_shutting_down() && self.downloads_in_progress() == 0)
@@ -643,27 +596,36 @@ impl AppCoordinator {
             return;
         };
         log::info!("asking before quitting");
-        let reply = self.ask_warning(&warning);
+        let (reply, _) =
+            self.ask_dismissable_warning(&warning, false, Some(quit_question_tag(attempt)));
         let me = self.weak();
         self.spawn(async move {
             let answer = reply.await.unwrap_or_default();
             let Some(me) = me.upgrade() else {
                 return;
             };
+            if answer.dismissed {
+                ardia_telemetry::counts::count("quit_questions_dismissed");
+                log::info!("the quit warning closed because its quit ended");
+                return;
+            }
             log::info!("the quit warning answered {answer:?}");
+            if !me.quit_attempt_is_live(attempt) {
+                me.retire_quit_attempt(attempt);
+                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+                log::info!("the quit warning was answered for a quit that already ended");
+                return;
+            }
             if answer.suppressed {
                 let _ = me.dispatch_action(Action::UpdateSettings {
                     patch: WarningKind::Quitting.silenced(),
                     from_sync: false,
                 });
             }
-            if !answer.confirmed {
-                me.end_quit_attempt(attempt);
-            } else if me.quit_attempt_is(attempt) {
+            if answer.confirmed {
                 me.continue_quit(attempt);
             } else {
-                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
-                log::info!("the quit warning was answered for a quit that already ended");
+                me.end_quit_attempt(attempt);
             }
         });
     }
@@ -840,6 +802,68 @@ mod tests {
     }
 
     #[test]
+    fn group_replies_cover_only_members_present_when_asked() {
+        for moving in [false, true] {
+            for remove in [false, true] {
+                for add in [false, true] {
+                    let mut w = World::new();
+                    let window = w.window(&[
+                        "https://a.example",
+                        "https://b.example",
+                        "https://c.example",
+                        "https://d.example",
+                    ]);
+                    let tabs = w.tabs(&window);
+                    let group = w
+                        .act(Action::CreateGroup {
+                            tabs: tabs[..3].to_vec(),
+                            name: "Work".into(),
+                        })
+                        .group
+                        .unwrap();
+                    let action = if moving {
+                        let profile = w
+                            .act(Action::CreateProfile {
+                                name: "Other".into(),
+                                color: None,
+                                icon: None,
+                            })
+                            .profile
+                            .unwrap();
+                        Action::MoveGroupToProfile {
+                            group: group.clone(),
+                            profile,
+                            background: false,
+                            place: None,
+                        }
+                    } else {
+                        Action::CloseGroup {
+                            group: group.clone(),
+                        }
+                    };
+                    let named = w.warning(&action).unwrap().closing;
+                    if remove {
+                        w.act(Action::RemoveFromGroups {
+                            tabs: vec![tabs[0].clone()],
+                        });
+                    }
+                    if add {
+                        w.act(Action::AddToGroup {
+                            group,
+                            tabs: vec![tabs[3].clone()],
+                        });
+                    }
+                    assert_eq!(
+                        closes_unnamed_tabs(&w.state, &w.ids, &action, &named),
+                        add,
+                        "{action:?}, remove={remove}, add={add}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn closing_a_group_names_it_and_spares_pinned_ones() {
         let mut w = World::new();
         let window = w.window(&["https://a.example", "https://b.example"]);
@@ -927,6 +951,7 @@ mod tests {
             group: group.clone(),
             profile: work,
             background: false,
+            place: None,
         };
         assert!(may_warn(&moving));
         let asked = w.warning(&moving).expect("a separate profile warns");
@@ -942,6 +967,7 @@ mod tests {
                 group,
                 profile: home,
                 background: false,
+                place: None,
             }),
             None,
             "its own profile doesn't ask"
@@ -1003,7 +1029,8 @@ mod tests {
             read_pick("confirm,suppress\n"),
             WarningAnswer {
                 confirmed: true,
-                suppressed: true
+                suppressed: true,
+                dismissed: false
             }
         );
         assert_eq!(read_pick("cancel"), WarningAnswer::default());
@@ -1011,7 +1038,8 @@ mod tests {
             read_pick("suppress"),
             WarningAnswer {
                 confirmed: false,
-                suppressed: true
+                suppressed: true,
+                dismissed: false
             }
         );
         assert_eq!(read_pick(""), WarningAnswer::default());
@@ -1038,7 +1066,8 @@ mod tests {
             test_answer(&warning, &file),
             Some(WarningAnswer {
                 confirmed: true,
-                suppressed: false
+                suppressed: false,
+                dismissed: false
             })
         );
         assert!(!dir.path().join("dialog.json.pick").exists());

@@ -1,7 +1,6 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::scale::px;
+use crate::window::place_at::PlaceAt;
 use gpui::{AnyElement, CursorStyle, IntoElement, MouseButton, Styled, div, prelude::*};
 
 use crate::msg::{Emit, Msg};
@@ -39,33 +38,22 @@ pub fn unstretch(width: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-pub fn kept_width(dragged: f32, limit: f32, saved: f32) -> f32 {
-    if dragged >= limit {
-        dragged.max(saved)
-    } else {
-        dragged
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Grab {
     from_edge: f32,
 }
 
-thread_local! {
-    static GRABS: RefCell<HashMap<String, Grab>> = RefCell::new(HashMap::new());
+crate::window::forget::window_state! {
+    static GRABS: HashMap<String, Grab>;
 }
 
-pub(crate) fn forget_window(window: &str) {
-    GRABS.with(|grabs| crate::window::forget::drop_window_keys(&mut grabs.borrow_mut(), window));
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![(
-        "resize::GRABS",
-        GRABS.with(|grabs| crate::window::forget::count_window_keys(&grabs.borrow(), window)),
-    )]
+pub fn cancel(window: &str, gpui_window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+    if cx.active_drag_value::<SidebarResizeDrag>().is_none() {
+        return false;
+    }
+    cx.stop_active_drag(gpui_window);
+    GRABS.with(|grabs| grabs.borrow_mut().remove(window));
+    true
 }
 
 pub struct SidebarResizeDrag;
@@ -95,19 +83,15 @@ pub fn resize_handle(emit: &Emit, spec: HandleSpec) -> AnyElement {
     div()
         .id("sidebar-resize")
         .debug_selector(|| "sidebar-resize".into())
-        .absolute()
-        .left(px(rect.x))
-        .top(px(rect.y))
-        .w(px(rect.w))
-        .h(px(rect.h))
+        .place_at(rect)
         .cursor(CursorStyle::ResizeLeftRight)
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            if event.click_count >= 2 {
+            if crate::click_chain::down("sidebar-resize", event, window) >= 2 {
                 reset_emit.send(
                     Msg::Store(ardia_state::Action::UpdateSettings {
                         patch: ardia_state::settings::SettingsPatch::new().set(
                             "sidebarWidth",
-                            f64::from(ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH),
+                            f64::from(ardia_theme::theme_look::home_sidebar_width()),
                         ),
                         from_sync: false,
                     }),
@@ -131,7 +115,7 @@ pub fn resize_handle(emit: &Emit, spec: HandleSpec) -> AnyElement {
                 let x = crate::scale::points(event.event.position.x);
                 let grab = GRABS.with(|g| g.borrow().get(&move_key).copied().unwrap_or_default());
                 let width = if trailing {
-                    crate::scale::points(window.viewport_size().width) - x - grab.from_edge
+                    sidebar_x + sidebar_width - x - grab.from_edge
                 } else {
                     x - sidebar_x - grab.from_edge
                 };
@@ -164,12 +148,5 @@ mod tests {
     fn unstretch_undoes_the_band() {
         let stretched = rubber_band(450.0, 160.0, 400.0);
         assert!((unstretch(stretched, 160.0, 400.0) - 450.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_saved_width_past_the_window_limit_is_kept() {
-        assert_eq!(kept_width(300.0, 400.0, 500.0), 300.0);
-        assert_eq!(kept_width(400.0, 400.0, 500.0), 500.0);
-        assert_eq!(kept_width(400.0, 400.0, 350.0), 400.0);
     }
 }

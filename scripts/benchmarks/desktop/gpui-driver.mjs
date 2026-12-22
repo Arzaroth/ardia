@@ -4,6 +4,10 @@ import { connect } from "node:net";
 import { join } from "node:path";
 
 export const SOCKET = "ArdiaControl.sock";
+export const SOCKET_PATH_MAX_BYTES = { darwin: 103, linux: 107 };
+const UNIX_SOCKET_PATH_MAX_BYTES = 103;
+
+export const socketPathLimit = (platform = process.platform) => platform === "win32" ? null : SOCKET_PATH_MAX_BYTES[platform] ?? UNIX_SOCKET_PATH_MAX_BYTES;
 export const PROTOCOL = 4;
 export const NEW_WINDOW_MARK = "bench-window";
 
@@ -48,13 +52,22 @@ export function writeGpuiAccess(dataDir, client = benchClientKey()) {
   writeFileSync(join(dataDir, "air-traffic.json"), JSON.stringify({ rules: [rule], fallback: null, fallbackChosen: true }));
 }
 
-export const GPUI_PHASES = ["energy", "quick", "launch", "session", "idle", "memory", "switch", "newtab", "newwindow", "windows", "throttle", "churn", "sample", "prepare"];
+export const GPUI_PHASES = ["energy", "quick", "launch", "session", "idle", "memory", "switch", "newtab", "newwindow", "windows", "coldprofiles", "throttle", "churn", "sample", "prepare"];
 
 export function gpuiPhaseProblems(phases) {
   const missing = [...phases].filter((p) => !GPUI_PHASES.includes(p));
   return missing.length
     ? [`the GPUI app can't run ${missing.join(", ")}: those phases still drive the React Native JS bench channel (GPUI runs ${GPUI_PHASES.join(", ")})`]
     : [];
+}
+
+export function socketPathProblem(dataDir, platform = process.platform) {
+  const limit = socketPathLimit(platform);
+  const path = join(dataDir, SOCKET);
+  const bytes = Buffer.byteLength(path);
+  return limit !== null && bytes > limit
+    ? `the control socket ${path} is ${bytes} bytes, past ${platform}'s ${limit}-byte Unix socket path limit, so the bench could never connect to it: use a shorter --out`
+    : "";
 }
 
 export const withGpuiControl = (session) => ({ ...session, settings: { ...(session.settings ?? {}), cliControl: true } });
@@ -98,6 +111,8 @@ export class GpuiControl {
     this.buf = "";
   }
   static async open(dataDir, { timeoutMs = 60_000, alive = () => true } = {}) {
+    const tooLong = socketPathProblem(dataDir);
+    if (tooLong) throw new Error(tooLong);
     const end = Date.now() + timeoutMs;
     let last;
     while (Date.now() < end) {

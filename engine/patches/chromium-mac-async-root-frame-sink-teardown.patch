@@ -12,26 +12,18 @@ brings the synchronous wait back, for a before/after on one build.
 
 --- a/content/browser/compositor/viz_process_transport_factory.cc
 +++ b/content/browser/compositor/viz_process_transport_factory.cc
-@@ -9,6 +9,7 @@
+@@ -70,6 +70,10 @@
  
- #include "base/command_line.h"
- #include "base/debug/dump_without_crashing.h"
-+#include "base/feature_list.h"
- #include "base/functional/bind.h"
- #include "base/memory/raw_ptr.h"
- #include "base/memory/scoped_refptr.h"
-@@ -63,6 +64,10 @@
  namespace content {
  namespace {
- 
++
 +#if BUILDFLAG(IS_MAC)
 +BASE_FEATURE(kAsyncRootFrameSinkTeardown, base::FEATURE_ENABLED_BY_DEFAULT);
 +#endif
-+
+ 
  // The client id for the browser process. It must not conflict with any
  // child process client id.
- constexpr uint32_t kBrowserClientId = 0u;
-@@ -457,6 +462,10 @@
+@@ -492,6 +496,10 @@
    // CompositorFrameSink.
    GetHostFrameSinkManager()->CreateRootCompositorFrameSink(
        std::move(root_params), !using_direct_composition);
@@ -39,6 +31,6 @@ brings the synchronous wait back, for a before/after on one build.
 +  GetHostFrameSinkManager()->CreateRootCompositorFrameSink(
 +      std::move(root_params),
 +      !base::FeatureList::IsEnabled(kAsyncRootFrameSinkTeardown));
- #else
-   GetHostFrameSinkManager()->CreateRootCompositorFrameSink(
-       std::move(root_params));
+ #elif BUILDFLAG(IS_OZONE)
+   const bool wait_on_destruction =
+       ui::OzonePlatform::GetInstance()

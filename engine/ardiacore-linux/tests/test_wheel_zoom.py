@@ -3,9 +3,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from support import ROOT, LINUX
 
-ROOT = Path(__file__).resolve().parents[1]
-LINUX = ROOT / 'src/ardia/linux'
 PATCHES = ROOT.parent / 'patches'
 PATCH = PATCHES / 'chromium-linux-wheel-zoom.patch'
 DELEGATE = 'chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc'
@@ -24,11 +23,11 @@ bool BrowserWebContentsDelegate::TakeFocus(content::WebContents* source,
 
 
 class WheelZoomTests(unittest.TestCase):
-    def test_the_gate_patch_is_linux_only_and_follows_the_page_status_patch(self):
+    def test_the_gate_patch_is_for_linux_and_windows_and_follows_the_page_status_patch(self):
         steps = [line.split() for line in (PATCHES / 'series').read_text().splitlines() if line.startswith('chromium ')]
         names = [step[1] for step in steps]
         at = names.index('chromium-linux-wheel-zoom.patch')
-        self.assertEqual(steps[at], ['chromium', 'chromium-linux-wheel-zoom.patch', 'linux'])
+        self.assertEqual(steps[at], ['chromium', 'chromium-linux-wheel-zoom.patch', 'linux,win'])
         self.assertEqual(names[at - 1], 'chromium-linux-page-status.patch')
         self.assertEqual(names.count('chromium-linux-wheel-zoom.patch'), 1)
 

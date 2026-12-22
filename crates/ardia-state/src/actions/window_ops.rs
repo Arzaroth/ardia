@@ -1,8 +1,147 @@
 use super::*;
 
-pub(crate) fn parked_tab_snapshot(
+fn webui_key(doc: &str) -> Option<String> {
+    matches!(
+        doc.as_bytes().first(),
+        Some(b'a' | b'A' | b'c' | b'C' | b'v' | b'V')
+    )
+    .then(|| crate::omnibox::url::app_url_origin(doc))
+    .flatten()
+    .map(|_| crate::omnibox::url::url_for_display(doc))
+}
+
+fn direct_history_match<'a>(
+    history: &'a History,
+    home: &str,
+    doc: &str,
+    webui: Option<&str>,
+) -> Option<&'a crate::history::HistoryEntry> {
+    if let Some(entry) = history.get(home) {
+        return Some(entry);
+    }
+    if !crate::omnibox::suggest::route_of(home).is_empty()
+        && let Some(entry) = history.get(doc)
+    {
+        return Some(entry);
+    }
+    if let Some(app_key) = webui {
+        if let Some(entry) = history.get(app_key) {
+            return Some(entry);
+        }
+        let engine = crate::omnibox::url::to_engine_url(doc);
+        if engine != doc
+            && let Some(entry) = history.get(&engine)
+        {
+            return Some(entry);
+        }
+        if let Some(rest) = app_key.strip_prefix("ardia://")
+            && let Some(entry) = history.get(&format!("about:{rest}"))
+        {
+            return Some(entry);
+        }
+    }
+    None
+}
+
+struct HistoryFallback<'a> {
+    by_doc: HashMap<&'a str, (usize, &'a crate::history::HistoryEntry)>,
+    by_webui: HashMap<String, (usize, &'a crate::history::HistoryEntry)>,
+}
+
+impl<'a> HistoryFallback<'a> {
+    fn build(history: &'a History) -> Self {
+        let mut by_doc: HashMap<&'a str, (usize, &'a crate::history::HistoryEntry)> =
+            HashMap::new();
+        let mut by_webui: HashMap<String, (usize, &'a crate::history::HistoryEntry)> =
+            HashMap::new();
+        for (index, entry) in history.entries().enumerate() {
+            let bytes = entry.url.as_bytes();
+            if bytes.contains(&b'#') && !crate::omnibox::suggest::route_of(&entry.url).is_empty() {
+                let doc = crate::omnibox::suggest::document_key(&entry.url);
+                by_doc.entry(doc).or_insert((index, entry));
+            }
+            if matches!(bytes.first(), Some(b'a' | b'A' | b'c' | b'C' | b'v' | b'V')) {
+                let doc = crate::omnibox::suggest::document_key(&entry.url);
+                if let Some(key) = webui_key(doc) {
+                    by_webui.entry(key).or_insert((index, entry));
+                }
+            }
+        }
+        Self { by_doc, by_webui }
+    }
+
+    fn find(&self, doc: &str, webui: Option<&str>) -> Option<&'a crate::history::HistoryEntry> {
+        let doc_hit = self.by_doc.get(doc).copied();
+        let webui_hit = webui.and_then(|key| self.by_webui.get(key).copied());
+        match (doc_hit, webui_hit) {
+            (Some((a, ea)), Some((b, eb))) => Some(if a <= b { ea } else { eb }),
+            (Some((_, e)), None) | (None, Some((_, e))) => Some(e),
+            (None, None) => None,
+        }
+    }
+}
+
+pub(crate) struct HistoryPageLookup<'a> {
+    history: &'a History,
+    fallback: Option<HistoryFallback<'a>>,
+}
+
+impl<'a> HistoryPageLookup<'a> {
+    pub(crate) fn new(history: &'a History) -> Self {
+        Self {
+            history,
+            fallback: None,
+        }
+    }
+
+    pub(crate) fn find(&mut self, home: &str) -> Option<&'a crate::history::HistoryEntry> {
+        let doc = crate::omnibox::suggest::document_key(home);
+        let webui = webui_key(doc);
+        if let Some(entry) = direct_history_match(self.history, home, doc, webui.as_deref()) {
+            return Some(entry);
+        }
+        let fallback = self
+            .fallback
+            .get_or_insert_with(|| HistoryFallback::build(self.history));
+        fallback.find(doc, webui.as_deref())
+    }
+}
+
+pub(crate) fn find_history_page<'a>(
+    history: &'a History,
+    home: &str,
+) -> Option<&'a crate::history::HistoryEntry> {
+    let doc = crate::omnibox::suggest::document_key(home);
+    let webui = webui_key(doc);
+    if let Some(entry) = direct_history_match(history, home, doc, webui.as_deref()) {
+        return Some(entry);
+    }
+    if webui.is_some() {
+        return history
+            .entries()
+            .find(|e| crate::tabs::same_page_key(&e.url, home));
+    }
+    let prefix = doc.as_bytes();
+    let min_len = prefix.len().saturating_add(2);
+    history.entries().find(|e| {
+        let bytes = e.url.as_bytes();
+        bytes.len() >= min_len
+            && matches!(
+                bytes.get(prefix.len()..),
+                Some(
+                    [b'#', b'/', ..]
+                        | [b'#', b'!', b'/', ..]
+                        | [b'/', b'#', b'/', ..]
+                        | [b'/', b'#', b'!', b'/', ..]
+                )
+            )
+            && &bytes[..prefix.len()] == prefix
+    })
+}
+
+pub(crate) fn parked_tab_snapshot_with(
     settings: &crate::settings::Settings,
-    history: Option<&crate::history::History>,
+    mut history: Option<&mut HistoryPageLookup<'_>>,
     tab: &Tab,
     group_id: Option<String>,
     include_restore_from: bool,
@@ -12,12 +151,7 @@ pub(crate) fn parked_tab_snapshot(
         pin_homes::away_from_home(tab) && pin_homes::reopens_at_pinned_url(settings, tab)
     });
     if let Some(home) = home {
-        let seen = history.and_then(|h| {
-            h.get(home).or_else(|| {
-                h.entries()
-                    .find(|e| crate::tabs::same_page_key(&e.url, home))
-            })
-        });
+        let seen = history.as_mut().and_then(|lookup| lookup.find(home));
         snapshot.url = home.to_owned();
         if let Some(seen) = seen {
             snapshot.title = seen.title.clone();
@@ -28,9 +162,8 @@ pub(crate) fn parked_tab_snapshot(
         snapshot,
         id: tab.pin_key().to_owned(),
         group_id,
-        restore_from: (include_restore_from && home.is_none())
-            .then(|| tab.page.pending_restore().map(str::to_owned))
-            .flatten()
+        restore_from: (include_restore_from && home.is_none() && !tab.url.is_empty())
+            .then(|| tab.history_key().to_string())
             .filter(|_| !tab.profile_id.is_incognito()),
     }
 }
@@ -73,29 +206,47 @@ impl Tx<'_> {
         self.out.changes.note(Topics::SETTINGS, false);
     }
 
-    pub(super) fn is_last_main_window(&self, window: &WindowId) -> bool {
-        self.s
-            .windows
-            .get(window)
-            .is_some_and(|w| w.kind == WindowKind::Main)
-            && self
-                .s
-                .windows
-                .values()
-                .all(|o| o.id == *window || o.kind != WindowKind::Main)
-    }
-
     pub(super) fn closed_window_entry(
         &self,
         w: &BrowserWindow,
         keeps_last: bool,
     ) -> Option<ClosedWindow> {
+        let group_index = groups::group_index_arc(&self.s.groups);
+        let shares = crate::tab_share::shares_tabs(self.s) && w.kind == WindowKind::Main;
+        let other_shared: HashSet<(&ProfileId, &str)> = if shares {
+            self.s
+                .tabs
+                .values()
+                .filter(|x| {
+                    x.window_id != w.id
+                        && self
+                            .s
+                            .windows
+                            .get(&x.window_id)
+                            .is_some_and(|other| other.kind == WindowKind::Main)
+                })
+                .map(|x| (&x.profile_id, x.pin_key()))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let regular: Vec<Arc<Tab>> = w
             .tab_ids
             .iter()
             .filter_map(|t| self.s.tabs.get(t))
-            .filter(|t| !self.s.in_pinned_container(t.id.as_str()))
-            .filter(|t| !crate::tab_share::shared_elsewhere(self.s, t))
+            .filter(|t| !t.is_pinned() && !group_index.pinned.contains(&t.id))
+            .filter(|t| {
+                if t.window_id != w.id {
+                    !crate::tab_share::shared_elsewhere(self.s, t)
+                } else {
+                    !(shares
+                        && !other_shared.is_empty()
+                        && !t.url.is_empty()
+                        && t.live_item.is_none()
+                        && !t.live.peek
+                        && other_shared.contains(&(&t.profile_id, t.pin_key())))
+                }
+            })
             .cloned()
             .collect();
         let keeps = keeps_last
@@ -106,8 +257,13 @@ impl Tx<'_> {
             return None;
         }
         let active: HashSet<&TabId> = w.active_tab_ids.values().collect();
-        let index_of = |id: &TabId| regular.iter().position(|t| t.id == *id);
-        let groups = self
+        let regular_index: HashMap<&TabId, usize> = regular
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (&t.id, i))
+            .collect();
+        let index_of = |id: &TabId| regular_index.get(id).copied();
+        let groups: Vec<_> = self
             .s
             .groups
             .values()
@@ -143,13 +299,6 @@ impl Tx<'_> {
         let active_pin = shown
             .filter(|t| keeps && self.s.in_pinned_container(t.id.as_str()))
             .map(|t| t.pin_key().to_owned());
-        let engine_id = |t: &Tab| {
-            if t.page.has_page() {
-                Some(t.id.clone())
-            } else {
-                t.page.pending_restore().map(TabId::new)
-            }
-        };
         Some(ClosedWindow {
             kind: crate::closed::ClosedKind::Window,
             id: self.ids.entry("cw"),
@@ -160,6 +309,8 @@ impl Tx<'_> {
                 maximized: w.maximized,
                 tab_layout: w.tab_layout,
                 auto_hide_tabs: w.auto_hide_tabs,
+                profiles_left_at: w.profiles_left_at.clone(),
+                emptied_profiles: w.emptied_profiles.clone(),
                 extra: Default::default(),
             },
             tabs: regular
@@ -167,15 +318,15 @@ impl Tx<'_> {
                 .map(|t| ClosedWindowTab {
                     snapshot: t.snapshot(),
                     active: active.contains(&t.id),
-                    tab_id: engine_id(t),
+                    tab_id: Some(t.history_key()),
                 })
                 .collect(),
+            extra: TabGroup::closed_chromium_ids(&self.s.groups, groups.iter().map(|g| &g.id)),
             groups,
             splits: (!splits.is_empty()).then_some(splits),
             closed_at: self.now,
             last_window: keeps,
             active_pin,
-            extra: Default::default(),
         })
     }
 
@@ -203,6 +354,9 @@ impl Tx<'_> {
                 if let Some(entry) = entry {
                     self.closed_mut().push_window(entry);
                 }
+                if last {
+                    self.remember_last_window_placement(&w);
+                }
                 self.park_pins(&w);
             }
             WindowKind::LittleArdia => {
@@ -216,9 +370,14 @@ impl Tx<'_> {
         }
         let mut all: Vec<TabId> = w.tab_ids.clone();
         all.extend(w.chrome.peek.as_ref().map(|p| p.tab_id.clone()));
-        let tabs = Arc::make_mut(&mut self.s.tabs);
-        for id in &all {
-            tabs.shift_remove(id);
+        if all.len() > 8 {
+            let gone: HashSet<&TabId> = all.iter().collect();
+            Arc::make_mut(&mut self.s.tabs).retain(|id, _| !gone.contains(id));
+        } else {
+            let tabs = Arc::make_mut(&mut self.s.tabs);
+            for id in &all {
+                tabs.shift_remove(id);
+            }
         }
         for id in &all {
             self.note_tab(id, Topics::TABS, false);
@@ -346,7 +505,7 @@ impl Tx<'_> {
             .filter(|c| c.last_window)
             .cloned()
         {
-            Some(entry) => self.restore_window(&entry),
+            Some(entry) => self.restore_window(&entry, WindowRestore::Session),
             None => self.open_window(WindowKind::Main, None, None, None),
         }
     }
@@ -402,7 +561,10 @@ impl Tx<'_> {
                     .filter(|g| g.tab_ids.contains(&t.id))
                     .max_by_key(|g| groups::depth(&self.s.groups, g.id.as_str()))
             };
-            let history = self.s.history_of(&profile).map(Arc::as_ref);
+            let mut history_lookup = self
+                .s
+                .history_of(&profile)
+                .map(|h| HistoryPageLookup::new(h));
             let own: Vec<&Arc<Tab>> = w
                 .tab_ids
                 .iter()
@@ -418,7 +580,13 @@ impl Tx<'_> {
                     } else {
                         innermost(t).map(|g| g.pin_key().to_owned())
                     };
-                    parked_tab_snapshot(&self.s.settings, history, t, group_id, true)
+                    parked_tab_snapshot_with(
+                        &self.s.settings,
+                        history_lookup.as_mut(),
+                        t,
+                        group_id,
+                        true,
+                    )
                 })
                 .collect();
             let pane_keys: HashMap<&TabId, &str> = own
@@ -623,7 +791,7 @@ impl Tx<'_> {
             tab.apply_snapshot(snapshot, self.now);
             tab.profile_id = profile.clone();
             if tab.pin.is_some() && tab.pinned_url.is_none() {
-                tab.pinned_url = Some(tab.url.clone()).filter(|u| !u.is_empty());
+                tab.pinned_url = crate::tabs::pins::pin_address(&tab.url);
             }
             let wake = parked_tab
                 .restore_from
@@ -765,15 +933,15 @@ impl Tx<'_> {
         if !made.is_empty()
             && let Some(current) = self.s.windows.get(window).map(|w| w.tab_ids.clone())
         {
-            let pinned_members = groups::pinned_group_members(&self.s.groups);
+            let group_index = groups::group_index_arc(&self.s.groups);
             let existing_set: HashSet<&TabId> = current.iter().collect();
             let lane_key = |id: &TabId| {
                 let rank = self
                     .s
                     .tabs
                     .get(id)
-                    .map_or(2, |t| section_rank(t, &pinned_members));
-                let group = groups::innermost_group_of(&self.s.groups, id.as_str());
+                    .map_or(2, |t| section_rank(t, &group_index.pinned));
+                let group = group_index.innermost.get(id).cloned();
                 (rank, group)
             };
             let mut placed: HashSet<TabId> = HashSet::with_capacity(made.len());
@@ -837,16 +1005,17 @@ impl Tx<'_> {
         adopted
     }
 
-    pub(super) fn open_window(
+    pub(super) fn open_window_with_focus(
         &mut self,
         kind: WindowKind,
         profile: Option<ProfileId>,
         url: Option<String>,
         frame: Option<Frame>,
+        focus: bool,
     ) -> Result<WindowId, ActionError> {
         let blank_little =
             kind == WindowKind::LittleArdia && url.as_deref().is_none_or(str::is_empty);
-        let (id, profile_id) = self.open_bare_window(kind, profile, frame);
+        let (id, profile_id) = self.open_bare_window(kind, profile, frame, focus);
         if kind.has_tabs() {
             let tab = self.new_tab(
                 &id,
@@ -927,6 +1096,7 @@ impl Tx<'_> {
         window: &WindowId,
         blank: &[TabId],
     ) -> Result<(), ActionError> {
+        let carried = self.groups_held_by(tabs);
         let mut shown: Vec<TabId> = Vec::new();
         for tab in tabs {
             let t = self.require_listed_tab(tab)?;
@@ -942,6 +1112,7 @@ impl Tx<'_> {
                 }
             }
         }
+        self.land_carried_groups(window, &carried);
         if let Some(first) = shown.first() {
             self.activate(first);
         }
@@ -972,11 +1143,12 @@ impl Tx<'_> {
             .cloned()
     }
 
-    fn open_bare_window(
+    pub(super) fn open_bare_window(
         &mut self,
         kind: WindowKind,
         profile: Option<ProfileId>,
         frame: Option<Frame>,
+        focus: bool,
     ) -> (WindowId, ProfileId) {
         let id = self.ids.window();
         let focused = (kind != WindowKind::LittleArdia)
@@ -994,7 +1166,7 @@ impl Tx<'_> {
             .or(focused)
             .filter(|p| self.s.profiles.contains_key(p))
             .unwrap_or_else(|| self.s.last_active_profile());
-        if kind != WindowKind::LittleArdia {
+        if focus && kind != WindowKind::LittleArdia {
             self.s.last_profile_id = Some(base.clone());
         }
         let profile_id = if kind == WindowKind::Incognito {
@@ -1006,8 +1178,11 @@ impl Tx<'_> {
         w.frame = frame;
         Arc::make_mut(&mut self.s.windows).insert(id.clone(), Arc::new(w));
         Arc::make_mut(&mut self.s.window_order).push(id.clone());
-        Arc::make_mut(&mut self.s.focus_order).insert(0, id.clone());
-        self.note_window(&id, Topics::WINDOWS | Topics::FOCUS);
+        if focus {
+            Arc::make_mut(&mut self.s.focus_order).insert(0, id.clone());
+            self.out.changes.note(Topics::FOCUS, false);
+        }
+        self.note_window(&id, Topics::WINDOWS);
         if kind == WindowKind::Main {
             self.adopt_parked_pins(&id, &profile_id);
         }
@@ -1043,6 +1218,12 @@ impl Tx<'_> {
         }
         if &w.profile_id != profile {
             self.leave_profile_chrome(window, profile);
+        }
+        if !w.kind.has_tabs() {
+            if let Some(w) = self.window_mut(window) {
+                w.profile_id = profile.clone();
+            }
+            return Ok(());
         }
         if w.kind == WindowKind::Main {
             let adopted = self.adopt_parked_pins(window, profile);

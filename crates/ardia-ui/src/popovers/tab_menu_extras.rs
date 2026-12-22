@@ -1,19 +1,21 @@
+use ardia_state::ids::ContainerId;
 use ardia_state::live::{CalendarPatch, CalendarSettings, LiveCommand};
+use ardia_state::profiles::Profile;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::tabs::Tab;
-use ardia_state::{Action, BrowserState};
+use ardia_state::{Action, BrowserState, ProfileId};
 use gpui::{Hsla, Rgba};
-use serde_json::{Map, Value};
 
 use crate::live::{CalendarCommand, CalendarView, DismissedNow, SystemCalendar, now_badge_event};
 use crate::msg::Msg;
-use crate::plugins::model::PluginMenuEntry;
-use crate::plugins::when::{WhenContext, when_holds};
 use crate::popovers::context_menu::{MenuEntry, MenuItem};
+use crate::primitives::theme_bridge::hsla;
 use crate::settings::automations::calendar::ALERT_LEADS;
 use crate::settings::rows::Pane;
 
-pub const PLUGIN_SUBMENU_AFTER: usize = 2;
+pub const TAB_CONTAINERS: bool = ardia_state::platform::PlatformProfile::current()
+    .capabilities
+    .tab_containers();
 pub const ALL_UNREAD_TITLE: &str = "Show Unread Counts";
 pub const DISMISS_NOW: &str = "cal:dismissNow:";
 
@@ -22,7 +24,6 @@ pub struct TabExtras {
     pub pip_open: bool,
     pub page_unread: bool,
     pub calendar: Vec<MenuEntry>,
-    pub plugins: Vec<MenuEntry>,
 }
 
 pub fn pip_entries(tab: &Tab, open: bool) -> Vec<MenuEntry> {
@@ -35,6 +36,110 @@ pub fn pip_entries(tab: &Tab, open: bool) -> Vec<MenuEntry> {
             .msg(Msg::ExitPip(tab.id.clone()))
             .entry(),
     ]
+}
+
+fn container_items(
+    profile: &Profile,
+    current: Option<Option<&ContainerId>>,
+    supported: bool,
+    choose: impl Fn(Option<ContainerId>) -> Msg,
+) -> Vec<MenuEntry> {
+    let checked = |id: Option<&ContainerId>| current.is_some_and(|picked| picked == id);
+    std::iter::once(
+        MenuItem::new("container:default", "Default")
+            .checked(checked(None))
+            .msg(choose(None))
+            .entry(),
+    )
+    .chain(
+        profile
+            .containers
+            .iter()
+            .filter(|_| supported)
+            .map(|container| {
+                MenuItem::new(
+                    format!("container:{}", container.id.as_str()),
+                    container.name.clone(),
+                )
+                .verbatim()
+                .swatch(Some(hsla(container.color.preset().spec().swatch)))
+                .checked(checked(Some(&container.id)))
+                .msg(choose(Some(container.id.clone())))
+                .entry()
+            }),
+    )
+    .collect()
+}
+
+pub fn container_entries(state: &BrowserState, tab: &Tab) -> Vec<MenuEntry> {
+    container_entries_where(state, tab, TAB_CONTAINERS)
+}
+
+pub(crate) fn container_entries_where(
+    state: &BrowserState,
+    tab: &Tab,
+    supported: bool,
+) -> Vec<MenuEntry> {
+    if tab.profile_id.is_incognito() || (!supported && tab.container_id.is_none()) {
+        return Vec::new();
+    }
+    let Some(profile) = state.profile(tab.profile_id.as_str()) else {
+        return Vec::new();
+    };
+    if profile.containers.is_empty() {
+        return Vec::new();
+    }
+    let tab_id = tab.id.clone();
+    let items = container_items(
+        profile,
+        Some(tab.container_id.as_ref()),
+        supported,
+        |container| {
+            Msg::Store(Action::MoveTabToContainer {
+                tab: tab_id.clone(),
+                container,
+            })
+        },
+    );
+    vec![MenuEntry::submenu(
+        "moveToContainer",
+        "Move to Container",
+        None,
+        items,
+    )]
+}
+
+pub fn new_tab_container_entries(
+    state: &BrowserState,
+    window: &ardia_state::WindowId,
+    profile_id: &ProfileId,
+) -> Vec<MenuEntry> {
+    if !TAB_CONTAINERS || profile_id.is_incognito() {
+        return Vec::new();
+    }
+    let Some(profile) = state.profile(profile_id.as_str()) else {
+        return Vec::new();
+    };
+    if profile.containers.is_empty() {
+        return Vec::new();
+    }
+    let profile_id = profile_id.clone();
+    let window = window.clone();
+    let items = container_items(profile, None, true, |container| {
+        Msg::Store(Action::OpenInContainer {
+            profile: profile_id.clone(),
+            container,
+            window: Some(window.clone()),
+            url: None,
+            new_window: false,
+        })
+    });
+    vec![MenuEntry::submenu(
+        "newTabInContainer",
+        "New Tab in Container",
+        None,
+        items,
+    )]
 }
 
 fn site_host(url: &str) -> String {
@@ -73,10 +178,9 @@ pub fn unread_entries(state: &BrowserState, tab: &Tab, page_unread: bool) -> Vec
         return vec![
             MenuItem::new("allUnread", ALL_UNREAD_TITLE)
                 .symbol("app.badge")
-                .msg(Msg::Store(Action::UpdateSettings {
-                    patch: SettingsPatch::new().set("showUnreadCounts", true),
-                    from_sync: false,
-                }))
+                .msg(Msg::Store(crate::settings::panes::update_settings(
+                    SettingsPatch::new().set("showUnreadCounts", true),
+                )))
                 .entry(),
         ];
     }
@@ -103,10 +207,9 @@ pub fn unread_entries(state: &BrowserState, tab: &Tab, page_unread: bool) -> Vec
     vec![
         MenuItem::new("siteUnread", unread_site_title(hidden))
             .symbol("app.badge")
-            .msg(Msg::Store(Action::UpdateSettings {
-                patch: SettingsPatch::new().set("unreadHiddenSites", sites),
-                from_sync: false,
-            }))
+            .msg(Msg::Store(crate::settings::panes::update_settings(
+                SettingsPatch::new().set("unreadHiddenSites", sites),
+            )))
             .entry(),
     ]
 }
@@ -130,7 +233,7 @@ fn patch(update: CalendarPatch) -> Msg {
 }
 
 pub fn is_calendar_tab(tab: &Tab) -> bool {
-    tab.pin.is_some() && crate::live::is_calendar_url(tab.pinned_url.as_deref().unwrap_or(&tab.url))
+    tab.pin.is_some() && crate::live::is_calendar_url(tab.pin_home())
 }
 
 pub fn dismiss_now_entries(
@@ -278,100 +381,4 @@ pub fn calendar_entries(
     };
     out.push(calendar_menu(settings, calendar));
     out
-}
-
-pub fn when_context(state: &BrowserState, window: &str, tab: &Tab, active: bool) -> WhenContext {
-    let scheme = ardia_state::omnibox::url::scheme_of(&tab.url)
-        .map(|s| s.trim_end_matches(':').to_ascii_lowercase())
-        .unwrap_or_default();
-    WhenContext {
-        url_host: site_host(&tab.url),
-        url_scheme: scheme,
-        is_pinned: tab.pin.is_some(),
-        is_in_group: state.group_of(tab.id.as_str()).is_some(),
-        is_split: state.split_of(tab.id.as_str()).is_some(),
-        is_active: active,
-        tab_count: state.view_tabs(window, None).len(),
-    }
-}
-
-pub fn plugin_entries(
-    slot: &str,
-    entries: &[PluginMenuEntry],
-    when: &WhenContext,
-    data: &Map<String, Value>,
-) -> Vec<MenuEntry> {
-    let mut out = Vec::new();
-    let mut plugins: Vec<&str> = Vec::new();
-    for entry in entries {
-        if !plugins.contains(&entry.plugin.as_str()) {
-            plugins.push(&entry.plugin);
-        }
-    }
-    for plugin in plugins {
-        let mine: Vec<&PluginMenuEntry> = entries.iter().filter(|e| e.plugin == plugin).collect();
-        let items: Vec<MenuEntry> = mine
-            .iter()
-            .filter(|e| {
-                when_holds(e.when.as_deref(), when) && when_holds(e.command_when.as_deref(), when)
-            })
-            .map(|e| {
-                let mut item = MenuItem::new(
-                    format!("plugin-menu:{slot}/{}/{}", e.plugin, e.command),
-                    e.title.clone(),
-                )
-                .msg(Msg::PluginMenu {
-                    plugin: e.plugin.clone(),
-                    command: e.command.clone(),
-                    context: menu_context(slot, data),
-                });
-                if let Some(icon) = e.icon.as_deref().filter(|i| !i.is_empty()) {
-                    item.symbol = Some(icon.to_owned().into());
-                }
-                item.entry()
-            })
-            .collect();
-        if items.len() > PLUGIN_SUBMENU_AFTER {
-            let first = mine[0];
-            let mut sub = MenuEntry::submenu(
-                format!("plugin-menu:{slot}/{plugin}"),
-                first.plugin_title.clone(),
-                None,
-                items,
-            );
-            if let MenuEntry::Submenu(s) = &mut sub {
-                s.symbol = Some(
-                    first
-                        .plugin_icon
-                        .clone()
-                        .filter(|i| !i.is_empty())
-                        .unwrap_or_else(|| "puzzlepiece".to_owned())
-                        .into(),
-                );
-            }
-            out.push(sub);
-        } else {
-            out.extend(items);
-        }
-    }
-    out
-}
-
-fn menu_context(slot: &str, data: &Map<String, Value>) -> Map<String, Value> {
-    let mut context = Map::new();
-    context.insert("from".into(), Value::String("menu".into()));
-    context.insert("slot".into(), Value::String(slot.to_owned()));
-    for (key, value) in data {
-        context.insert(key.clone(), value.clone());
-    }
-    context
-}
-
-pub fn tab_context_data(window: &str, tab: &Tab) -> Map<String, Value> {
-    let mut data = Map::new();
-    data.insert("url".into(), Value::String(tab.url.clone()));
-    data.insert("title".into(), Value::String(tab.display_title()));
-    data.insert("tabId".into(), Value::String(tab.id.to_string()));
-    data.insert("windowId".into(), Value::String(window.to_owned()));
-    data
 }

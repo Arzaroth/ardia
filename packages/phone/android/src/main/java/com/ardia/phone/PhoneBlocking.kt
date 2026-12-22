@@ -30,7 +30,12 @@ class PhoneBlocking(context: Context) {
 
     val settings = BlockingSettings(store)
     val lists = FilterLists(File(File(app.cacheDir, FOLDER), "Filters"), store, HttpFilterListDownloader())
-    val blocker = ContentBlocker(settings, lists, onEngineInstalled = PendingCounts.blockerEnginesInstalled(app))
+    val blocker = ContentBlocker(
+        settings,
+        lists,
+        onEngineInstalled = PendingCounts.blockerEnginesInstalled(app),
+        onRegexRulesOverBudget = PendingCounts.blockerRegexRulesOverBudget(app),
+    )
     val isEnabled: StateFlow<Boolean> = mutableEnabled.asStateFlow()
 
     val changes = combine(isEnabled, settings.state, lists.state, blocker.state) { _, _, _, _ -> Unit }
@@ -137,6 +142,10 @@ private class EnginePageFilter(
     private val filter: com.ardia.blocking.PageFilter,
     private val isOn: () -> Boolean,
 ) : PageFilter {
+    override val isReady: Boolean get() = !isOn() || filter.isReady
+
+    override suspend fun awaitReady(timeoutMs: Long): Boolean = if (!isOn()) true else filter.awaitReady(timeoutMs)
+
     override fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean, accept: String?): Boolean =
         isOn() && filter.blocks(requestUrl, pageUrl, isMainFrame, accept)
 

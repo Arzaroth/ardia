@@ -11,7 +11,8 @@ use ardia_state::persistence::DataDir;
 use serde_json::Value;
 use uuid::Uuid;
 use windows_sys::Win32::Foundation::{
-    ERROR_PIPE_CONNECTED, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HLOCAL, INVALID_HANDLE_VALUE,
+    LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -22,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
 
 use super::ControlError;
@@ -51,6 +52,7 @@ struct OpenPipes {
 
 struct PipeServer {
     stop: AtomicBool,
+    alive: AtomicUsize,
     clients: AtomicUsize,
     streams: parking_lot::Mutex<OpenPipes>,
     user: Vec<u8>,
@@ -67,9 +69,7 @@ pub mod identity {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{
-        GetLengthSid, GetTokenInformation, IsValidSid, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    };
+    use windows_sys::Win32::Security::{IsValidSid, PSID};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
     };
@@ -77,8 +77,8 @@ pub mod identity {
         GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
 
     struct Owned(HANDLE);
@@ -91,54 +91,7 @@ pub mod identity {
         }
     }
 
-    fn token_user(process: HANDLE) -> Option<Vec<u8>> {
-        let mut token: HANDLE = null_mut();
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-            return None;
-        }
-        let token = Owned(token);
-        let mut needed = 0u32;
-        unsafe { GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut needed) };
-        if needed == 0 || needed > 64 * 1024 {
-            return None;
-        }
-        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-        if unsafe {
-            GetTokenInformation(
-                token.0,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            )
-        } == 0
-        {
-            return None;
-        }
-        let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
-        let sid: PSID = user.User.Sid;
-        if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-            return None;
-        }
-        let length = unsafe { GetLengthSid(sid) } as usize;
-        Some(unsafe { std::slice::from_raw_parts(sid as *const u8, length) }.to_vec())
-    }
-
-    pub fn current_user() -> Option<Vec<u8>> {
-        token_user(unsafe { GetCurrentProcess() })
-    }
-
-    pub fn process_user(pid: u32) -> Option<Vec<u8>> {
-        if pid == 0 {
-            return None;
-        }
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return None;
-        }
-        let process = Owned(process);
-        token_user(process.0)
-    }
+    pub use ardia_fs::windows_identity::{current_user, process_user};
 
     pub fn sid_string(sid: &[u8]) -> Option<String> {
         if sid.len() < 8
@@ -337,9 +290,36 @@ pub(crate) fn pipe_names(data: &Path, primary: &str) -> Vec<String> {
         .collect()
 }
 
+fn pipe_exists(name: &str) -> bool {
+    let wide_name = wide(name);
+    if unsafe { WaitNamedPipeW(wide_name.as_ptr(), 1) } != 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32)
+}
+
+fn taken_when_busy(problem: io::Error) -> io::Error {
+    if problem.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) {
+        return io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "another Ardia is serving this control pipe",
+        );
+    }
+    problem
+}
+
 fn create_pool(data: &Path, name: &str, descriptor: &Descriptor) -> io::Result<Vec<Pipe>> {
     let mut instances = Vec::with_capacity(PIPE_INSTANCES);
-    instances.push(create_instance(name, true, descriptor)?);
+    let first = super::claim_first_instance(
+        || create_instance(name, true, descriptor).map_err(taken_when_busy),
+        || pipe_exists(name),
+    )
+    .inspect_err(|problem| {
+        if problem.kind() == io::ErrorKind::AddrInUse {
+            ardia_telemetry::counts::count("cli_socket_lock_refusals");
+        }
+    })?;
+    instances.push(first);
     let mut directory = String::new();
     for _ in 0..MAX_CONNECTIONS {
         use std::fmt::Write as _;
@@ -381,6 +361,7 @@ fn write_refusal(mut pipe: Pipe, line: impl std::fmt::Display) {
 pub struct ControlServer {
     path: PathBuf,
     name: String,
+    scope: crate::control_scope::ControlScope,
     shared: Arc<PipeServer>,
     instances: Vec<Pipe>,
     threads: Vec<JoinHandle<()>>,
@@ -417,8 +398,10 @@ impl ControlServer {
         let mut server = Self {
             path,
             name,
+            scope: crate::control_scope::ControlScope::current(),
             shared: Arc::new(PipeServer {
                 stop: AtomicBool::new(false),
+                alive: AtomicUsize::new(0),
                 clients: AtomicUsize::new(0),
                 streams: parking_lot::Mutex::default(),
                 user,
@@ -430,10 +413,20 @@ impl ControlServer {
         for (index, slot) in server.instances.iter().cloned().enumerate() {
             let shared = server.shared.clone();
             let scope = crate::control_scope::ControlScope::current();
-            let thread = std::thread::Builder::new()
+            server.shared.alive.fetch_add(1, Ordering::AcqRel);
+            let spawned = std::thread::Builder::new()
                 .name("ardia-control-pipe".into())
-                .spawn(move || scope.run(|| run_slot(index, slot, &shared)))?;
-            server.threads.push(thread);
+                .spawn(move || {
+                    let _alive = SlotAlive(&shared);
+                    scope.run(|| run_slot(index, slot, &shared))
+                });
+            match spawned {
+                Ok(thread) => server.threads.push(thread),
+                Err(problem) => {
+                    server.shared.alive.fetch_sub(1, Ordering::AcqRel);
+                    return Err(problem);
+                }
+            }
         }
         log::info!("control pipe at {}", server.name);
         Ok(server)
@@ -446,10 +439,18 @@ impl ControlServer {
     pub fn pipe(&self) -> &str {
         &self.name
     }
+
+    pub fn healthy(&self) -> bool {
+        !self.shared.stop.load(Ordering::Acquire)
+            && self.shared.alive.load(Ordering::Acquire) == self.threads.len()
+    }
 }
 
 impl Drop for ControlServer {
     fn drop(&mut self) {
+        let _own_scope = self.scope.enter();
+        #[cfg(test)]
+        super::TEARDOWNS.with(|count| *count += 1);
         self.shared.stop.store(true, Ordering::Release);
         crate::control_events::stop_all();
         crate::control_decide::stop_responders();
@@ -461,8 +462,16 @@ impl Drop for ControlServer {
         let served: Vec<_> = open.peers.into_iter().collect();
         crate::control_ops::devtools::close_served(&served);
         for thread in self.threads.drain(..) {
-            let _ = thread.join();
+            super::join_unless_current(thread);
         }
+    }
+}
+
+struct SlotAlive<'a>(&'a PipeServer);
+
+impl Drop for SlotAlive<'_> {
+    fn drop(&mut self) {
+        self.0.alive.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -529,6 +538,7 @@ fn serve(pipe: Pipe, shared: &PipeServer) {
     };
     if let Err(outcome) = admitted {
         if let Some(outcome) = outcome {
+            log::info!("control: refused pipe connection {connection}: {outcome:?}");
             write_refusal(pipe, crate::control_doorbell::refusal_line(outcome));
         }
         shared.streams.lock().peers.remove(&connection);
@@ -565,10 +575,14 @@ fn serve_connection(
     };
     crate::control_events::connected_with(connection, writer.clone(), permit.clone());
     let mut reader = BufReader::new(pipe);
-    let mut line = Vec::new();
+    let mut line = zeroize::Zeroizing::new(Vec::new());
     loop {
         if stop.load(Ordering::Acquire) {
             return;
+        }
+        zeroize::Zeroize::zeroize(&mut *line);
+        if line.capacity() > PIPE_BUFFER as usize {
+            line.shrink_to(PIPE_BUFFER as usize);
         }
         match read_line(&mut reader, &mut line) {
             Ok(true) => {}
@@ -593,16 +607,26 @@ fn serve_connection(
                 return;
             }
         }
-        let request = std::mem::take(&mut line);
-        let trimmed = request.trim_ascii();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let _counting = crate::counted::carried().enter();
-        let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-        let peer_left = || reader.get_ref().peer_left();
-        let answer =
-            answer_wire_line_with(connection, request, trimmed, coordinator, Some(&peer_left));
+        let answer = {
+            let trimmed = line.trim_ascii();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let _counting = crate::counted::carried().enter();
+            let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
+            let peer_state = || {
+                if reader.get_ref().peer_left() {
+                    super::wire::Peer::Gone
+                } else {
+                    super::wire::Peer::Here
+                }
+            };
+            let answer =
+                answer_wire_line_with(connection, request, trimmed, coordinator, Some(&peer_state));
+            (request, answer)
+        };
+        zeroize::Zeroize::zeroize(&mut *line);
+        let (request, answer) = answer;
         let live = coordinator
             .upgrade()
             .is_some_and(|c| c.control_connection_live(connection));
@@ -679,13 +703,7 @@ mod tests {
     }
 
     fn app_with_control() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("pipe"),
         ));
         let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
@@ -702,6 +720,35 @@ mod tests {
         let mut line = String::new();
         assert_ne!(reader.read_line(&mut line).unwrap(), 0);
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn a_second_server_on_a_served_pipe_is_a_retryable_conflict_and_teardown_keeps_its_scope() {
+        let owner = crate::control_scope::ControlScope::fresh();
+        let (app, _) = app_with_control();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        let server = owner
+            .run(|| ControlServer::start(socket.clone(), &app))
+            .unwrap();
+        assert!(server.healthy());
+        let second = ControlServer::start(socket, &app);
+        assert!(
+            second
+                .as_ref()
+                .is_err_and(|problem| problem.kind() == io::ErrorKind::AddrInUse),
+            "{second:?}"
+        );
+        let other = crate::control_scope::ControlScope::fresh();
+        other.run(|| drop(server));
+        assert_eq!(
+            owner.run(|| super::super::TEARDOWNS.with(|count| *count)),
+            1
+        );
+        assert_eq!(
+            other.run(|| super::super::TEARDOWNS.with(|count| *count)),
+            0
+        );
     }
 
     #[test]

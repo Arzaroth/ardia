@@ -8,6 +8,8 @@ pub const MIN_CLIENT_PROTOCOL: u64 = 4;
 pub const MAX_ID_BYTES: usize = 256;
 pub const CONTROL_OFF: &str = "Control is off.";
 pub const OPEN_QUEUED: &str = "open_queued";
+pub const OPEN_URLS: &str = "open_urls";
+pub const OPEN_WINDOW: &str = "open_window";
 pub const QUITTING: &str = "Ardia is quitting.";
 pub const NO_ANSWER_IN_TIME: &str = "Ardia didn't answer in time; the request may still run.";
 
@@ -16,6 +18,7 @@ pub struct Request {
     pub id: Value,
     pub method: String,
     pub params: Value,
+    pub activation: ardia_engine::LinkActivation,
 }
 
 fn usable_id(id: &Value) -> bool {
@@ -31,18 +34,32 @@ fn usable_id(id: &Value) -> bool {
     }
 }
 
+fn whole_numbers(value: &mut Value) -> bool {
+    match value {
+        Value::Number(number) if number.is_f64() => match number.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < (1u64 << 53) as f64 => {
+                *value = Value::from(f as i64);
+                true
+            }
+            _ => false,
+        },
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |changed, item| whole_numbers(item) | changed),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |changed, item| whole_numbers(item) | changed),
+        _ => false,
+    }
+}
+
 pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
+    let bad = |id, message: &str| (id, ControlError::new("bad_request", message));
     let Ok(doc) = serde_json::from_slice::<Value>(line) else {
-        return Err((
-            Value::Null,
-            ControlError::new("bad_request", "The line isn't JSON."),
-        ));
+        return Err(bad(Value::Null, "The line isn't JSON."));
     };
-    let Value::Object(doc) = doc else {
-        return Err((
-            Value::Null,
-            ControlError::new("bad_request", "A request is a JSON object."),
-        ));
+    let Value::Object(mut doc) = doc else {
+        return Err(bad(Value::Null, "A request is a JSON object."));
     };
     let id = doc.get("id").cloned().unwrap_or(Value::Null);
     if !usable_id(&id) {
@@ -56,26 +73,31 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
             ),
         ));
     }
-    let Some(method) = doc.get("method").and_then(Value::as_str) else {
-        return Err((
-            id,
-            ControlError::new("bad_request", "A request needs a method."),
-        ));
+    let Some(method) = doc.get("method").and_then(Value::as_str).map(str::to_owned) else {
+        return Err(bad(id, "A request needs a method."));
     };
-    let params = match doc.get("params") {
+    let params = match doc.remove("params") {
         None => Value::Object(Map::new()),
-        Some(params @ Value::Object(_)) => params.clone(),
-        Some(_) => {
-            return Err((
-                id,
-                ControlError::new("bad_request", "params must be an object."),
-            ));
+        Some(mut params @ Value::Object(_)) => {
+            if whole_numbers(&mut params) {
+                ardia_telemetry::counts::count("cli_whole_decimals");
+            }
+            params
         }
+        Some(_) => {
+            return Err(bad(id, "params must be an object."));
+        }
+    };
+    let activation = if matches!(method.as_str(), "open_url" | OPEN_URLS) {
+        ardia_engine::LinkActivation::from_wire(doc.get("activationToken"), doc.get("focus"))
+    } else {
+        Default::default()
     };
     Ok(Request {
         id,
-        method: method.to_owned(),
+        method,
         params,
+        activation,
     })
 }
 
@@ -136,20 +158,15 @@ pub const CATALOG: &[MethodSpec] = &[
         area: "control",
         mutates: false,
         description: "Say which control protocol the client speaks and who it is; answers Ardia's version and protocol.",
-        params: || {
-            json!({ "type": "object", "properties": {
-                "protocol": { "type": "integer", "minimum": 1 },
-                "caller": { "type": "object", "properties": { "name": { "type": "string" }, "app": { "type": "string" } } }
-            }, "additionalProperties": false })
-        },
+        params: crate::program_control_caller::hello_params,
         result: "{ app, version, protocol, minClientProtocol }",
     },
     MethodSpec {
         name: "caller",
         area: "control",
         mutates: false,
-        description: "Show this connection's caller in the control pill.",
-        params: none,
+        description: "Show or update this connection's caller and task title in the control pill.",
+        params: crate::program_control_caller::caller_params,
         result: "{ ok }",
     },
     MethodSpec {
@@ -386,9 +403,9 @@ pub const CATALOG: &[MethodSpec] = &[
         name: "status",
         area: "app",
         mutates: false,
-        description: "The app's version, engine and window and tab counts.",
+        description: "The app's version, engine and window and tab counts, and with ARDIA_TEST_INPUT=1 the state of the last mouse gesture.",
         params: none,
-        result: "{ version, engine, started, shuttingDown, windows, tabs, liveTabs, profiles, focusedWindow, activeTab }",
+        result: "{ version, engine, started, shuttingDown, windows, tabs, liveTabs, profiles, focusedWindow, activeTab, mouseGesture? }",
     },
     MethodSpec {
         name: "open_url",
@@ -397,6 +414,22 @@ pub const CATALOG: &[MethodSpec] = &[
         description: "Open a link as if another app had opened it.",
         params: || json!({ "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"], "additionalProperties": false }),
         result: "{ opened }",
+    },
+    MethodSpec {
+        name: OPEN_URLS,
+        area: "tabs",
+        mutates: true,
+        description: "Open up to 64 links from one launch as if another app had opened them together, keeping their order.",
+        params: || json!({ "type": "object", "properties": { "urls": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 64 } }, "required": ["urls"], "additionalProperties": false }),
+        result: "{ opened }",
+    },
+    MethodSpec {
+        name: OPEN_WINDOW,
+        area: "windows",
+        mutates: true,
+        description: "Open a new window for a launch, private when asked, with up to 64 links or search text in its tabs.",
+        params: crate::launch_open::window_params_schema,
+        result: "Without more, { opened, links }. Instance handoffs with more, including more: false, return { accepted, continuation? }.",
     },
     MethodSpec {
         name: OPEN_QUEUED,
@@ -490,83 +523,23 @@ pub const CATALOG: &[MethodSpec] = &[
         params: none,
         result: "{ quitting }",
     },
-    MethodSpec {
-        name: "plugins",
-        area: "plugins",
-        mutates: false,
-        description: "Installed plugins.",
-        params: none,
-        result: "[{ name, title, version, enabled, active, needsReview, process, contributes, tools, problems }]",
-    },
-    MethodSpec {
-        name: "plugins.official",
-        area: "plugins",
-        mutates: false,
-        description: "The official plugins Ardia offers.",
-        params: none,
-        result: "[{ name, title, blurb, icon, version, example, update, state }]",
-    },
-    MethodSpec {
-        name: "plugins.enable",
-        area: "plugins",
-        mutates: true,
-        description: "Ask the user to turn a plugin on (shows its consent sheet).",
-        params: plugin_name,
-        result: "{ ok } | { waiting }",
-    },
-    MethodSpec {
-        name: "plugins.disable",
-        area: "plugins",
-        mutates: true,
-        description: "Turn a plugin off.",
-        params: plugin_name,
-        result: "{ ok }",
-    },
-    MethodSpec {
-        name: "plugins.remove",
-        area: "plugins",
-        mutates: true,
-        description: "Remove a plugin.",
-        params: plugin_name,
-        result: "{ ok }",
-    },
-    MethodSpec {
-        name: "plugins.call",
-        area: "plugins",
-        mutates: true,
-        description: "Call a plugin's tool.",
-        params: || {
-            json!({ "type": "object", "properties": {
-                "plugin": { "type": "string" }, "tool": { "type": "string" }, "input": {}
-            }, "required": ["plugin", "tool"], "additionalProperties": false })
-        },
-        result: "the tool's result",
-    },
 ];
 
-fn plugin_name() -> Value {
-    json!({ "type": "object", "properties": {
-        "name": { "type": "string", "description": "A plugin name from plugins" }
-    }, "required": ["name"], "additionalProperties": false })
+fn spec_row(spec: &MethodSpec) -> Value {
+    json!({ "name": spec.name, "area": spec.area, "mutates": spec.mutates, "description": spec.description, "params": (spec.params)(), "result": spec.result })
 }
 
 pub fn catalog() -> Value {
-    Value::Array(
-        CATALOG
-            .iter()
-            .map(|spec| {
-                json!({
-                    "name": spec.name,
-                    "area": spec.area,
-                    "mutates": spec.mutates,
-                    "description": spec.description,
-                    "params": (spec.params)(),
-                    "result": spec.result,
-                })
-            })
-            .chain(crate::control_ops::table::listed().map(|m| m.catalog_row()))
-            .collect(),
-    )
+    static CACHED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        Value::Array(
+            CATALOG
+                .iter()
+                .map(spec_row)
+                .chain(crate::control_ops::table::listed().map(|m| m.catalog_row()))
+                .collect(),
+        )
+    });
+    CACHED.clone()
 }
 
 pub fn is_method(name: &str) -> bool {
@@ -785,6 +758,15 @@ mod tests {
         );
         let ok = parse_request(br#"{"id":9007199254740991,"method":"status"}"#).expect("ok");
         assert_eq!(ok.params, json!({}));
+        let whole = parse_request(
+            br#"{"id":3,"method":"devtools.send","params":{"session":3.0,"at":[20.0,-0.0,1.5],"far":1e300,"top":9007199254740991.0,"under":0.9999999999999999}}"#,
+        )
+        .expect("ok");
+        assert_eq!(whole.params["session"].as_i64(), Some(3));
+        assert_eq!(whole.params["at"], json!([20, 0, 1.5]));
+        assert_eq!(whole.params["far"], json!(1e300));
+        assert_eq!(whole.params["top"].as_i64(), Some(9_007_199_254_740_991));
+        assert_eq!(whole.params["under"], json!(0.9999999999999999));
     }
 
     #[test]
@@ -815,6 +797,24 @@ mod tests {
     }
 
     #[test]
+    fn launch_handoff_catalog_distinguishes_handoff_from_legacy_windows() {
+        let listed = catalog();
+        let method = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == OPEN_WINDOW)
+            .unwrap();
+        let forms = &method["params"]["oneOf"];
+        assert_eq!(forms[0]["additionalProperties"], false);
+        assert!(forms[0]["properties"].get("more").is_none());
+        assert_eq!(forms[1]["required"], json!(["private", "more"]));
+        assert_eq!(forms[1]["then"]["required"], json!(["urls"]));
+        assert_eq!(forms[1]["then"]["properties"]["urls"]["minItems"], 1);
+        assert!(method["result"].as_str().unwrap().contains("more: false"));
+    }
+
+    #[test]
     fn the_catalog_lists_every_method_with_a_schema() {
         let listed = catalog();
         let names: Vec<&str> = listed
@@ -824,7 +824,16 @@ mod tests {
             .filter_map(|m| m["name"].as_str())
             .collect();
         for name in [
-            "hello", "caller", "methods", "run", "status", "input", "open_url", "profile",
+            "hello",
+            "caller",
+            "methods",
+            "run",
+            "status",
+            "input",
+            "open_url",
+            "open_urls",
+            "open_window",
+            "profile",
         ] {
             assert!(names.contains(&name), "{name} is listed");
         }

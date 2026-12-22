@@ -9,16 +9,21 @@
 #   --record         after your own `cargo clippy ... -D warnings`: run fmt and the touched crates' tests, then record
 #   --inputs         print the paths the push guard treats as Rust
 #   --print-touched  print the touched crates as a --crates value
+#   --print-scope    print the base the touched crates are measured against, then the --print-touched line
 #
 # On a Mac outside CI the run goes through scripts/agent/run: a free cargo slot here (the check lane, or the build lane
 # when bundle is a step), else the Agent check workflow on CI, whose passing run the push guard accepts. With
 # GPUI_CHECKS_OUT set it stays local. GPUI_CHECKS_CI=1 sends it straight to CI (a test that fails only because of this
-# Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
+# Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot; scripts/agent/run --local
+# sets it, so `scripts/agent/run --local -- scripts/gpui-checks.sh` checks in the slot --local took.
 #
 # check compiles every crate in the workspace, third_party/gpui included, with all its targets.
 # Linux and Windows run check, clippy and test; fmt and bundle run on macOS. On Windows the test groups
 # run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
+# Outside CI, on a Mac whose `xcrun -sdk macosx metal` fails (Command Line Tools only, or no Metal Toolchain), check,
+# clippy, test, attached and dialogs pass `--features <dep>/runtime_shaders` for the selected crates that build GPUI's
+# Metal shaders, so they compile at run time instead. GPUI_CHECKS_RUNTIME_SHADERS=1 or 0 forces it on or off.
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
 # A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
 # changes it checked against the merge base with origin/main (or with the stacked base, when scripts/agent/guard-git
@@ -29,9 +34,10 @@ case "${1:-}" in -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); prin
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/current-copy.sh"
+. "$repo/scripts/lib/runtime-shaders.sh"
 refuse_old_copy "$0"
 cd "$repo"
-all_crates=(ardia-app ardia-app-host ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
+all_crates=(ardia-app ardia-app-host ardia-state ardia-sync-merge ardia-sync-protocol ardia-omnibox ardia-content-rules ardia-engine ardia-engine-ipc ardia-ui ardia-theme ardia-telemetry ardia-flight-recorder ardia-profile ardia-shell ardia-import-readers ardia-fs ardia-platform ardia-units ardia-doctor ardia-sync ardia-webkit ardia-storage)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
 package_flags() {
@@ -138,9 +144,28 @@ checked_inputs() {
   own_changes "$base" "$tree"
 }
 
+known_steps=(fmt lint check clippy test bundle attached dialogs apphost)
+
+refuse_unknown_steps() {
+  local arg known
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --crates) shift 2 || return 0 ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  for arg in "$@"; do
+    for known in "${known_steps[@]}"; do [ "$arg" = "$known" ] && continue 2; done
+    echo "gpui-checks: no step '$arg' (${known_steps[*]}); nothing ran" >&2
+    exit 64
+  done
+}
+refuse_unknown_steps "$@"
+
 if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
   case " $* " in
-    *" --inputs "* | *" --print-touched "*) ;;
+    *" --inputs "* | *" --print-touched "* | *" --print-scope "*) ;;
     *)
       lane=(--check)
       case " $* " in
@@ -165,8 +190,9 @@ scope=all
 while [ $# -gt 0 ]; do
   case "$1" in
     --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
-    --print-touched)
+    --print-touched | --print-scope)
       resolved_base="$(change_base)"
+      if [ "$1" = --print-scope ]; then echo "$resolved_base"; fi
       touched="$(touched_crates | paste -sd, -)"
       if [ "$touched" = all ]; then echo all; elif [ -z "$touched" ]; then echo none; else echo "$touched"; fi
       exit 0
@@ -214,41 +240,62 @@ if [ -n "$marker" ] && [ "$records" = 1 ]; then
   before="$(checked_inputs)" || { echo "gpui-checks: could not read the Rust changes to record" >&2; exit 1; }
 fi
 
+for step in check clippy test attached dialogs; do
+  if has_step "$step"; then runtime_shaders_needed || true; break; fi
+done
+
 for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
     fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
-    check) cargo check --locked --workspace --all-targets ;;
-    lint) scripts/lint-patterns.sh --test ;;
+    check)
+      set_shader_flags --workspace
+      cargo check --locked --workspace --all-targets ${shader_flags[@]+"${shader_flags[@]}"}
+      ;;
+    lint)
+      scripts/lint-patterns.sh --test
+      node scripts/lint-render-reach.mjs
+      ;;
     clippy)
       if [ ${#tested[@]} -eq 0 ]; then
         echo "no touched crates to lint"
       else
-        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") --all-targets -- -D warnings
+        set_shader_flags "${tested[@]}"
+        clippy_flags=()
+        if [ "${GPUI_MACOS_CLIPPY_INCREMENTAL:-}" = 1 ]; then
+          clippy_flags=(--config profile.dev.package.ardia-app.incremental=true --config profile.dev.package.ardia-ui.incremental=true)
+        fi
+        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") ${shader_flags[@]+"${shader_flags[@]}"} --all-targets ${clippy_flags[@]+"${clippy_flags[@]}"} -- -D warnings
       fi
       ;;
     test)
       if [ ${#tested[@]} -eq 0 ]; then
         echo "no touched crates to test"
       else
-        read -r -a flags <<<"$(package_flags "${tested[@]}" | tr '\n' ' ')"
+        set_shader_flags "${tested[@]}"
+        read -r -a flags <<<"$(package_flags "${tested[@]}" | tr '\n' ' ') ${shader_flags[*]-}"
         logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
-        lanes=()
         stop_lanes() {
-          local lane children child
-          for lane in ${lanes[@]+"${lanes[@]}"}; do
-            children=$(pgrep -P "$lane" 2>/dev/null || true)
-            kill -TERM "$lane" 2>/dev/null || true
-            for child in $children; do kill -TERM "$child" 2>/dev/null || true; done
-          done
+          local lane
+          for lane in $(jobs -p); do kill -TERM "$lane" 2>/dev/null || true; done
           wait 2>/dev/null || true
           rm -rf "$logs"
         }
-        trap stop_lanes EXIT
+        trap 'trap "" TERM INT; stop_lanes' EXIT
         trap 'exit 130' INT
         trap 'exit 143' TERM
-        if [ "${ARDIA_REQUIRE_TRANSLATE_SHIM:-}" = 1 ] && [[ " ${tested[*]} " == *" ardia-app "* ]]; then
+        macos_app=0
+        check_shims=0
+        if [[ " ${tested[*]} " == *" ardia-app "* ]]; then
+          if [ "$(uname -s)" = Darwin ]; then macos_app=1; fi
+          check_shims=${ARDIA_REQUIRE_TRANSLATE_SHIM:-0}
+        fi
+        if [ "$macos_app" = 1 ] || [ "$check_shims" = 1 ]; then
           cargo test --locked --no-run --message-format=json-render-diagnostics "${flags[@]}" >"$logs/build.json"
+        else
+          cargo test --locked --no-run "${flags[@]}"
+        fi
+        if [ "$check_shims" = 1 ]; then
           python3 -I - "$logs/build.json" <<'PY'
 import json, sys
 scripts = []
@@ -264,10 +311,10 @@ if not scripts:
     sys.exit("gpui-checks: cargo reported no build script for ardia-app, so the translation shim can't be checked")
 if not all("translate_shim" in message.get("cfgs", []) for message in scripts):
     sys.exit("gpui-checks: ardia-app built without the translation shim (swiftc failed in crates/ardia-app/build.rs), so page translation would be off")
-print("==> the translation shim is built and linked")
+if not all("popover_shim" in message.get("cfgs", []) for message in scripts):
+    sys.exit("gpui-checks: ardia-app built without the native popovers (swiftc failed in crates/ardia-app/build.rs), so they would fall back to the built-in panels")
+print("==> the translation shim and the native popovers are built and linked")
 PY
-        else
-          cargo test --locked --no-run "${flags[@]}"
         fi
         groups=(race-lab rest)
         run_group() {
@@ -275,25 +322,49 @@ PY
           shift
           local start=$SECONDS
           local status=0
-          local selection
+          local selection command
+          local current="" stopped=0
           local bounded=("$repo/scripts/agent/deadline" --timeout 2400 --)
           case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) bounded=() ;; esac
+          trap 'stopped=1; [ -z "$current" ] || kill -TERM "$current" 2>/dev/null || true' TERM
           for selection in "$@"; do
+            [ "$stopped" = 0 ] || break
             read -ra selection <<<"$selection"
-            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+            if [ "${selection[0]}" = macos_harnesses ]; then
+              cd "$repo/crates/ardia-app"
+              command=(env "CARGO_MANIFEST_DIR=$PWD" "$dispatcher" "${selection[1]}")
+            else
+              cd "$repo"
+              command=(cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}")
+            fi
+            ${bounded[@]+"${bounded[@]}"} "${command[@]}" >>"$logs/$name.log" 2>&1 &
+            current=$!
+            [ "$stopped" = 0 ] || kill -TERM "$current" 2>/dev/null || true
+            wait "$current" || status=$?
+            [ "$stopped" = 0 ] || wait "$current" 2>/dev/null || true
+            current=""
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }
         run_group race-lab "--lib race_lab::" &
-        lanes+=($!)
         targets="--bins"
-        if cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
+        harnesses=()
+        if [ "$macos_app" = 1 ]; then
+          python3 -I - "$logs/build.json" >"$logs/targets" <<'PY'
+import json, runpy, sys
+tests = {m["target"]["name"]: m["executable"] for m in map(json.loads, open(sys.argv[1]))
+         if m.get("executable") and "test" in m["target"]["kind"]}
+print(tests.pop("macos_harnesses"))
+print("--bins", *(f"--test {name}" for name in sorted(tests)))
+print(*runpy.run_path("scripts/ci/gpui-tests.py")["MACOS_APP_CASES"])
+PY
+          { read -r dispatcher; read -r targets; read -ra cases; } <"$logs/targets"
+          for name in "${cases[@]}"; do harnesses+=("macos_harnesses $name"); done
+        elif cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
           targets="--bins --test *"
         fi
-        run_group rest "--lib -- --skip race_lab::" "$targets" "--doc" &
-        lanes+=($!)
-        wait ${lanes[@]+"${lanes[@]}"}
-        lanes=()
+        run_group rest "--lib -- --skip race_lab::" "$targets" ${harnesses[@]+"${harnesses[@]}"} "--doc" &
+        wait
         failed=0
         for name in "${groups[@]}"; do
           read -r status seconds <"$logs/$name.status"
@@ -320,7 +391,10 @@ PY
       case "$(uname -s)" in
         Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p gpui_platform --features x11 --test attached_linux ;;
         MINGW* | MSYS* | CYGWIN*) cargo test --locked -p gpui_platform --test attached_windows ;;
-        Darwin) cargo test --locked -p gpui_platform --test attached_macos ;;
+        Darwin)
+          set_shader_flags gpui_platform
+          cargo test --locked -p gpui_platform ${shader_flags[@]+"${shader_flags[@]}"} --test attached_macos
+          ;;
         *) echo "gpui-checks: no attached harness for $(uname -s)" >&2; exit 64 ;;
       esac
       ;;
@@ -328,7 +402,11 @@ PY
       case "$(uname -s)" in
         Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked -p ardia-app --features attached-harness --test refusal_dialog_attached ;;
         MINGW* | MSYS* | CYGWIN*) cargo test --locked -p ardia-app --features attached-harness --test refusal_dialog_attached ;;
-        *) echo "gpui-checks: the dialogs harness runs on Linux and Windows" >&2; exit 64 ;;
+        Darwin)
+          set_shader_flags ardia-app
+          cargo test --locked -p ardia-app ${shader_flags[@]+"${shader_flags[@]}"} --test macos_harnesses -- quit_question_attached
+          ;;
+        *) echo "gpui-checks: no dialogs harness for $(uname -s)" >&2; exit 64 ;;
       esac
       ;;
     apphost)
@@ -338,7 +416,7 @@ PY
         *) echo "gpui-checks: the app library runs inside the Linux and Windows engines; apphost runs there" >&2 ;;
       esac
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, lint, check, clippy, test, bundle, attached, dialogs, apphost)" >&2; exit 64 ;;
+    *) echo "gpui-checks: no step '$step' (${known_steps[*]})" >&2; exit 64 ;;
   esac
 done
 

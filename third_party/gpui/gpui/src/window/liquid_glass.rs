@@ -1,8 +1,8 @@
 use crate::{
     BorderStyle, Bounds, BoxShadow, Corners, Edges, Hsla, LiquidGlassRegion, LiquidGlassStyle,
-    Path, PathBuilder, Pixels, Primitive, Rgba, ScaledPixels, Size, Window, WindowAppearance,
-    WindowBackgroundAppearance, fill, hsla, linear_color_stop, linear_gradient, point, px, quad,
-    transparent_black,
+    NativeGlassSurface, Path, PathBuilder, Pixels, Primitive, Rgba, ScaledPixels, Size, Window,
+    WindowAppearance, WindowBackgroundAppearance, fill, hsla, linear_color_stop, linear_gradient,
+    point, px, quad, transparent_black,
 };
 
 const IMPLICIT_ID: u64 = 1 << 63;
@@ -18,6 +18,20 @@ pub struct PaintLiquidGlass {
     pub group_id: Option<u64>,
     /// The native glass view's alpha, from 0 to 1. Non-finite values mean 1.
     pub alpha: f32,
+    /// The corners of a triangle, in the unit space of the bounds, outside
+    /// which the glass is hidden. The corner radius is ignored when it is set.
+    pub triangle: Option<[[f32; 2]; 3]>,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintGlassSurface {
+    pub id: Option<u64>,
+    pub bounds: Bounds<Pixels>,
+    pub corner_radius: Pixels,
+    pub tint: Option<Rgba>,
+    pub style: LiquidGlassStyle,
+    pub alpha: Option<f32>,
 }
 
 #[allow(missing_docs)]
@@ -38,15 +52,24 @@ impl Window {
         if opacity.is_nan() || opacity <= 0. || alpha <= 0. || glass.bounds.is_empty() {
             return;
         }
-        let corner_radius = glass
-            .corner_radius
-            .max(Pixels::ZERO)
-            .min(glass.bounds.size.width.min(glass.bounds.size.height) / 2.);
+        let triangle = glass.triangle.and_then(crate::unit_triangle);
+        if glass.triangle.is_some() && triangle.is_none() {
+            return;
+        }
+        let corner_radius = if triangle.is_some() {
+            Pixels::ZERO
+        } else {
+            glass
+                .corner_radius
+                .max(Pixels::ZERO)
+                .min(glass.bounds.size.width.min(glass.bounds.size.height) / 2.)
+        };
         let frost = Frost {
             bounds: glass.bounds,
             corners: Corners::all(corner_radius),
             tint: glass.tint,
             style: glass.style,
+            triangle,
         };
         if !self.composites_liquid_glass() {
             self.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost));
@@ -55,7 +78,7 @@ impl Window {
         let id = match glass.id {
             Some(id) => id & !IMPLICIT_ID,
             None => {
-                let index = self.next_frame.scene.liquid_glass_count() as u64 + 1;
+                let index = self.next_frame.scene.liquid_glass_paints() as u64 + 1;
                 let scope = self.element_id_stack.hash().as_u64();
                 IMPLICIT_ID | (scope ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15))
             }
@@ -69,20 +92,141 @@ impl Window {
             corner_radius: corner_radius.scale(self.scale_factor() * length_scale),
             tint: glass.tint,
             style: glass.style,
-            group_id: glass.group_id,
+            group_id: if triangle.is_some() {
+                None
+            } else {
+                glass.group_id
+            },
             alpha: alpha * opacity.min(1.),
+            triangle,
         };
+        let rotates = self
+            .next_frame
+            .scene
+            .paint_transform()
+            .is_some_and(|transform| transform.map_axis_aligned(bounds).is_none());
         if alpha < 1. {
-            let fallback = self.capture_fallback(|window| {
-                window
-                    .with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
-            });
+            let fallback = self.capture_frost(&frost, alpha, false);
+            let group_frost = if rotates {
+                self.capture_frost(&frost, alpha, true)
+            } else {
+                fallback.clone()
+            };
             self.next_frame
                 .scene
-                .insert_liquid_glass_with_fallback(region, fallback);
+                .insert_liquid_glass_with_frosts(region, fallback, group_frost);
         } else {
-            self.next_frame.scene.insert_liquid_glass(region);
+            let group_frost = self.capture_frost(&frost, alpha, rotates);
+            self.next_frame
+                .scene
+                .insert_liquid_glass_with_group_frost(region, group_frost);
         }
+    }
+
+    pub fn paint_glass_surface<R>(
+        &mut self,
+        surface: PaintGlassSurface,
+        paint: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let alpha = surface.alpha.map_or(1., native_glass_alpha);
+        let corner_radius = surface
+            .corner_radius
+            .max(Pixels::ZERO)
+            .min(surface.bounds.size.width.min(surface.bounds.size.height) / 2.);
+        let (bounds, content_mask, length_scale) = self.native_region_frame(surface.bounds);
+        let rotates = self
+            .next_frame
+            .scene
+            .paint_transform()
+            .is_some_and(|transform| transform.map_axis_aligned(bounds).is_none());
+        let above = self.composites_liquid_glass()
+            && self.platform_window.composites_opacity_groups()
+            && self.element_opacity() >= 1.
+            && alpha > 0.
+            && !rotates
+            && !bounds.intersect(&content_mask).is_empty()
+            && !self.next_frame.scene.is_capturing()
+            && self.next_frame.scene.allows_glass_surface();
+        if !above {
+            return self.with_opacity(surface.alpha, true, |window| {
+                window.paint_liquid_glass(PaintLiquidGlass {
+                    id: surface.id,
+                    bounds: surface.bounds,
+                    corner_radius,
+                    tint: surface.tint,
+                    style: surface.style,
+                    group_id: None,
+                    alpha: 1.,
+                    triangle: None,
+                });
+                paint(window)
+            });
+        }
+        let id = match surface.id {
+            Some(id) => id & !IMPLICIT_ID,
+            None => {
+                let scope = self.element_id_stack.hash().as_u64();
+                let index = self.next_frame.scene.glass_surface_count() as u64;
+                IMPLICIT_ID | (scope ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            }
+        };
+        self.next_frame.scene.push_glass_surface(
+            NativeGlassSurface {
+                id,
+                bounds,
+                content_mask,
+                corner_radius: corner_radius.scale(self.scale_factor() * length_scale),
+                style: surface.style,
+                tint: surface.tint,
+            },
+            alpha,
+        );
+        let result = paint(self);
+        self.next_frame.scene.pop_group();
+        result
+    }
+
+    pub(crate) fn with_opacity_or_glass_surface<R>(
+        &mut self,
+        id: Option<u64>,
+        style: &crate::Style,
+        bounds: Bounds<Pixels>,
+        paint: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(glass) = style.glass_surface else {
+            return self.with_opacity(style.opacity, style.opacity_group, paint);
+        };
+        let corners = style
+            .corner_radii
+            .to_pixels(self.current_rem_size())
+            .clamp_radii_for_quad_size(bounds.size);
+        let corner_radius = corners
+            .top_left
+            .max(corners.top_right)
+            .max(corners.bottom_right)
+            .max(corners.bottom_left);
+        self.paint_glass_surface(
+            PaintGlassSurface {
+                id,
+                bounds,
+                corner_radius,
+                tint: glass.tint.map(Rgba::from),
+                style: glass.style,
+                alpha: style.opacity,
+            },
+            paint,
+        )
+    }
+
+    fn capture_frost(&mut self, frost: &Frost, alpha: f32, unrotated: bool) -> Vec<Primitive> {
+        self.capture_fallback(|window| {
+            let rotation = unrotated.then(|| window.next_frame.scene.set_paint_transform(None));
+            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(frost));
+            if let Some(rotation) = rotation {
+                window.next_frame.scene.set_paint_transform(rotation);
+            }
+        })
     }
 
     pub(super) fn capture_fallback(&mut self, paint: impl FnOnce(&mut Self)) -> Vec<Primitive> {
@@ -121,6 +265,38 @@ impl Window {
         let look = FrostedLook::new(dark, glass.style);
         let bounds = glass.bounds;
         let corners = glass.corners;
+        if let Some(triangle) = glass.triangle {
+            let at = |[x, y]: [f32; 2]| {
+                point(
+                    bounds.origin.x + bounds.size.width * x,
+                    bounds.origin.y + bounds.size.height * y,
+                )
+            };
+            let shape = || {
+                let mut shape = PathBuilder::fill();
+                shape.move_to(at(triangle[0]));
+                shape.line_to(at(triangle[1]));
+                shape.line_to(at(triangle[2]));
+                shape.close();
+                shape.build()
+            };
+            if let Ok(path) = shape() {
+                self.paint_path(
+                    path,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(look.top, 0.),
+                        linear_color_stop(look.bottom, 1.),
+                    ),
+                );
+            }
+            if let Some(tint) = glass.tint
+                && let Ok(path) = shape()
+            {
+                self.paint_path(path, Hsla::from(tint));
+            }
+            return;
+        }
         self.paint_quad(quad(
             bounds,
             corners,
@@ -203,6 +379,7 @@ pub(super) struct Frost {
     pub(super) corners: Corners<Pixels>,
     pub(super) tint: Option<Rgba>,
     pub(super) style: LiquidGlassStyle,
+    pub(super) triangle: Option<[[f32; 2]; 3]>,
 }
 
 struct FrostedLook {
@@ -217,8 +394,8 @@ impl FrostedLook {
     fn new(dark: bool, style: LiquidGlassStyle) -> Self {
         let white = |alpha| hsla(0., 0., 1., alpha);
         let frost = match style {
-            LiquidGlassStyle::Regular => 1.,
-            LiquidGlassStyle::Clear => 0.5,
+            LiquidGlassStyle::Regular | LiquidGlassStyle::InteractiveRegular => 1.,
+            LiquidGlassStyle::Clear | LiquidGlassStyle::InteractiveClear => 0.5,
         };
         if dark {
             Self {

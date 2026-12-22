@@ -1,297 +1,26 @@
-use std::collections::hash_map::DefaultHasher;
+mod navigation;
+
+pub(crate) use navigation::SiteVisits;
+
+pub use ardia_webkit::site_sync::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_state::model::PageEngine;
-use ardia_state::settings::{EngineMode, Settings};
 use ardia_state::{ProfileId, TabId};
 use futures::FutureExt as _;
-use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use parking_lot::Mutex;
 
 use super::site_data::{
-    self, Base, CarryPriority, Ledger, PageCookie, bare_domain, cookie_fingerprint, cookie_key,
-    cookie_reaches_host, domain_of_key, host_of_origin, needs_carry, site_of_host, touch,
-    web_origin, with_ledger,
+    self, Base, CarryPriority, PageCookie, bare_domain, cookie_reaches_host, domain_of_key,
+    host_of_origin, site_of_host, touch, web_origin, with_ledger,
 };
 use super::site_gate;
 use super::telemetry::{self, SiteDataCarry, SiteDataSkip};
 use crate::coordinator::AppCoordinator;
 use crate::counted::{Counted, Token, token};
-
-pub const PUSH_DELAY: Duration = Duration::from_millis(400);
-pub const SETTLE_PUSH: Duration = Duration::from_millis(3_000);
-pub const CHANGE_DEBOUNCE: Duration = Duration::from_millis(300);
-pub const UNDER_WAY_POLL: Duration = Duration::from_millis(50);
-pub const MAX_CHANGED_DOMAINS: usize = 200;
-pub const MAX_KNOWN_SITES: usize = 20;
-const RECENT_WEBKIT_VISIT: Duration = Duration::from_secs(5);
-
-pub type Prints = BTreeMap<String, u64>;
-
-pub fn fingerprints(cookies: &[PageCookie]) -> Prints {
-    let mut sorted: Vec<&PageCookie> = cookies.iter().collect();
-    sorted.sort_by(|a, b| {
-        (a.domain.as_str(), a.name.as_str(), a.path.as_str()).cmp(&(
-            b.domain.as_str(),
-            b.name.as_str(),
-            b.path.as_str(),
-        ))
-    });
-    let mut hashers: BTreeMap<String, DefaultHasher> = BTreeMap::new();
-    for cookie in sorted {
-        let domain = cookie.domain.trim_matches('.').to_lowercase();
-        let hasher = hashers.entry(domain).or_default();
-        cookie.name.hash(hasher);
-        cookie.path.hash(hasher);
-        cookie.value.hash(hasher);
-        let minutes = if cookie.expires > 0.0 {
-            (cookie.expires / 60.0).floor() as i64
-        } else {
-            -1
-        };
-        minutes.hash(hasher);
-    }
-    hashers
-        .into_iter()
-        .map(|(domain, hasher)| (domain, hasher.finish()))
-        .collect()
-}
-
-fn cookie_fingerprints(cookies: &[PageCookie]) -> Base {
-    cookies
-        .iter()
-        .map(|cookie| (cookie_key(cookie), cookie_fingerprint(cookie)))
-        .collect()
-}
-
-pub fn changed_domains(was: &Prints, now: &Prints) -> Vec<String> {
-    let all: std::collections::BTreeSet<&String> = was.keys().chain(now.keys()).collect();
-    all.into_iter()
-        .filter(|domain| was.get(*domain) != now.get(*domain))
-        .take(MAX_CHANGED_DOMAINS)
-        .cloned()
-        .collect()
-}
-
-pub fn known_sites(ledger: &Ledger, profile: &str, sites: &[String]) -> Vec<String> {
-    let Some(p) = ledger.get(profile) else {
-        return Vec::new();
-    };
-    let mut found: Vec<String> = Vec::new();
-    let mut add = |site: &str| {
-        if !found.iter().any(|known| known == site) {
-            found.push(site.to_owned());
-        }
-    };
-    for site in sites {
-        if p.sites.contains_key(site) {
-            add(site);
-        }
-        for (name, entry) in &p.sites {
-            if entry.at.get(PageEngine::Webkit).is_some() && entry.hops.contains(site) {
-                add(name);
-            }
-        }
-    }
-    found.truncate(MAX_KNOWN_SITES);
-    found
-}
-
-pub fn webkit_in_use(settings: &Settings, ledger: &Ledger, profile: &str) -> bool {
-    if !background_carry_enabled(settings) {
-        return false;
-    }
-    settings.engine_mode == EngineMode::Webkit
-        || settings
-            .website_engines
-            .values()
-            .any(|engine| *engine == PageEngine::Webkit)
-        || ledger.get(profile).is_some_and(|p| {
-            p.sites
-                .values()
-                .any(|entry| entry.at.get(PageEngine::Webkit).is_some())
-        })
-}
-
-fn needs_webkit_preflight(
-    ledger: Option<&site_data::ProfileLedger>,
-    site: &str,
-    origin: &str,
-    open_in_chromium: bool,
-) -> bool {
-    let entry = ledger.and_then(|ledger| ledger.sites.get(site));
-    needs_carry(entry, PageEngine::Webkit, open_in_chromium)
-        || ledger.is_some_and(|ledger| {
-            let host = host_of_origin(origin);
-            ledger
-                .cookies
-                .keys()
-                .any(|key| site_data::cookie_reaches_host(site_data::domain_of_key(key), &host))
-                || ledger
-                    .storage
-                    .get(origin)
-                    .is_some_and(|saved| !saved.is_empty())
-        })
-}
-
-fn background_carry_enabled(settings: &Settings) -> bool {
-    settings.engine_switch_carries_site_data && settings.engine_mode != EngineMode::Chromium
-}
-
-type WebKitVisit = (String, String);
-
-struct ProvisionalVisit {
-    visit: WebKitVisit,
-    reconciled: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct WebKitVisits {
-    current: HashMap<TabId, WebKitVisit>,
-    provisional_visits: HashMap<TabId, ProvisionalVisit>,
-    recent: HashMap<WebKitVisit, Instant>,
-    checked: HashMap<WebKitVisit, u64>,
-    next_grant: u64,
-    revisions: HashMap<String, u64>,
-}
-
-impl WebKitVisits {
-    fn prune_checked(&mut self, now: Instant) {
-        self.recent
-            .retain(|_, at| now.saturating_duration_since(*at) < RECENT_WEBKIT_VISIT);
-        let retained: HashSet<_> = self
-            .current
-            .values()
-            .chain(self.provisional_visits.values().map(|load| &load.visit))
-            .chain(self.recent.keys())
-            .collect();
-        self.checked.retain(|visit, _| retained.contains(visit));
-    }
-
-    fn note(&mut self, tab: &TabId, next: Option<WebKitVisit>, now: Instant) {
-        if self.current.get(tab) == next.as_ref() {
-            return;
-        }
-        self.prune_checked(now);
-        if let Some(previous) = self.current.remove(tab) {
-            self.recent.insert(previous, now);
-        }
-        if let Some(next) = next {
-            let provisional = self
-                .provisional_visits
-                .get(tab)
-                .is_some_and(|load| load.visit == next)
-                .then(|| self.provisional_visits.remove(tab))
-                .flatten();
-            let returning = self.recent.remove(&next).is_some();
-            if !self.current.values().any(|visit| visit == &next) {
-                if returning {
-                    *self.revisions.entry(next.0.clone()).or_default() += 1;
-                }
-                self.checked.remove(&next);
-            }
-            if provisional.is_some_and(|load| load.reconciled) && !self.checked.contains_key(&next)
-            {
-                self.next_grant += 1;
-                self.checked.insert(next.clone(), self.next_grant);
-            }
-            self.current.insert(tab.clone(), next);
-        }
-    }
-
-    fn begin_load(&mut self, tab: Option<&TabId>, profile: &str, origin: &str, now: Instant) {
-        let visit = (profile.to_owned(), origin.to_owned());
-        if !self.current.values().any(|current| current == &visit) {
-            *self.revisions.entry(profile.to_owned()).or_default() += 1;
-            self.checked.remove(&visit);
-            self.recent.remove(&visit);
-            for load in self
-                .provisional_visits
-                .values_mut()
-                .filter(|load| load.visit == visit)
-            {
-                load.reconciled = false;
-            }
-        }
-        if let Some(tab) = tab {
-            self.provisional_visits.insert(
-                tab.clone(),
-                ProvisionalVisit {
-                    visit,
-                    reconciled: false,
-                },
-            );
-        }
-        self.prune_checked(now);
-    }
-
-    fn finish_load(&mut self, tab: &TabId, now: Instant) {
-        if self.provisional_visits.remove(tab).is_some() {
-            self.prune_checked(now);
-        }
-    }
-
-    fn revision(&self, profile: &str) -> u64 {
-        self.revisions.get(profile).copied().unwrap_or(0)
-    }
-
-    fn record_checked(&mut self, profile: &str, origins: Vec<String>, revision: u64, now: Instant) {
-        if revision == self.revision(profile) {
-            for origin in origins {
-                let visit = (profile.to_owned(), origin);
-                for load in self
-                    .provisional_visits
-                    .values_mut()
-                    .filter(|load| load.visit == visit)
-                {
-                    load.reconciled = true;
-                }
-                self.checked.entry(visit).or_insert_with(|| {
-                    self.next_grant += 1;
-                    self.next_grant
-                });
-            }
-            self.prune_checked(now);
-        }
-    }
-
-    fn active_origins(&self, profile: &str) -> HashMap<String, u64> {
-        self.checked_origins(profile, self.current.values())
-    }
-
-    fn origins(&self, profile: &str, now: Instant) -> HashMap<String, u64> {
-        let recent = self.recent.iter().filter_map(|(visit, at)| {
-            (now.saturating_duration_since(*at) < RECENT_WEBKIT_VISIT).then_some(visit)
-        });
-        self.checked_origins(profile, self.current.values().chain(recent))
-    }
-
-    fn checked_origins<'a>(
-        &self,
-        profile: &str,
-        visits: impl Iterator<Item = &'a WebKitVisit>,
-    ) -> HashMap<String, u64> {
-        visits
-            .filter(|visit| visit.0 == profile)
-            .filter_map(|visit| {
-                self.checked
-                    .get(visit)
-                    .map(|grant| (visit.1.clone(), *grant))
-            })
-            .collect()
-    }
-}
-
-pub(super) fn retain_unchanged_grants(
-    sampled: &mut HashMap<String, u64>,
-    current: &HashMap<String, u64>,
-) {
-    sampled.retain(|origin, grant| current.get(origin) == Some(grant));
-}
 
 struct ObservedDeletion {
     at: Instant,
@@ -307,6 +36,9 @@ struct CookieSnapshot {
 
 #[derive(Default)]
 struct CookieObservations {
+    writing_domains: HashMap<String, usize>,
+    refreshing_domains: HashSet<String>,
+    queued_domains: HashSet<String>,
     snapshot: Option<CookieSnapshot>,
     in_flight: Option<u64>,
     pending: Option<Counted<CookieObservation>>,
@@ -378,6 +110,7 @@ impl CookieObservations {
     fn finish(&mut self, epoch: u64) -> Option<Counted<CookieObservation>> {
         let next = self.pending.take().filter(|next| next.get().epoch == epoch);
         self.in_flight = next.as_ref().map(|next| next.get().epoch);
+        self.refreshing_domains = std::mem::take(&mut self.queued_domains);
         next
     }
 
@@ -406,6 +139,12 @@ impl CookieObservations {
         } else {
             Vec::new()
         };
+        let muted = |domain: &str| {
+            self.writing_domains.contains_key(domain)
+                || self.refreshing_domains.contains(domain)
+                || self.queued_domains.contains(domain)
+        };
+        changed.retain(|domain| !muted(domain));
         if before.epoch != snapshot.epoch {
             self.deletions.clear();
             self.unconfirmed_deletions.clear();
@@ -449,6 +188,9 @@ impl CookieObservations {
                 continue;
             }
             let domain = domain_of_key(&key);
+            if muted(domain.trim_matches('.')) {
+                continue;
+            }
             if hosts.iter().any(|host| cookie_reaches_host(domain, host)) {
                 changed.push(bare_domain(domain));
                 self.deletions.insert(
@@ -474,7 +216,8 @@ impl CookieObservations {
         }
         for (key, deletion) in awaiting_confirmation {
             let domain = domain_of_key(&key);
-            if !snapshot.keys.contains_key(&key)
+            if !muted(domain.trim_matches('.'))
+                && !snapshot.keys.contains_key(&key)
                 && at.saturating_duration_since(deletion.at) < RECENT_WEBKIT_VISIT
                 && deletion.grants.iter().any(|(origin, grant)| {
                     current.get(origin) == Some(grant)
@@ -498,7 +241,6 @@ struct SyncState {
     next_timer: u64,
     timers: HashMap<String, u64>,
     observations: HashMap<String, CookieObservations>,
-    tab_urls: HashMap<TabId, String>,
 }
 
 static SYNC: Mutex<Option<SyncState>> = Mutex::new(None);
@@ -508,15 +250,13 @@ fn with_sync<T>(run: impl FnOnce(&mut SyncState) -> T) -> T {
     run(guard.get_or_insert_with(SyncState::default))
 }
 
-pub(crate) fn sleeper(delay: Duration) -> oneshot::Receiver<()> {
-    crate::counted::sleep_under("ardia-site-sync-timer", delay)
-}
-
 pub(super) fn until_carried(key: site_data::CarryKey) -> LocalBoxFuture<'static, SiteDataCarry> {
     async move {
         let began = Instant::now();
         while site_data::carry_under_way(&key) && began.elapsed() < site_data::CARRY_DEADLINE {
-            let _ = sleeper(UNDER_WAY_POLL).await;
+            if sleeper(UNDER_WAY_POLL).await.is_err() {
+                break;
+            }
         }
         SiteDataCarry::default()
     }
@@ -525,6 +265,11 @@ pub(super) fn until_carried(key: site_data::CarryKey) -> LocalBoxFuture<'static,
 
 fn carry_key(profile: &str, site: &str, to: PageEngine) -> String {
     format!("{profile}|{site}|{to:?}")
+}
+
+#[cfg(test)]
+pub(super) fn scheduled(profile: &str, site: &str, to: PageEngine) -> bool {
+    with_sync(|sync| sync.timers.contains_key(&carry_key(profile, site, to)))
 }
 
 #[derive(Clone)]
@@ -579,7 +324,62 @@ impl WebKitStoreBinding {
     }
 }
 
+pub(super) struct WebKitCookieWrite<'a> {
+    app: &'a AppCoordinator,
+    profile: &'a str,
+    domains: HashSet<String>,
+}
+
+impl Drop for WebKitCookieWrite<'_> {
+    fn drop(&mut self) {
+        if self.domains.is_empty() {
+            return;
+        }
+        with_sync(|sync| {
+            let Some(book) = sync.observations.get_mut(self.profile) else {
+                return;
+            };
+            for domain in self.domains.drain() {
+                let Some(count) = book.writing_domains.get_mut(&domain) else {
+                    continue;
+                };
+                *count -= 1;
+                if *count == 0 {
+                    book.writing_domains.remove(&domain);
+                    if book.in_flight.is_some() {
+                        book.queued_domains.insert(domain);
+                    } else {
+                        book.refreshing_domains.insert(domain);
+                    }
+                }
+            }
+        });
+        self.app
+            .queue_cookie_observation(self.profile.to_owned(), false);
+    }
+}
+
 impl AppCoordinator {
+    pub(super) fn begin_webkit_cookie_write<'a>(
+        &'a self,
+        profile: &'a str,
+        domains: HashSet<String>,
+    ) -> WebKitCookieWrite<'a> {
+        if !domains.is_empty() {
+            with_sync(|sync| {
+                let book = sync.observations.entry(profile.to_owned()).or_default();
+                for domain in &domains {
+                    *book.writing_domains.entry(domain.clone()).or_default() += 1;
+                }
+            });
+        }
+        WebKitCookieWrite {
+            app: self,
+            profile,
+            domains,
+        }
+    }
+
     fn webkit_profile_binding_epoch(&self, profile: &ProfileId) -> u64 {
         self.bridge
             .lock()
@@ -647,6 +447,14 @@ impl AppCoordinator {
         self.bridge.lock().webkit.committed_sites.revision(profile)
     }
 
+    pub(super) fn revoke_webkit_restore(&self, profile: &str, origin: &str) -> u64 {
+        self.bridge
+            .lock()
+            .webkit
+            .committed_sites
+            .revoke_checked(profile, origin)
+    }
+
     pub(crate) fn note_webkit_restored(&self, profile: &str, origins: Vec<String>, revision: u64) {
         self.bridge.lock().webkit.committed_sites.record_checked(
             profile,
@@ -656,7 +464,7 @@ impl AppCoordinator {
         );
     }
 
-    fn carries_site_data_in_background(&self) -> bool {
+    pub(crate) fn carries_site_data_in_background(&self) -> bool {
         background_carry_enabled(&self.store().snapshot().settings)
     }
 
@@ -692,7 +500,17 @@ impl AppCoordinator {
             weak.upgrade()
                 .is_some_and(|app| app.carries_site_data_in_background())
         });
-        self.carry_site_while(binding, site, to, origin, Some(still), priority)
+        self.carry_site_while(
+            binding,
+            site,
+            site_data::CarryRoute {
+                to,
+                cause: site_data::CarryCause::Sync,
+            },
+            origin,
+            Some(still),
+            priority,
+        )
     }
 
     fn site_sync_later(
@@ -951,98 +769,6 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn note_webkit_page_settled(
-        &self,
-        tab: &TabId,
-        url: &str,
-        committed: &str,
-        loading: bool,
-    ) {
-        if loading || url != committed || !self.carries_site_data_in_background() {
-            return;
-        }
-        let state = self.store().snapshot();
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return;
-        };
-        if listed.is_incognito() {
-            return;
-        }
-        let Some(origin) = web_origin(url) else {
-            return;
-        };
-        let profile = state.engine_profile(&listed.profile_id);
-        let needs_restore = !self
-            .bridge
-            .lock()
-            .webkit
-            .committed_sites
-            .checked
-            .contains_key(&(profile.clone(), origin.clone()));
-        log::trace!("{tab} settled on {origin} in {profile:?}");
-        self.watch_webkit_cookies(&profile);
-        let host = host_of_origin(&origin);
-        let learn = self.learn_domains(vec![host.clone()]);
-        let me = self.weak();
-        self.spawn_under(token(), async move {
-            learn.await;
-            let site = site_of_host(&host);
-            if let Some(me) = me.upgrade()
-                && !site.is_empty()
-            {
-                if needs_restore {
-                    me.carry_soon(&profile, &site, PageEngine::Webkit, SETTLE_PUSH);
-                }
-                me.carry_soon(&profile, &site, PageEngine::Chromium, SETTLE_PUSH);
-            }
-        });
-    }
-
-    pub(crate) fn note_chromium_address(&self, tab: &TabId, url: &str) {
-        let fresh = with_sync(|sync| {
-            if sync.tab_urls.get(tab).map(String::as_str) == Some(url) {
-                false
-            } else {
-                sync.tab_urls.insert(tab.clone(), url.to_owned());
-                true
-            }
-        });
-        if !fresh || !self.carries_site_data_in_background() {
-            return;
-        }
-        let state = self.store().snapshot();
-        with_sync(|sync| sync.tab_urls.retain(|t, _| state.tab(t.as_str()).is_some()));
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return;
-        };
-        if listed.is_incognito() {
-            return;
-        }
-        let Some(origin) = web_origin(url) else {
-            return;
-        };
-        let profile = state.engine_profile(&listed.profile_id);
-        let data_dir = self.config().data_dir.clone();
-        let in_use = with_ledger(data_dir.as_deref(), |ledger| {
-            webkit_in_use(&state.settings, ledger, &profile)
-        });
-        if !in_use {
-            return;
-        }
-        let host = host_of_origin(&origin);
-        let learn = self.learn_domains(vec![host.clone()]);
-        let me = self.weak();
-        self.spawn_under(token(), async move {
-            learn.await;
-            let site = site_of_host(&host);
-            if let Some(me) = me.upgrade()
-                && !site.is_empty()
-            {
-                me.carry_soon(&profile, &site, PageEngine::Webkit, SETTLE_PUSH);
-            }
-        });
-    }
-
     fn webkit_cookie_profile_exists(&self, profile: &str) -> bool {
         self.store().read(|state| {
             state
@@ -1198,6 +924,7 @@ impl AppCoordinator {
     pub(super) fn hold_cookie_observation<'a>(
         &'a self,
         profile: &'a str,
+        schedule_carry: bool,
     ) -> impl FnOnce(&[PageCookie]) + 'a {
         let observation = self.request_cookie_observation(profile, true).unwrap();
         move |cookies| {
@@ -1206,7 +933,7 @@ impl AppCoordinator {
                 return;
             };
             let update = observation.fingerprint(Instant::now(), cookies, queued_grants);
-            self.settle_webkit_cookies(profile, epoch, Some(update), false);
+            self.settle_webkit_cookies(profile, epoch, Some(update), schedule_carry);
         }
     }
 
@@ -1251,13 +978,7 @@ impl AppCoordinator {
         }
     }
 
-    fn cookies_changed_in(&self, profile: String) {
-        if self.carries_site_data_in_background() {
-            self.queue_cookie_observation(profile, true);
-        }
-    }
-
-    pub(super) fn queue_cookie_observation(&self, profile: String, announce: bool) {
+    pub(crate) fn queue_cookie_observation(&self, profile: String, announce: bool) {
         if let Some(observation) = self.request_cookie_observation(&profile, announce) {
             self.refresh_webkit_cookies(profile, observation);
         }
@@ -1309,175 +1030,27 @@ thread_local! {
     };
 }
 
-#[cfg(any(target_os = "macos", test))]
-struct CookieStoreWatch<S> {
-    store: S,
-    profiles: HashSet<String>,
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn watch_cookie_store<S>(
-    stores: &mut HashMap<usize, CookieStoreWatch<S>>,
-    key: usize,
-    profile: &str,
-    store: impl FnOnce() -> S,
-) -> (bool, bool) {
-    match stores.entry(key) {
-        std::collections::hash_map::Entry::Occupied(mut watched) => {
-            (watched.get_mut().profiles.insert(profile.to_owned()), false)
-        }
-        std::collections::hash_map::Entry::Vacant(watched) => {
-            watched.insert(CookieStoreWatch {
-                store: store(),
-                profiles: HashSet::from([profile.to_owned()]),
-            });
-            (true, true)
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn unwatch_cookie_store<S>(
-    stores: &mut HashMap<usize, CookieStoreWatch<S>>,
-    profile: &str,
-) -> Option<S> {
-    let key = stores.iter_mut().find_map(|(key, watched)| {
-        (watched.profiles.remove(profile) && watched.profiles.is_empty()).then_some(*key)
-    })?;
-    stores.remove(&key).map(|watched| watched.store)
-}
-
-#[cfg(target_os = "macos")]
-mod native {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    use std::sync::Weak;
-
-    use objc2::rc::Retained;
-    use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-    use objc2_web_kit::{WKHTTPCookieStore, WKHTTPCookieStoreObserver};
-
-    use super::{CookieStoreWatch, unwatch_cookie_store, watch_cookie_store};
-    use crate::coordinator::AppCoordinator;
-    use crate::webkit::site_data::{PageCookie, native as cookies};
-
-    pub struct WatchIvars {
-        coordinator: Weak<AppCoordinator>,
-        stores: RefCell<HashMap<usize, CookieStoreWatch<Retained<WKHTTPCookieStore>>>>,
-    }
-
-    define_class!(
-        #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
-        #[name = "ArdiaGpuiWebKitCookieWatch"]
-        #[ivars = WatchIvars]
-        pub struct CookieWatch;
-
-        unsafe impl NSObjectProtocol for CookieWatch {}
-
-        unsafe impl WKHTTPCookieStoreObserver for CookieWatch {
-            #[unsafe(method(cookiesDidChangeInCookieStore:))]
-            unsafe fn changed(&self, cookie_store: &WKHTTPCookieStore) {
-                let key = cookie_store as *const WKHTTPCookieStore as usize;
-                let profiles = self
-                    .ivars()
-                    .stores
-                    .borrow()
-                    .get(&key)
-                    .map(|watched| watched.profiles.clone());
-                if let (Some(profiles), Some(coordinator)) =
-                    (profiles, self.ivars().coordinator.upgrade())
-                {
-                    for profile in profiles {
-                        coordinator.cookies_changed_in(profile);
-                    }
-                }
-            }
-        }
-    );
-
-    thread_local! {
-        static WATCH: RefCell<Option<Retained<CookieWatch>>> = const { RefCell::new(None) };
-    }
-
-    fn watcher(coordinator: Weak<AppCoordinator>) -> Option<Retained<CookieWatch>> {
-        let mtm = MainThreadMarker::new()?;
-        Some(WATCH.with(|watch| {
-            watch
-                .borrow_mut()
-                .get_or_insert_with(|| {
-                    let this = CookieWatch::alloc(mtm).set_ivars(WatchIvars {
-                        coordinator,
-                        stores: RefCell::new(HashMap::new()),
-                    });
-                    unsafe { msg_send![super(this), init] }
-                })
-                .clone()
-        }))
-    }
-
-    pub fn watch(coordinator: Weak<AppCoordinator>, profile: &str) -> bool {
-        let Some(cookie_store) = cookies::cookie_store(profile) else {
-            return false;
-        };
-        let Some(watch) = watcher(coordinator) else {
-            return false;
-        };
-        let key = Retained::as_ptr(&cookie_store) as usize;
-        let (registered, first) =
-            watch_cookie_store(&mut watch.ivars().stores.borrow_mut(), key, profile, || {
-                cookie_store.clone()
-            });
-        if first {
-            unsafe { cookie_store.addObserver(ProtocolObject::from_ref(&*watch)) };
-        }
-        registered
-    }
-
-    pub fn unwatch(profile: &str) {
-        WATCH.with(|watch| {
-            let watch = watch.borrow().clone();
-            if let Some(watch) = watch {
-                let store = unwatch_cookie_store(&mut watch.ivars().stores.borrow_mut(), profile);
-                if let Some(store) = store {
-                    unsafe { store.removeObserver(ProtocolObject::from_ref(&*watch)) };
-                }
-            }
-        });
-    }
-
-    pub fn read_all(profile: &str, done: impl FnOnce(Vec<PageCookie>) + 'static) -> bool {
-        let Some(cookie_store) = cookies::cookie_store(profile) else {
-            return false;
-        };
-        cookies::every_cookie(&cookie_store, done);
-        true
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod native {
-    use std::sync::Weak;
-
-    use crate::coordinator::AppCoordinator;
-    use crate::webkit::site_data::PageCookie;
-
-    pub fn watch(_: Weak<AppCoordinator>, _: &str) -> bool {
-        false
-    }
-
-    pub fn unwatch(_: &str) {}
-
-    pub fn read_all(_: &str, _: impl FnOnce(Vec<PageCookie>) + 'static) -> bool {
-        false
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::site_data::{Ledger, cookie_fingerprint, cookie_key};
     use super::*;
-    use crate::webkit::site_data::SiteEntry;
+    use crate::webkit::site_data::{SiteEntry, merge_into};
+    use ardia_state::ids::IdGen;
+    use ardia_state::persistence::session::{LoadOptions, SessionData};
+    use ardia_state::settings::{EngineMode, Settings};
+    use ardia_state::{Action, BrowserState, BrowserStore};
+    use futures::channel::oneshot;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+    use std::task::Context;
+
+    const Z: Duration = Duration::ZERO;
+    type WatchMap = Rc<RefCell<HashMap<usize, CookieStoreWatch<i32>>>>;
+    type Preflight = (
+        oneshot::Sender<()>,
+        LocalBoxFuture<'static, Option<LocalBoxFuture<'static, SiteDataCarry>>>,
+    );
 
     fn cookie(domain: &str, name: &str, value: &str) -> PageCookie {
         serde_json::from_value(serde_json::json!({
@@ -1486,477 +1059,444 @@ mod tests {
         .expect("cookie")
     }
 
-    fn webkit_observer_app(profiles: &[&str]) -> Arc<AppCoordinator> {
-        use ardia_state::persistence::session::{LoadOptions, SessionData};
-        use ardia_state::{Action, BrowserState, BrowserStore};
-
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0),
-            ardia_state::ids::IdGen::with_launch(profiles[0]),
-        ));
+    fn observer_app(profiles: &[&str]) -> Arc<AppCoordinator> {
+        let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
+        let id_gen = IdGen::with_launch(profiles[0]);
+        let store = Arc::new(BrowserStore::in_memory(state, id_gen));
         let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
         let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        for name in profiles {
-            app.dispatch_action(Action::CreateProfileAs {
+        for &name in profiles {
+            let act = Action::CreateProfileAs {
                 id: ProfileId::new(name),
-                name: (*name).into(),
+                name: name.into(),
                 color: None,
                 icon: None,
-            })
-            .unwrap();
+            };
+            app.dispatch_action(act).unwrap();
         }
         app
     }
 
-    #[test]
-    fn cookie_observer_drops_in_flight_work_and_detaches_after_the_last_profile_is_deleted() {
-        use ardia_state::Action;
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        let profile = "cookie-observer-delete-first";
-        let sibling = "cookie-observer-delete-second";
-        let app = webkit_observer_app(&[profile, sibling]);
-
-        let watches = Rc::new(RefCell::new(HashMap::new()));
-        assert_eq!(
-            watch_cookie_store(&mut watches.borrow_mut(), 1, profile, || 42),
-            (true, true)
-        );
-        assert_eq!(
-            watch_cookie_store(&mut watches.borrow_mut(), 1, sibling, || 42),
-            (true, false)
-        );
-        let detached = Rc::new(RefCell::new(Vec::new()));
-        let registered = watches.clone();
-        let removed = detached.clone();
-        COOKIE_UNWATCH_FIXTURE.with(|fixture| {
-            fixture.replace(Some(Box::new(move |profile| {
-                if let Some(store) = unwatch_cookie_store(&mut registered.borrow_mut(), profile) {
-                    removed.borrow_mut().push(store);
-                }
-            })));
-        });
-
-        let baseline = [cookie("app.test", "login", "signed-in")];
-        app.hold_cookie_observation(profile)(&baseline);
-        let active = app.request_cookie_observation(profile, true).unwrap();
-        let epoch = active.epoch;
-        assert!(app.request_cookie_observation(profile, true).is_none());
-        with_sync(|sync| {
-            let book = &sync.observations[profile];
-            assert!(book.snapshot.is_some());
-            assert!(book.pending.is_some());
-        });
-        let grants = app.queued_cookie_grants(profile, epoch).unwrap();
-        let completed = active.fingerprint(Instant::now(), &[], grants);
-
-        app.dispatch_action(Action::DeleteProfile {
-            profile: ProfileId::new(profile),
-        })
-        .unwrap();
-        assert!(site_data::clear_epoch(profile) > epoch);
-        assert!(app.queued_cookie_grants(profile, epoch).is_none());
-        assert!(
-            app.finish_cookie_observation(profile, epoch, Some(completed))
-                .is_none()
-        );
-        assert!(app.request_cookie_observation(profile, true).is_none());
-        assert!(!with_sync(|sync| sync.observations.contains_key(profile)));
-        assert!(detached.borrow().is_empty());
-        assert_eq!(
-            watches.borrow()[&1].profiles,
-            HashSet::from([sibling.to_owned()])
-        );
-
-        app.dispatch_action(Action::DeleteProfile {
-            profile: ProfileId::new(sibling),
-        })
-        .unwrap();
-        assert_eq!(*detached.borrow(), [42]);
-        assert!(watches.borrow().is_empty());
-        COOKIE_UNWATCH_FIXTURE.with(|fixture| {
-            fixture.take();
-        });
+    fn delete_profile(app: &AppCoordinator, p: &str) {
+        let act = Action::DeleteProfile {
+            profile: ProfileId::new(p),
+        };
+        app.dispatch_action(act).unwrap();
     }
 
-    #[test]
-    fn cookie_observer_retires_the_old_store_when_the_last_profile_rebinds() {
-        use ardia_state::Action;
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        let profile = "cookie-observer-rebound";
-        let alias = "cookie-observer-rebound-alias";
-        let source = "cookie-observer-rebound-source";
-        let app = webkit_observer_app(&[profile, alias, source]);
-        app.dispatch_action(Action::ShareProfileData {
-            profile: ProfileId::new(alias),
-            with: ProfileId::new(profile),
-        })
-        .unwrap();
-
-        let watches = Rc::new(RefCell::new(HashMap::new()));
-        assert_eq!(
-            watch_cookie_store(&mut watches.borrow_mut(), 1, profile, || 42),
-            (true, true)
-        );
-        assert_eq!(
-            watch_cookie_store(&mut watches.borrow_mut(), 2, source, || 43),
-            (true, true)
-        );
-        let detached = Rc::new(RefCell::new(Vec::new()));
-        let registered = watches.clone();
-        let removed = detached.clone();
-        COOKIE_UNWATCH_FIXTURE.with(|fixture| {
-            fixture.replace(Some(Box::new(move |profile| {
-                if let Some(store) = unwatch_cookie_store(&mut registered.borrow_mut(), profile) {
-                    removed.borrow_mut().push(store);
-                }
-            })));
-        });
-
-        let binding = WebKitStoreBinding::new(&app, profile.into(), Some(ProfileId::new(profile)));
-        let epoch = binding.epoch;
-        assert!(binding.is_current(&app));
-        app.hold_cookie_observation(profile)(&[cookie("app.test", "login", "signed-in")]);
-        let active = app.request_cookie_observation(profile, true).unwrap();
-        assert!(app.request_cookie_observation(profile, true).is_none());
-        let grants = app.queued_cookie_grants(profile, epoch).unwrap();
-        let completion = active.fingerprint(Instant::now(), &[], grants);
-
-        app.dispatch_action(Action::ShareProfileData {
-            profile: ProfileId::new(profile),
-            with: ProfileId::new(source),
-        })
-        .unwrap();
-        assert!(!binding.is_current(&app));
-        assert_eq!(site_data::clear_epoch(profile), epoch);
-        assert!(with_sync(|sync| sync.observations[profile]
-            .snapshot
-            .is_some()));
-        assert!(detached.borrow().is_empty());
-
-        app.dispatch_quietly(Action::ShareProfileData {
-            profile: ProfileId::new(alias),
-            with: ProfileId::new(source),
-        })
-        .expect("the importer can rebind the last profile");
-        assert!(site_data::clear_epoch(profile) > epoch);
-        assert!(
-            app.finish_cookie_observation(profile, epoch, Some(completion))
-                .is_none()
-        );
-        assert!(!with_sync(|sync| sync.observations.contains_key(profile)));
-        assert_eq!(*detached.borrow(), [42]);
-        assert_eq!(
-            watches.borrow()[&2].profiles,
-            HashSet::from([source.to_owned()])
-        );
-        COOKIE_UNWATCH_FIXTURE.with(|fixture| {
-            fixture.take();
-        });
+    fn share_profile(app: &AppCoordinator, p: &str, with: &str) {
+        let act = Action::ShareProfileData {
+            profile: ProfileId::new(p),
+            with: ProfileId::new(with),
+        };
+        app.dispatch_action(act).unwrap();
     }
 
-    #[test]
-    fn webkit_preflight_abandons_deleted_profiles_before_ledger_or_store_work() {
-        use ardia_state::Action;
-        use std::task::Context;
+    fn ledger_has_site(profile: &str, host: &str) -> bool {
+        with_ledger(None, |l| {
+            l.get(profile).is_some_and(|e| e.sites.contains_key(host))
+        })
+    }
 
-        for (profile, host, needs_carry, delete_during_lookup) in [
-            (
-                "preflight-deleted-touch",
-                "preflight-touch.example",
-                false,
-                true,
-            ),
-            (
-                "preflight-deleted-read",
-                "preflight-read.example",
-                true,
-                true,
-            ),
-            (
-                "preflight-deleted-carry",
-                "preflight-carry.example",
-                true,
-                false,
-            ),
-        ] {
-            let app = webkit_observer_app(&[profile]);
-            let origin = format!("https://{host}");
-            if needs_carry {
-                let login = cookie(host, "login", "signed-in");
-                with_ledger(None, |ledger| {
-                    ledger
-                        .entry(profile.to_owned())
-                        .or_default()
-                        .cookies
-                        .insert(cookie_key(&login), cookie_fingerprint(&login));
-                });
-            }
-            let binding =
-                WebKitStoreBinding::new(&app, profile.into(), Some(ProfileId::new(profile)));
-            let (reply, lookup) = oneshot::channel();
-            let mut prepare = app.prepare_webkit_load(binding, origin, |requested| {
-                assert_eq!(requested, host);
-                async move {
-                    lookup.await.unwrap();
-                    site_data::remember_domain(host, host);
-                }
-                .boxed_local()
+    fn grants(pairs: &[(&str, u64)]) -> HashMap<String, u64> {
+        pairs.iter().map(|&(k, v)| (k.into(), v)).collect()
+    }
+
+    fn obs(epoch: u64, pairs: &[(&str, u64)]) -> CookieObservation {
+        CookieObservation {
+            epoch,
+            grants: grants(pairs),
+            announce: true,
+        }
+    }
+
+    fn seeded_obs(now: Instant, ck: &PageCookie, g: &HashMap<String, u64>) -> CookieObservations {
+        let mut book = CookieObservations::default();
+        let base = book.request(obs(0, &[])).unwrap();
+        let update = base.fingerprint(now, std::slice::from_ref(ck), HashMap::new());
+        book.settle(update, g);
+        assert!(book.finish(0).is_none());
+        book
+    }
+
+    struct Unwatch(WatchMap, Rc<RefCell<Vec<i32>>>);
+
+    impl Unwatch {
+        fn new() -> Self {
+            let (w, d): (WatchMap, Rc<RefCell<Vec<i32>>>) = Default::default();
+            let (wc, dc) = (w.clone(), d.clone());
+            COOKIE_UNWATCH_FIXTURE.with(|f| {
+                f.replace(Some(Box::new(move |p| {
+                    if let Some(s) = unwatch_cookie_store(&mut wc.borrow_mut(), p) {
+                        dc.borrow_mut().push(s);
+                    }
+                })));
             });
-            let delete = || {
-                app.dispatch_action(Action::DeleteProfile {
-                    profile: ProfileId::new(profile),
-                })
-                .unwrap();
-            };
-            let mut cx = Context::from_waker(futures::task::noop_waker_ref());
-            assert!(prepare.as_mut().poll(&mut cx).is_pending());
-            if delete_during_lookup {
-                delete();
+            Self(w, d)
+        }
+
+        fn watch(&self, key: usize, p: &str, store: i32) -> (bool, bool) {
+            watch_cookie_store(&mut self.0.borrow_mut(), key, p, || store)
+        }
+    }
+
+    impl Drop for Unwatch {
+        fn drop(&mut self) {
+            COOKIE_UNWATCH_FIXTURE.with(|f| f.take());
+        }
+    }
+
+    fn start_in_flight(app: &AppCoordinator, p: &str) -> (u64, CookieUpdate) {
+        app.hold_cookie_observation(p, false)(&[cookie("app.test", "login", "signed-in")]);
+        let active = app.request_cookie_observation(p, true).unwrap();
+        let epoch = active.epoch;
+        assert!(app.request_cookie_observation(p, true).is_none());
+        with_sync(|s| {
+            assert!(s.observations[p].snapshot.is_some() && s.observations[p].pending.is_some())
+        });
+        let queued = app.queued_cookie_grants(p, epoch).unwrap();
+        (epoch, active.fingerprint(Instant::now(), &[], queued))
+    }
+
+    fn start_preflight(app: &AppCoordinator, binding: WebKitStoreBinding, host: &str) -> Preflight {
+        let (reply, lookup) = oneshot::channel();
+        let expected = host.to_owned();
+        let mut prepare = app.prepare_webkit_load(binding, format!("https://{host}"), move |req| {
+            assert_eq!(req, expected);
+            async move {
+                lookup.await.unwrap();
+                site_data::remember_domain(&expected, &expected);
             }
-            reply.send(()).unwrap();
-            let carry = futures::executor::block_on(prepare);
-            if delete_during_lookup {
-                assert!(carry.is_none());
-            } else {
-                let carry = carry.expect("the live profile needs a carry");
-                delete();
-                futures::executor::block_on(carry);
-            }
-            assert!(!with_ledger(None, |ledger| {
-                ledger
-                    .get(profile)
-                    .is_some_and(|entry| entry.sites.contains_key(host))
-            }));
+            .boxed_local()
+        });
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+        assert!(prepare.as_mut().poll(&mut cx).is_pending());
+        (reply, prepare)
+    }
+
+    struct Visits(WebKitVisits, &'static str, Instant);
+
+    impl Visits {
+        fn new(profile: &'static str) -> Self {
+            Self(WebKitVisits::default(), profile, Instant::now())
+        }
+
+        fn note(&mut self, tab: &str, origin: Option<&str>) {
+            let v = origin.map(|o| (self.1.into(), o.into()));
+            self.0.note(&TabId::from(tab), v, self.2);
+        }
+
+        fn begin(&mut self, tab: &str, origin: &str) {
+            let id = TabId::from(tab);
+            self.0.begin_load(Some(&id), self.1, origin, self.2);
+        }
+
+        fn check(&mut self, origins: &[&str], rev: Option<u64>) {
+            let rev = rev.unwrap_or_else(|| self.0.revision(self.1));
+            let list = origins.iter().map(|&o| o.into()).collect();
+            self.0.record_checked(self.1, list, rev, self.2);
+        }
+
+        fn active(&self) -> HashMap<String, u64> {
+            self.0.active_origins(self.1)
+        }
+
+        fn origins(&self, dt: Duration) -> HashMap<String, u64> {
+            self.0.origins(self.1, self.2 + dt)
+        }
+
+        fn has(&self, origin: &str, dt: Duration) -> bool {
+            self.origins(dt).contains_key(origin)
         }
     }
 
     #[test]
-    fn webkit_preflight_rejects_a_profile_rebound_away_and_back_to_a_shared_store() {
-        use ardia_state::Action;
-
-        let profile = ProfileId::new("preflight-aba-owner");
-        let shared = ProfileId::new("preflight-aba-shared");
-        let other = ProfileId::new("preflight-aba-other");
-        let app = webkit_observer_app(&[profile.as_str(), shared.as_str(), other.as_str()]);
-        let rebind = |target: &ProfileId| {
-            app.dispatch_action(Action::ShareProfileData {
-                profile: profile.clone(),
-                with: target.clone(),
-            })
-            .unwrap();
+    fn cookie_observer_detaches_on_delete_and_rebind() {
+        let assert_retired = |app: &AppCoordinator, p: &str, epoch, done| {
+            assert!(site_data::clear_epoch(p) > epoch);
+            let res = app.finish_cookie_observation(p, epoch, Some(done));
+            assert!(res.is_none() && !with_sync(|s| s.observations.contains_key(p)));
         };
-        rebind(&shared);
-        let store = shared.as_str();
-        let binding = WebKitStoreBinding::new(&app, store.into(), Some(profile.clone()));
-        let store_epoch = binding.epoch;
-        let binding_epoch = app.webkit_profile_binding_epoch(&profile);
-        let host = "preflight-aba.example";
-        let (reply, lookup) = oneshot::channel();
-        let mut prepare = app.prepare_webkit_load(binding, format!("https://{host}"), |_| {
-            async move {
-                lookup.await.unwrap();
-                site_data::remember_domain(host, host);
+
+        let (p, sib) = ("obs-del-1", "obs-del-2");
+        let app = observer_app(&[p, sib]);
+        let h = Unwatch::new();
+        assert_eq!(h.watch(1, p, 42), (true, true));
+        assert_eq!(h.watch(1, sib, 42), (true, false));
+        let (epoch, done) = start_in_flight(&app, p);
+        delete_profile(&app, p);
+        assert!(app.queued_cookie_grants(p, epoch).is_none());
+        assert_retired(&app, p, epoch, done);
+        assert!(app.request_cookie_observation(p, true).is_none() && h.1.borrow().is_empty());
+        assert_eq!(h.0.borrow()[&1].profiles(), &HashSet::from([sib.into()]));
+        delete_profile(&app, sib);
+        assert_eq!(*h.1.borrow(), [42]);
+        assert!(h.0.borrow().is_empty());
+        drop(h);
+
+        let (p, alias, src) = ("obs-rebind", "obs-rebind-alias", "obs-rebind-src");
+        let app = observer_app(&[p, alias, src]);
+        share_profile(&app, alias, p);
+        let h = Unwatch::new();
+        assert_eq!(h.watch(1, p, 42), (true, true));
+        assert_eq!(h.watch(2, src, 43), (true, true));
+        let binding = WebKitStoreBinding::new(&app, p.into(), Some(ProfileId::new(p)));
+        assert!(binding.is_current(&app));
+        let (epoch, done) = start_in_flight(&app, p);
+        assert_eq!(epoch, binding.epoch);
+
+        share_profile(&app, p, src);
+        assert!(!binding.is_current(&app) && site_data::clear_epoch(p) == epoch);
+        assert!(with_sync(|s| s.observations[p].snapshot.is_some()) && h.1.borrow().is_empty());
+
+        let act = Action::ShareProfileData {
+            profile: ProfileId::new(alias),
+            with: ProfileId::new(src),
+        };
+        app.dispatch_quietly(act).expect("rebind last profile");
+        assert_retired(&app, p, epoch, done);
+        assert_eq!(*h.1.borrow(), [42]);
+        assert_eq!(h.0.borrow()[&2].profiles(), &HashSet::from([src.into()]));
+    }
+
+    #[test]
+    fn webkit_preflight_abandons_deleted_or_rebound_profiles_before_ledger_or_store_work() {
+        for (tag, carry, during) in [
+            ("touch", false, true),
+            ("read", true, true),
+            ("carry", true, false),
+        ] {
+            let (p, host) = (format!("pf-del-{tag}"), format!("pf-{tag}.example"));
+            let app = observer_app(&[&p]);
+            if carry {
+                let ck = cookie(&host, "login", "signed-in");
+                let (k, v) = (cookie_key(&ck), cookie_fingerprint(&ck));
+                with_ledger(None, |l| {
+                    l.entry(p.clone()).or_default().cookies.insert(k, v)
+                });
             }
-            .boxed_local()
-        });
-        let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
-        assert!(prepare.as_mut().poll(&mut cx).is_pending());
-        rebind(&other);
-        rebind(&shared);
-        assert_eq!(site_data::clear_epoch(store), store_epoch);
-        assert_eq!(app.store().snapshot().engine_profile(&profile), store);
-        assert_eq!(
-            app.webkit_profile_binding_epoch(&profile),
-            binding_epoch + 2
-        );
+            let binding = WebKitStoreBinding::new(&app, p.clone(), Some(ProfileId::new(&p)));
+            let (reply, prepare) = start_preflight(&app, binding, &host);
+            if during {
+                delete_profile(&app, &p);
+                reply.send(()).unwrap();
+                assert!(futures::executor::block_on(prepare).is_none());
+            } else {
+                reply.send(()).unwrap();
+                let task = futures::executor::block_on(prepare).expect("live profile needs carry");
+                delete_profile(&app, &p);
+                futures::executor::block_on(task);
+            }
+            assert!(!ledger_has_site(&p, &host));
+        }
+
+        let (p, shared, other, host) = ("aba-owner", "aba-shared", "aba-other", "aba.example");
+        let app = observer_app(&[p, shared, other]);
+        share_profile(&app, p, shared);
+        let owner = ProfileId::new(p);
+        let binding = WebKitStoreBinding::new(&app, shared.into(), Some(owner.clone()));
+        let (store_epoch, bind_epoch) = (binding.epoch, app.webkit_profile_binding_epoch(&owner));
+        let (reply, prepare) = start_preflight(&app, binding, host);
+        share_profile(&app, p, other);
+        share_profile(&app, p, shared);
+        assert_eq!(site_data::clear_epoch(shared), store_epoch);
+        assert_eq!(app.store().snapshot().engine_profile(&owner), shared);
+        assert_eq!(app.webkit_profile_binding_epoch(&owner), bind_epoch + 2);
         reply.send(()).unwrap();
-        assert!(futures::executor::block_on(prepare).is_none());
-        assert!(!with_ledger(None, |ledger| {
-            ledger
-                .get(store)
-                .is_some_and(|entry| entry.sites.contains_key(host))
-        }));
+        assert!(futures::executor::block_on(prepare).is_none() && !ledger_has_site(shared, host));
     }
 
     #[test]
-    fn an_older_reconciled_load_cannot_restore_a_grant_revoked_by_a_newer_preflight() {
-        let mut visits = WebKitVisits::default();
-        let active = TabId::new("active");
-        let older = TabId::new("older");
-        let newer = TabId::new("newer");
-        let profile = "personal";
+    fn webkit_visits_provisional_commits_respect_revisions_and_peers() {
         let origin = "https://a.test";
-        let visit = (profile.into(), origin.into());
-        let now = Instant::now();
-        visits.note(&active, Some(visit.clone()), now);
-        visits.begin_load(Some(&older), profile, origin, now);
-        let revision = visits.revision(profile);
-        visits.record_checked(profile, vec![origin.into()], revision, now);
-        assert!(visits.provisional_visits[&older].reconciled);
+        let active_checked = || {
+            let mut f = Visits::new("personal");
+            f.note("active", Some(origin));
+            f.check(&[origin], None);
+            f
+        };
 
-        visits.note(&active, None, now);
-        visits.begin_load(Some(&newer), profile, origin, now);
-        assert_ne!(visits.revision(profile), revision);
-        visits.note(&older, Some(visit), now);
-        assert!(visits.active_origins(profile).is_empty());
-        assert!(visits.origins(profile, now).is_empty());
-    }
+        let mut f = Visits::new("personal");
+        f.note("active", Some(origin));
+        f.begin("older", origin);
+        let rev = f.0.revision(f.1);
+        f.check(&[origin], Some(rev));
+        assert!(f.0.provisional_reconciled(&TabId::new("older")) == Some(true));
+        f.note("active", None);
+        f.begin("newer", origin);
+        assert_ne!(f.0.revision(f.1), rev);
+        f.note("older", Some(origin));
+        assert!(f.active().is_empty() && f.origins(Z).is_empty());
 
-    #[test]
-    fn a_reconciled_provisional_commit_starts_a_new_grant_after_the_last_tab_leaves() {
-        let mut visits = WebKitVisits::default();
-        let active = TabId::new("active");
-        let loading = TabId::new("loading");
-        let profile = "personal";
-        let origin = "https://a.test";
-        let visit = (profile.into(), origin.into());
-        let now = Instant::now();
-        visits.note(&active, Some(visit.clone()), now);
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        let old_grants = visits.active_origins(profile);
-        assert!(old_grants.contains_key(origin));
-        visits.begin_load(Some(&loading), profile, origin, now);
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        visits.note(&active, None, now);
-        visits.note(&loading, Some(visit), now);
-        let current = visits.active_origins(profile);
+        let mut f = active_checked();
+        let mut stale = f.active();
+        assert!(stale.contains_key(origin));
+        f.begin("loading", origin);
+        f.check(&[origin], None);
+        f.note("active", None);
+        f.note("loading", Some(origin));
+        let current = f.active();
         assert!(current.contains_key(origin));
-        let mut stale = old_grants;
         retain_unchanged_grants(&mut stale, &current);
         assert!(stale.is_empty());
+
+        let mut f = active_checked();
+        let old = f.active()[origin];
+        f.begin("reconciled", origin);
+        f.begin("unchecked", origin);
+        f.check(&[origin], None);
+        f.begin("unchecked", origin);
+        f.note("active", None);
+        f.note("unchecked", Some(origin));
+        assert!(!f.active().contains_key(origin));
+        f.note("reconciled", Some(origin));
+        assert_ne!(f.active()[origin], old);
     }
 
     #[test]
-    fn a_reconciled_provisional_commit_can_publish_after_an_unchecked_peer_commits() {
-        let mut visits = WebKitVisits::default();
-        let active = TabId::new("active");
-        let reconciled = TabId::new("reconciled");
-        let unchecked = TabId::new("unchecked");
-        let profile = "personal";
-        let origin = "https://a.test";
-        let visit = (profile.into(), origin.into());
-        let now = Instant::now();
-        visits.note(&active, Some(visit.clone()), now);
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        let old = visits.active_origins(profile)[origin];
+    fn webkit_visits_restoration_cancellation_and_hop_expiry() {
+        let (origin, other) = ("https://app.test", "https://other.test");
+        let slow = "https://slow.test";
 
-        visits.begin_load(Some(&reconciled), profile, origin, now);
-        visits.begin_load(Some(&unchecked), profile, origin, now);
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        visits.begin_load(Some(&unchecked), profile, origin, now);
-        visits.note(&active, None, now);
-        visits.note(&unchecked, Some(visit.clone()), now);
-        assert!(!visits.active_origins(profile).contains_key(origin));
-        visits.note(&reconciled, Some(visit), now);
-        assert_ne!(visits.active_origins(profile)[origin], old);
-    }
-
-    #[test]
-    fn cookie_observer_retries_an_unconfirmed_absence_after_a_failed_snapshot() {
-        let now = Instant::now();
-        let grant = HashMap::from([("https://a.test".into(), 1)]);
-        let login = cookie("a.test", "login", "signed-in");
-        let observation = |grants| CookieObservation {
-            epoch: 0,
-            grants,
-            announce: true,
+        let mut f = Visits::new("work");
+        f.note("reopened", Some(origin));
+        f.check(&[origin], Some(0));
+        f.note("reopened", None);
+        f.begin("reopened", origin);
+        f.note("reopened", Some(origin));
+        f.check(&[origin], Some(0));
+        let cr = Base::from([("session".into(), "retained".into())]);
+        let merge = |f: &Visits| {
+            let empty = Base::new();
+            merge_into(
+                &empty,
+                &cr,
+                &cr,
+                String::clone,
+                |_, _| true,
+                |_| false,
+                |_| f.has(origin, Z),
+                |_| true,
+            )
         };
-        for (valid_grant, expired) in [(true, false), (false, false), (true, true)] {
-            let mut book = CookieObservations::default();
-            let baseline = book.request(observation(HashMap::new())).unwrap();
-            book.settle(
-                baseline.fingerprint(now, std::slice::from_ref(&login), HashMap::new()),
-                &grant,
-            );
-            assert!(book.finish(0).is_none());
+        assert!(merge(&f).drop.is_empty() && merge(&f).held == 1);
+        let rev = f.0.revision(f.1);
+        f.0.begin_load(None, "personal", origin, f.2);
+        f.check(&[origin], Some(rev));
+        assert_eq!(merge(&f).drop.len(), 1);
 
-            let first = book.request(observation(HashMap::new())).unwrap();
-            assert!(book.request(observation(grant.clone())).is_none());
+        let mut f = Visits::new("work");
+        f.note("reopened", Some(origin));
+        f.note("other", Some(other));
+        f.check(&[origin, other], Some(0));
+        let sampled = f.origins(Z);
+        f.note("reopened", None);
+        f.begin("reopened", origin);
+        f.check(&[origin], None);
+        f.note("reopened", Some(origin));
+        let current = f.origins(Z);
+        assert!(sampled[origin] != current[origin] && sampled[other] == current[other]);
+        f.check(&[origin], None);
+        assert_eq!(current, f.origins(Z));
+
+        let mut f = Visits::new("work");
+        f.begin("slow", slow);
+        f.check(&[slow], None);
+        f.2 += RECENT_WEBKIT_VISIT + Duration::from_secs(1);
+        f.note("other", Some(other));
+        assert!(!f.has(slow, Z));
+        f.note("slow", Some(slow));
+        assert!(f.has(slow, Z) && f.0.provisional_reconciled(&TabId::from("slow")).is_none());
+        f.note("slow", None);
+        assert!(f.has(slow, Z) && !f.has(slow, RECENT_WEBKIT_VISIT));
+
+        let mut f = Visits::new("work");
+        f.begin("cancelled", slow);
+        let rev = f.0.revision(f.1);
+        f.check(&[slow], Some(rev));
+        f.0.finish_load(&TabId::from("cancelled"), f.2);
+        f.check(&[slow], Some(rev));
+        f.note("next", Some(slow));
+        assert!(!f.has(slow, Z) && f.0.no_provisional_visits());
+
+        let mut f = Visits::new("work");
+        f.note("popup", Some("accounts.google.com"));
+        f.note("popup", Some("app.test"));
+        f.check(&["accounts.google.com", "app.test"], Some(0));
+        let sorted = |f: &Visits, dt| {
+            let mut v: Vec<_> = f.origins(dt).into_keys().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&f, Z), ["accounts.google.com", "app.test"]);
+        assert!(f.0.origins("personal", f.2).is_empty());
+        assert_eq!(sorted(&f, RECENT_WEBKIT_VISIT), ["app.test"]);
+        f.2 += RECENT_WEBKIT_VISIT;
+        f.note("popup", None);
+        assert!(f.origins(RECENT_WEBKIT_VISIT).is_empty());
+    }
+
+    #[test]
+    fn cookie_observer_absence_retries_and_grant_confirmation() {
+        let (now, a) = (Instant::now(), "https://a.test");
+        let grant = grants(&[(a, 1)]);
+        let login = cookie("a.test", "login", "signed-in");
+        let (key, empty) = (cookie_key(&login), HashMap::new());
+        let absent_pass = |init: &HashMap<String, u64>, pre: bool, post: bool| {
+            let mut book = seeded_obs(now, &login, init);
+            let first = book.request(obs(0, &[])).unwrap();
+            if pre {
+                assert!(book.request(obs(0, &[(a, 1)])).is_none());
+            }
             let first = first.fingerprint(now, &[], book.queued_grants(0));
-            book.settle(first, &grant);
-            assert!(book.finish(0).is_some());
-            assert!(book.finish(0).is_none());
+            if post {
+                assert!(book.request(obs(0, &[(a, 2)])).is_none());
+            }
+            book.settle(first, init);
             assert!(book.deletions.is_empty());
+            book
+        };
 
-            let retry = book.request(observation(HashMap::new())).unwrap();
-            let current = if valid_grant {
+        for (valid, expired) in [(true, false), (false, false), (true, true)] {
+            let mut book = absent_pass(&grant, true, false);
+            assert!(book.finish(0).is_some() && book.finish(0).is_none());
+            let retry = book.request(obs(0, &[])).unwrap();
+            let cur = if valid {
                 grant.clone()
             } else {
-                HashMap::new()
+                Default::default()
             };
-            let at = if expired {
-                now + RECENT_WEBKIT_VISIT
-            } else {
-                now
-            };
-            book.settle(retry.fingerprint(at, &[], HashMap::new()), &current);
-            let key = cookie_key(&login);
-            if valid_grant && !expired {
-                assert_eq!(book.deletions[&key].at, now);
-                assert_eq!(*book.deletions[&key].grants, grant);
+            let at = now + RECENT_WEBKIT_VISIT * u32::from(expired);
+            book.settle(retry.fingerprint(at, &[], HashMap::new()), &cur);
+            if valid && !expired {
+                let d = &book.deletions[&key];
+                assert_eq!((d.at, &*d.grants), (now, &grant));
             } else {
                 assert!(!book.deletions.contains_key(&key));
             }
             assert!(book.unconfirmed_deletions.is_empty());
         }
-    }
 
-    #[test]
-    fn cookie_observer_confirms_only_absences_with_a_grant_queued_before_the_snapshot() {
-        for (cookie_returns, grant_before_snapshot, grant_replaced, grant_revoked) in [
+        for (returns, before_snap, replaced, revoked) in [
             (false, true, false, false),
             (true, true, false, false),
             (false, false, false, false),
             (false, true, true, false),
             (false, true, false, true),
         ] {
-            let mut book = CookieObservations::default();
-            let now = Instant::now();
-            let login = cookie("a.test", "login", "signed-in");
-            let observation = |grants| CookieObservation {
-                epoch: 0,
-                grants,
-                announce: true,
-            };
-            let baseline = book.request(observation(HashMap::new())).unwrap();
-            book.settle(
-                baseline.fingerprint(now, std::slice::from_ref(&login), HashMap::new()),
-                &HashMap::new(),
-            );
-            assert!(book.finish(0).is_none());
-
-            let first = book.request(observation(HashMap::new())).unwrap();
-            let notified = |grant| observation(HashMap::from([("https://a.test".into(), grant)]));
-            if grant_before_snapshot {
-                assert!(book.request(notified(1)).is_none());
-            }
-            let first = first.fingerprint(now, &[], book.queued_grants(0));
-            if !grant_before_snapshot || grant_replaced {
-                assert!(book.request(notified(2)).is_none());
-            }
-            book.settle(first, &HashMap::new());
-            assert!(book.deletions.is_empty());
-
+            let mut book = absent_pass(&empty, before_snap, !before_snap || replaced);
             let mut next = book.finish(0).expect("follow-up snapshot");
-            if grant_revoked {
+            if revoked {
                 next.get_mut().grants.clear();
             }
-            let cookies = if cookie_returns {
-                std::slice::from_ref(&login)
-            } else {
-                &[]
-            };
-            let current = next.get().grants.clone();
-            let changed = next
-                .run(|next| book.settle(next.fingerprint(now, cookies, HashMap::new()), &current));
-            let signed_out =
-                !cookie_returns && grant_before_snapshot && !grant_replaced && !grant_revoked;
-            assert_eq!(!changed.is_empty(), cookie_returns || signed_out);
-            assert_eq!(book.deletions.contains_key(&cookie_key(&login)), signed_out);
+            let slice = std::slice::from_ref(&login);
+            let cookies = if returns { slice } else { &[] };
+            let cur = next.get().grants.clone();
+            let changed =
+                next.run(|n| book.settle(n.fingerprint(now, cookies, HashMap::new()), &cur));
+            let signed_out = !returns && before_snap && !replaced && !revoked;
+            assert_eq!(!changed.is_empty(), returns || signed_out);
+            assert_eq!(book.deletions.contains_key(&key), signed_out);
             assert!(book.finish(0).is_none());
         }
     }
@@ -1964,331 +1504,169 @@ mod tests {
     #[test]
     fn cookie_observer_coalesces_a_burst_and_keeps_notified_grants() {
         let mut book = CookieObservations::default();
-        let observe = |epoch, grants| CookieObservation {
-            epoch,
-            grants,
-            announce: true,
-        };
-        let first = book.request(observe(0, HashMap::new())).unwrap();
-        assert!(first.grants.is_empty());
-        for grant in 1..=100 {
-            let origin = if grant % 2 == 0 {
-                "https://a.test"
-            } else {
-                "https://b.test"
-            };
-            assert!(
-                book.request(observe(0, HashMap::from([(origin.into(), grant)])))
-                    .is_none()
-            );
+        let (a, b) = ("https://a.test", "https://b.test");
+        assert!(book.request(obs(0, &[])).unwrap().grants.is_empty());
+        for g in 1..=100 {
+            let o = [a, b][(g % 2) as usize];
+            assert!(book.request(obs(0, &[(o, g)])).is_none());
         }
-        assert!(book.request(observe(0, HashMap::new())).is_none());
-        let expected = HashMap::from([
-            ("https://a.test".into(), 100),
-            ("https://b.test".into(), 99),
-        ]);
-        let next = book
-            .finish(0)
-            .expect("one follow-up snapshot for the burst");
-        assert_eq!(next.get().grants, expected);
-        assert!(book.finish(0).is_none());
-        assert!(book.request(observe(0, HashMap::new())).is_some());
-        assert!(book.request(observe(0, expected)).is_none());
-        assert!(book.finish(1).is_none());
-        assert!(book.request(observe(1, HashMap::new())).is_some());
+        assert!(book.request(obs(0, &[])).is_none());
+        let expected = grants(&[(a, 100), (b, 99)]);
+        assert_eq!(book.finish(0).expect("follow-up").get().grants, expected);
+        assert!(book.finish(0).is_none() && book.request(obs(0, &[])).is_some());
+        assert!(book.request(obs(0, &[(a, 100), (b, 99)])).is_none());
+        assert!(book.finish(1).is_none() && book.request(obs(1, &[])).is_some());
     }
 
     #[test]
-    fn fingerprints_group_by_bare_domain_and_notice_value_changes() {
-        let before = fingerprints(&[
-            cookie(".example.com", "sid", "a"),
-            cookie("example.com", "lang", "en"),
-            cookie("other.test", "x", "1"),
-        ]);
-        assert_eq!(before.len(), 2);
-        let reordered = fingerprints(&[
-            cookie("other.test", "x", "1"),
-            cookie("example.com", "lang", "en"),
-            cookie(".example.com", "sid", "a"),
-        ]);
-        assert_eq!(before, reordered);
-        let after = fingerprints(&[
-            cookie(".example.com", "sid", "b"),
-            cookie("example.com", "lang", "en"),
-            cookie("other.test", "x", "1"),
-        ]);
-        assert_eq!(
-            changed_domains(&before, &after),
-            vec!["example.com".to_owned()]
-        );
-        let dropped = fingerprints(&[cookie("example.com", "lang", "en")]);
-        assert_eq!(
-            changed_domains(&before, &dropped),
-            vec!["example.com".to_owned(), "other.test".to_owned()]
-        );
-    }
-
-    #[test]
-    fn changed_cookies_push_the_sites_the_ledger_knows() {
+    fn known_sites_ignores_chromium_only_sites() {
         let mut ledger = Ledger::new();
-        let profile = ledger.entry("p".into()).or_default();
-        profile
-            .sites
-            .insert("example.com".into(), SiteEntry::default());
+        let site = "chromium.test";
+        touch(
+            &mut ledger,
+            "p",
+            site,
+            PageEngine::Chromium,
+            100_000.0,
+            None,
+        );
+        assert!(known_sites(&ledger, "p", &[site.into()]).is_empty());
+        touch(&mut ledger, "p", site, PageEngine::Webkit, 100_000.0, None);
+        assert_eq!(known_sites(&ledger, "p", &[site.into()]), [site]);
+    }
+
+    #[test]
+    fn fingerprints_known_sites_and_preflight_rules() {
+        let fp = |items: &[(&str, &str, &str)]| {
+            let list: Vec<_> = items.iter().map(|&(d, n, v)| cookie(d, n, v)).collect();
+            fingerprints(&list)
+        };
+        let a = (".example.com", "sid", "a");
+        let b = ("example.com", "lang", "en");
+        let c = ("other.test", "x", "1");
+        let before = fp(&[a, b, c]);
+        assert_eq!((before.len(), &before), (2, &fp(&[c, b, a])));
+        let after = fp(&[(".example.com", "sid", "b"), b, c]);
+        assert_eq!(changed_domains(&before, &after), vec!["example.com"]);
+        let dropped = changed_domains(&before, &fp(&[b]));
+        assert_eq!(dropped, vec!["example.com", "other.test"]);
+
+        let mut ledger = Ledger::new();
+        let sites = &mut ledger.entry("p".into()).or_default().sites;
+        sites.insert("example.com".into(), SiteEntry::default());
         let mut hopped = SiteEntry::default();
         hopped.at.set(PageEngine::Webkit, 5.0);
         hopped.hops.push("auth.test".into());
-        profile.sites.insert("app.test".into(), hopped);
-        assert_eq!(
-            known_sites(&ledger, "p", &["example.com".into()]),
-            vec!["example.com".to_owned()]
-        );
-        assert_eq!(
-            known_sites(&ledger, "p", &["auth.test".into()]),
-            vec!["app.test".to_owned()]
-        );
-        assert!(known_sites(&ledger, "q", &["example.com".into()]).is_empty());
+        sites.insert("app.test".into(), hopped);
+        for (p, site, want) in [
+            ("p", "example.com", vec![]),
+            ("p", "auth.test", vec!["app.test"]),
+            ("q", "example.com", vec![]),
+        ] {
+            assert_eq!(known_sites(&ledger, p, &[site.into()]), want);
+        }
+
+        let (site, origin) = ("example.com", "https://mail.example.com");
+        let pre = |p: &_| needs_webkit_preflight(Some(p), site, origin, false);
+        let mut prof = site_data::ProfileLedger::default();
+        let entry = prof.sites.entry(site.into()).or_default();
+        entry.at.set(PageEngine::Chromium, 1.0);
+        entry.carried.set(PageEngine::Webkit, 2.0);
+        assert!(!pre(&prof));
+        for (domain, want) in [("accounts.example.com", false), (".example.com", true)] {
+            let ck = cookie(domain, "auth", "value");
+            prof.cookies
+                .insert(cookie_key(&ck), cookie_fingerprint(&ck));
+            assert_eq!(pre(&prof), want);
+        }
+        prof.cookies.clear();
+        let stor = BTreeMap::from([("token".into(), "print".into())]);
+        prof.storage.insert(origin.into(), stor);
+        assert!(pre(&prof));
     }
 
     #[test]
-    fn chromium_only_leaves_old_webkit_rules_and_visits_out_of_background_sync() {
-        let mut settings = Settings {
-            engine_mode: EngineMode::Chromium,
-            engine_switch_carries_site_data: true,
-            ..Settings::default()
-        };
+    fn learned_domains_are_isolated_by_control_scope() {
+        use ardia_state::control_scope::ControlScope;
+
+        let _outer = ControlScope::isolated();
+        let host = "accounts.scope.test";
+        site_data::remember_domain(host, "scope.test");
+        ControlScope::fresh().run(|| {
+            assert!(!site_data::knows_host(host));
+            assert_eq!(site_of_host(host), host);
+            site_data::remember_domain(host, host);
+        });
+        assert_eq!(site_of_host(host), "scope.test");
+    }
+
+    #[test]
+    fn webkit_scope_includes_site_rules_and_visited_redirects_only_in_their_profile() {
+        let mut settings = Settings::default();
         settings
             .website_engines
-            .insert("https://past.test".into(), PageEngine::Webkit);
+            .insert("https://video.rule.test".into(), PageEngine::Webkit);
+        site_data::remember_domain("video.rule.test", "rule.test");
+        with_ledger(None, |ledger| {
+            touch(
+                ledger,
+                "site-scope",
+                "app.test",
+                PageEngine::Webkit,
+                1_000_000.0,
+                None,
+            );
+            site_data::add_hop(ledger, "site-scope", "app.test", "auth.test");
+            let uses = |settings: &Settings, profile, site| {
+                site_uses_webkit(settings, ledger, profile, site, &format!("https://{site}"))
+            };
+            assert!(uses(&settings, "site-scope", "rule.test"));
+            assert!(uses(&settings, "site-scope", "netflix.com"));
+            assert!(uses(&settings, "site-scope", "auth.test"));
+            assert!(!uses(&settings, "other-scope", "auth.test"));
+            settings.engine_switch_carries_site_data = false;
+            assert!(!uses(&settings, "site-scope", "rule.test"));
+        });
+    }
+
+    #[test]
+    fn webkit_in_use_and_background_carry_rules() {
+        use EngineMode::*;
+
         let mut ledger = Ledger::default();
         let mut entry = SiteEntry::default();
         entry.at.set(PageEngine::Webkit, 1.0);
-        ledger
-            .entry("work".into())
-            .or_default()
-            .sites
-            .insert("past.test".into(), entry);
-        assert!(!background_carry_enabled(&settings));
-        assert!(!webkit_in_use(&settings, &ledger, "work"));
+        let work = ledger.entry("work".into()).or_default();
+        work.sites.insert("past.test".into(), entry);
+        let empty = Ledger::new();
 
-        settings.engine_mode = EngineMode::Automatic;
-        assert!(webkit_in_use(&settings, &ledger, "work"));
-        settings.engine_switch_carries_site_data = false;
-        assert!(!webkit_in_use(&settings, &ledger, "work"));
-    }
-
-    #[test]
-    fn reopening_requests_saved_cookies_or_storage_without_a_chromium_tab_on_that_site() {
-        use crate::webkit::site_data::{cookie_fingerprint, cookie_key};
-
-        let site = "example.com";
-        let origin = "https://mail.example.com";
-        let mut profile = site_data::ProfileLedger::default();
-        let entry = profile.sites.entry(site.to_owned()).or_default();
-        entry.at.set(PageEngine::Chromium, 1.0);
-        entry.carried.set(PageEngine::Webkit, 2.0);
-        assert!(!needs_webkit_preflight(Some(&profile), site, origin, false));
-
-        let host_only = cookie("accounts.example.com", "auth", "value");
-        profile
-            .cookies
-            .insert(cookie_key(&host_only), cookie_fingerprint(&host_only));
-        assert!(!needs_webkit_preflight(Some(&profile), site, origin, false));
-
-        let shared = cookie(".example.com", "auth", "value");
-        profile
-            .cookies
-            .insert(cookie_key(&shared), cookie_fingerprint(&shared));
-        assert!(needs_webkit_preflight(Some(&profile), site, origin, false));
-
-        profile.cookies.clear();
-        profile.storage.insert(
-            origin.into(),
-            BTreeMap::from([("token".into(), "print".into())]),
-        );
-        assert!(needs_webkit_preflight(Some(&profile), site, origin, false));
-    }
-
-    #[test]
-    fn a_reopened_webkit_page_cannot_send_a_purge_back_before_restoration() {
-        use crate::webkit::site_data::{Base, merge_into};
-
-        let tab = TabId::from("reopened");
-        let profile = "work";
-        let origin = "https://app.test";
-        let visit = (profile.to_owned(), origin.to_owned());
-        let now = Instant::now();
-        let mut visits = WebKitVisits::default();
-        visits.note(&tab, Some(visit.clone()), now);
-        visits.record_checked(profile, vec![origin.into()], 0, now);
-        visits.note(&tab, None, now);
-        visits.begin_load(Some(&tab), profile, origin, now);
-        visits.note(&tab, Some(visit), now);
-
-        let old_read_revision = 0;
-        visits.record_checked(profile, vec![origin.into()], old_read_revision, now);
-        let chromium = Base::from([("session".into(), "retained".into())]);
-        let merge = |visits: &WebKitVisits| {
-            merge_into(
-                &Base::new(),
-                &chromium,
-                &chromium,
-                String::clone,
-                |_, _| true,
-                |_| visits.origins(profile, now).contains_key(origin),
-                |_| true,
-            )
-        };
-        assert!(merge(&visits).drop.is_empty());
-        assert_eq!(merge(&visits).held, 1);
-
-        let revision = visits.revision(profile);
-        visits.begin_load(None, "personal", origin, now);
-        visits.record_checked(profile, vec![origin.into()], revision, now);
-        assert_eq!(merge(&visits).drop.len(), 1);
-    }
-
-    #[test]
-    fn a_snapshot_loses_deletion_authority_when_an_origin_is_reconciled_again() {
-        let profile = "work";
-        let origin = "https://app.test";
-        let other_origin = "https://other.test";
-        let tab = TabId::from("reopened");
-        let sibling = TabId::from("other");
-        let now = Instant::now();
-        let mut visits = WebKitVisits::default();
-        let visit = (profile.into(), origin.into());
-        visits.note(&tab, Some(visit.clone()), now);
-        visits.note(&sibling, Some((profile.into(), other_origin.into())), now);
-        visits.record_checked(profile, vec![origin.into(), other_origin.into()], 0, now);
-        let sampled = visits.origins(profile, now);
-
-        visits.note(&tab, None, now);
-        visits.begin_load(Some(&tab), profile, origin, now);
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        visits.note(&tab, Some(visit), now);
-
-        let current = visits.origins(profile, now);
-        assert_ne!(sampled[origin], current[origin]);
-        assert_eq!(sampled[other_origin], current[other_origin]);
-
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        assert_eq!(current, visits.origins(profile, now));
-    }
-
-    #[test]
-    fn a_restored_navigation_keeps_its_check_until_it_commits_after_five_seconds() {
-        let profile = "work";
-        let origin = "https://slow.test";
-        let tab = TabId::from("slow");
-        let sibling = TabId::from("other");
-        let now = Instant::now();
-        let later = now + RECENT_WEBKIT_VISIT + Duration::from_secs(1);
-        let mut visits = WebKitVisits::default();
-        visits.begin_load(Some(&tab), profile, origin, now);
-        visits.record_checked(profile, vec![origin.into()], visits.revision(profile), now);
-        visits.note(
-            &sibling,
-            Some((profile.into(), "https://other.test".into())),
-            later,
-        );
-        assert!(!visits.origins(profile, later).contains_key(origin));
-
-        visits.note(&tab, Some((profile.into(), origin.into())), later);
-        assert!(visits.origins(profile, later).contains_key(origin));
-        assert!(!visits.provisional_visits.contains_key(&tab));
-
-        visits.note(&tab, None, later);
-        assert!(visits.origins(profile, later).contains_key(origin));
-        assert!(
-            !visits
-                .origins(profile, later + RECENT_WEBKIT_VISIT)
-                .contains_key(origin)
-        );
-    }
-
-    #[test]
-    fn a_cancelled_navigation_drops_its_restoration_check() {
-        let profile = "work";
-        let origin = "https://slow.test";
-        let tab = TabId::from("cancelled");
-        let other = TabId::from("next");
-        let now = Instant::now();
-        let mut visits = WebKitVisits::default();
-        visits.begin_load(Some(&tab), profile, origin, now);
-        let revision = visits.revision(profile);
-        visits.record_checked(profile, vec![origin.into()], revision, now);
-        visits.finish_load(&tab, now);
-        visits.record_checked(profile, vec![origin.into()], revision, now);
-        visits.note(&other, Some((profile.into(), origin.into())), now);
-        assert!(!visits.origins(profile, now).contains_key(origin));
-        assert!(visits.provisional_visits.is_empty());
-    }
-
-    #[test]
-    fn a_committed_webkit_hop_can_carry_its_sign_out_briefly_after_replacing_its_page() {
-        let mut visits = WebKitVisits::default();
-        let tab = TabId::from("popup");
-        let now = Instant::now();
-        visits.note(
-            &tab,
-            Some(("work".into(), "accounts.google.com".into())),
-            now,
-        );
-        visits.note(&tab, Some(("work".into(), "app.test".into())), now);
-        visits.record_checked(
-            "work",
-            vec!["accounts.google.com".into(), "app.test".into()],
-            0,
-            now,
-        );
-        assert_eq!(
-            visits
-                .origins("work", now)
-                .into_keys()
-                .collect::<HashSet<_>>(),
-            HashSet::from(["accounts.google.com".into(), "app.test".into()]),
-        );
-        assert!(visits.origins("personal", now).is_empty());
-        assert_eq!(
-            visits
-                .origins("work", now + RECENT_WEBKIT_VISIT)
-                .into_keys()
-                .collect::<HashSet<_>>(),
-            HashSet::from(["app.test".into()]),
-        );
-
-        visits.note(&tab, None, now + RECENT_WEBKIT_VISIT);
-        assert!(
-            visits
-                .origins("work", now + RECENT_WEBKIT_VISIT * 2)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn webkit_counts_as_in_use_like_the_old_app() {
-        let mut settings = Settings::default();
-        let mut ledger = Ledger::new();
-        assert!(!webkit_in_use(&settings, &ledger, "p"));
-        settings
-            .website_engines
-            .insert("https://a.test".into(), PageEngine::Webkit);
-        assert!(webkit_in_use(&settings, &ledger, "p"));
-        settings.website_engines.clear();
-        let mut entry = SiteEntry::default();
-        entry.at.set(PageEngine::Webkit, 1.0);
-        ledger
-            .entry("p".into())
-            .or_default()
-            .sites
-            .insert("a.test".into(), entry);
-        assert!(webkit_in_use(&settings, &ledger, "p"));
-        settings.engine_mode = EngineMode::Webkit;
-        assert!(webkit_in_use(&settings, &Ledger::new(), "z"));
+        for (mode, carry, rule, has_ledger, profile, want) in [
+            (Chromium, true, true, true, "work", false),
+            (Automatic, true, true, true, "work", true),
+            (Automatic, false, true, true, "work", false),
+            (Automatic, true, false, false, "p", false),
+            (Automatic, true, true, false, "p", true),
+            (Automatic, true, false, true, "work", true),
+            (Webkit, true, false, false, "z", true),
+        ] {
+            let mut s = Settings {
+                engine_mode: mode,
+                engine_switch_carries_site_data: carry,
+                ..Default::default()
+            };
+            if rule {
+                s.website_engines
+                    .insert("https://past.test".into(), PageEngine::Webkit);
+            }
+            if mode == Chromium {
+                assert!(!background_carry_enabled(&s));
+            }
+            let l = if has_ledger { &ledger } else { &empty };
+            assert_eq!(webkit_in_use(&s, l, profile), want);
+        }
     }
 }
 
 #[cfg(test)]
-#[path = "../../tests/chaos_support/site_data.rs"]
+#[path = "../../tests/integration/chaos_support/site_data.rs"]
 mod contract_matrix;

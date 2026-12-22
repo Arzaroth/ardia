@@ -1,21 +1,10 @@
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
-
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
-LINUX = SOURCE / 'ardia/linux'
-REPO = ROOT.parents[1]
-
-
-def body(source, start, end):
-    text = source[source.index(start):]
-    return text[:text.index(end)]
+from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE, between as body
 
 
 class CastTests(unittest.TestCase):
@@ -34,14 +23,15 @@ class CastTests(unittest.TestCase):
         core = (LINUX / 'ac_linux_cast_core.h').read_text()
         calls = re.findall(r'inline constexpr char k\w+Call\[\] = "(media\.\w+)";', core)
         self.assertEqual(len(calls), 6)
-        media = json.loads((REPO / 'packages/ardiacore/src/engine/generated/manifest.json').read_text())['domains']['media']
+        bridge = (REPO / 'crates/ardia-engine/src/macos/bridge.mm').read_text()
         for call in calls:
-            row = media['calls'][call.removeprefix('media.')]
-            self.assertEqual((row['mac'], row['desktop']), ('custom', 'custom'), call)
+            method = call.removeprefix('media.')
+            self.assertIn(f'@"{method}" :', bridge, call)
+        events = (REPO / 'crates/ardia-engine/src/bridge_event.rs').read_text()
         for event in ('media.castDialog', 'media.castRoutes'):
             self.assertIn(f'"{event}"', core)
-            row = media['events'][event.removeprefix('media.')]
-            self.assertEqual((row['mac'], row['desktop']), ('custom', 'custom'), event)
+            name = event.removeprefix('media.')
+            self.assertIn(f'"{name}" =>', events, event)
 
     def test_the_port_keeps_the_macs_dialog_and_route_logic(self):
         linux = (LINUX / 'ac_linux_cast.cc').read_text()

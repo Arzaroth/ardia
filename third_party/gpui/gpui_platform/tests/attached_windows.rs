@@ -57,7 +57,7 @@ mod windows_host {
             },
             Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
             System::LibraryLoader::GetModuleHandleW,
-            UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+            UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
         },
         core::*,
     };
@@ -114,6 +114,7 @@ mod windows_host {
 
     const PAGE: [f32; 4] = [100., 80., 400., 300.];
     const LEFT_BUTTON_HELD: usize = 1;
+    const RIGHT_BUTTON_HELD: usize = 2;
     const OVERLAY: [f32; 4] = [100., 80., 100., 40.];
 
     pub fn run() {
@@ -427,6 +428,24 @@ mod windows_host {
         assert!(!focused_page(&handle), "the page loses focus to the chrome");
         assert_eq!(unsafe { GetFocus() }, hwnd, "and keys go back to GPUI");
 
+        page_messages();
+        for (message, buttons) in [(WM_RBUTTONDOWN, RIGHT_BUTTON_HELD), (WM_RBUTTONUP, 0)] {
+            let event = page_message(
+                page,
+                message,
+                buttons,
+                inside[..2].try_into().unwrap(),
+                hwnd,
+            );
+            assert!(!deliver(&event), "the page keeps its context click");
+        }
+        assert_eq!(
+            page_messages(),
+            [WM_SETFOCUS, WM_RBUTTONDOWN, WM_RBUTTONUP],
+            "the page has focus before its menu starts and keeps the release"
+        );
+        assert_eq!(unsafe { GetFocus() }, page);
+
         handle.update(|cx| {
             window
                 .update(cx, |_, window, _| window.remove_window())
@@ -477,7 +496,10 @@ mod windows_host {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut msg = MSG::default();
         loop {
-            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            for _ in 0..256 {
+                if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    break;
+                }
                 if !windows_pre_translate_message(&msg) {
                     unsafe {
                         _ = TranslateMessage(&msg);
@@ -552,7 +574,10 @@ mod windows_host {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if matches!(msg, WM_LBUTTONDOWN | WM_KEYDOWN | WM_SETFOCUS) {
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_KEYDOWN | WM_SETFOCUS
+        ) {
             PAGE_MESSAGES.with(|messages| messages.borrow_mut().push(msg));
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -662,6 +687,229 @@ mod windows_host {
             lParam: LPARAM(((point.y as u16 as isize) << 16) | (point.x as u16 as isize)),
             ..Default::default()
         }
+    }
+
+    fn exits(inputs: &RefCell<Vec<PlatformInput>>) -> usize {
+        inputs
+            .borrow()
+            .iter()
+            .filter(|input| matches!(input, PlatformInput::MouseExited(_)))
+            .count()
+    }
+
+    fn moves(inputs: &RefCell<Vec<PlatformInput>>) -> usize {
+        inputs
+            .borrow()
+            .iter()
+            .filter(|input| matches!(input, PlatformInput::MouseMove(_)))
+            .count()
+    }
+
+    fn client_lparam(client: [i32; 2]) -> LPARAM {
+        LPARAM(((client[1] as u16 as isize) << 16) | (client[0] as u16 as isize))
+    }
+
+    fn leave_tracked_for(window: HWND) -> bool {
+        let mut query = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_QUERY,
+            hwndTrack: HWND::default(),
+            dwHoverTime: 0,
+        };
+        unsafe { TrackMouseEvent(&mut query) }.expect("a leave tracking query");
+        query.dwFlags.0 & TME_LEAVE.0 != 0 && query.hwndTrack == window
+    }
+
+    fn stop_leave_tracking(window: HWND) {
+        let mut cancel = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_CANCEL | TME_LEAVE,
+            hwndTrack: window,
+            dwHoverTime: 0,
+        };
+        unsafe { TrackMouseEvent(&mut cancel) }.expect("cancelling leave tracking");
+    }
+
+    fn pointer_over(window: HWND, client: [i32; 2], expected: HWND, what: &str) {
+        let under = place_under_cursor(window, client).expect("the pointer has a position");
+        assert_eq!(under, expected, "{what} is under the pointer");
+        pump_for(Duration::from_millis(50));
+    }
+
+    fn leaving_for_the_page_is_one_exit_per_crossing(
+        hwnd: HWND,
+        page: HWND,
+        inputs: &RefCell<Vec<PlatformInput>>,
+        on_page: [i32; 2],
+        on_chrome: [i32; 2],
+    ) {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .expect("the test window goes on top")
+        };
+        pointer_over(hwnd, on_page, page, "the page");
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        stop_leave_tracking(hwnd);
+        pump_for(Duration::from_millis(50));
+        for crossing in 1..=2 {
+            inputs.borrow_mut().clear();
+            pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
+            unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+            assert!(
+                moves(inputs) >= 1,
+                "crossing {crossing}: GPUI hears the pointer come back, even on the pixel it left from"
+            );
+            assert_eq!(
+                exits(inputs),
+                0,
+                "crossing {crossing}: no exit while the pointer is over GPUI"
+            );
+            assert!(
+                leave_tracked_for(hwnd),
+                "crossing {crossing}: coming back re-arms leave tracking"
+            );
+            pointer_over(hwnd, on_page, page, "the page");
+            if exits(inputs) == 0 {
+                unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+            }
+            pump_for(Duration::from_millis(50));
+            assert_eq!(
+                exits(inputs),
+                1,
+                "crossing {crossing}: leaving GPUI for the page is exactly one mouse exit"
+            );
+            stop_leave_tracking(hwnd);
+        }
+
+        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
+        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        inputs.borrow_mut().clear();
+        unsafe { SetCapture(hwnd) };
+        pointer_over(hwnd, on_page, page, "the page");
+        stop_leave_tracking(hwnd);
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_MOUSEMOVE,
+                Some(WPARAM(LEFT_BUTTON_HELD)),
+                Some(client_lparam(on_page)),
+            )
+        };
+        pump_for(Duration::from_millis(50));
+        assert_eq!(
+            exits(inputs),
+            0,
+            "a pointer dragged off the window while GPUI holds capture hasn't left yet"
+        );
+        assert!(
+            !leave_tracked_for(hwnd),
+            "a captured drag off the window doesn't re-arm leave tracking"
+        );
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(client_lparam(on_page)),
+            )
+        };
+        pump_for(Duration::from_millis(50));
+        let order = || {
+            inputs
+                .borrow()
+                .iter()
+                .filter_map(|input| match input {
+                    PlatformInput::MouseUp(_) => Some("up"),
+                    PlatformInput::MouseExited(_) => Some("exit"),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order(),
+            ["up", "exit"],
+            "a release off the window reaches GPUI as the mouse up, then the one mouse exit"
+        );
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert_eq!(
+            order(),
+            ["up", "exit"],
+            "a late leave after the release is no second exit"
+        );
+        assert!(
+            unsafe { GetCapture() } != hwnd,
+            "the mouse up releases capture"
+        );
+
+        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
+        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        inputs.borrow_mut().clear();
+        unsafe { SetCapture(hwnd) };
+        pointer_over(hwnd, on_page, page, "the page");
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert_eq!(exits(inputs), 0, "still captured, so no exit yet");
+        unsafe { ReleaseCapture() }.expect("losing capture another way");
+        pump_for(Duration::from_millis(50));
+        assert_eq!(
+            exits(inputs),
+            1,
+            "capture lost off the window without a mouse up is still the one mouse exit"
+        );
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert_eq!(
+            exits(inputs),
+            1,
+            "a late leave after capture is lost is no second exit"
+        );
+
+        stop_leave_tracking(hwnd);
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                40,
+                40,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .expect("the test window goes back")
+        };
+        pump_for(Duration::from_millis(50));
+        inputs.borrow_mut().clear();
+    }
+
+    fn place_under_cursor(window: HWND, client: [i32; 2]) -> Option<HWND> {
+        let mut cursor = POINT::default();
+        unsafe { GetCursorPos(&mut cursor) }.ok()?;
+        let mut origin = POINT::default();
+        unsafe { ClientToScreen(window, &mut origin) }.ok().ok()?;
+        let mut frame = RECT::default();
+        unsafe { GetWindowRect(window, &mut frame) }.ok()?;
+        let x = frame.left + cursor.x - client[0] - origin.x;
+        let y = frame.top + cursor.y - client[1] - origin.y;
+        unsafe {
+            SetWindowPos(
+                window,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .ok()?
+        };
+        Some(unsafe { WindowFromPoint(cursor) })
     }
 
     fn deliver(msg: &MSG) -> bool {
@@ -864,6 +1112,14 @@ mod windows_host {
             "a page holding capture keeps its gesture over GPUI"
         );
         unsafe { ReleaseCapture().ok() };
+
+        leaving_for_the_page_is_one_exit_per_crossing(
+            hwnd,
+            page,
+            &inputs,
+            inside[..2].try_into().unwrap(),
+            device([20., 20., 0., 0.], scale)[..2].try_into().unwrap(),
+        );
 
         unsafe { SetForegroundWindow(hwnd).ok().ok() };
         window.set_focused_native_view(Some(page_id));

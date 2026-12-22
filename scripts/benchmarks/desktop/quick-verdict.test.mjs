@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QUICK_COUNTS, QUICK_GATE_ROWS, gateVerdict, quickRoundProblems } from "./gate-verdict.mjs";
 import { QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
+import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
 const idle = (wakeups) => ({ total: { cpu: 0.5, wakeups: wakeups + 5 }, kinds: { browser: { cpu: 0.3, wakeups } } });
 const window = (ms) => ({ window: ms, withContent: ms, firstPaint: ms + 40, firstFrame: ms + 20 });
@@ -77,4 +78,24 @@ test("a quick verdict with fewer than two rounds is invalid", () => {
   const round = { control: summary(results()), candidate: summary(results({ wakeups: 99 })) };
   const v = gateVerdict([round], { rows: QUICK_GATE_ROWS });
   assert.match(v.problems.join(), /at least 2 rounds/);
+});
+
+test("a library pulled into pre-main loading fails launch → before main(), and rounds without the mark stay valid", () => {
+  const withPremain = (premain) => {
+    const r = results();
+    r.launch = r.launch.map((l) => ({ ...l, premain, premainOffCpu: premain / 2 }));
+    return r;
+  };
+  const round = (control, candidate) => ({ control: summary(control), candidate: summary(candidate) });
+  const label = "launch → before main()";
+  const stall = gateVerdict([round(withPremain(30), withPremain(1900)), round(withPremain(32), withPremain(2400))], { rows: QUICK_GATE_ROWS });
+  assert.deepEqual(stall.fails, [label]);
+  const noise = gateVerdict([round(withPremain(30), withPremain(45)), round(withPremain(32), withPremain(60))], { rows: QUICK_GATE_ROWS });
+  assert.equal(noise.rows.find((r) => r.label === label).worseEveryRound, true);
+  assert.deepEqual(noise.fails, []);
+  const unmarked = gateVerdict([round(results(), results()), round(results(), results())], { rows: QUICK_GATE_ROWS });
+  assert.deepEqual(unmarked.problems, []);
+  const row = unmarked.rows.find((r) => r.name === PREMAIN_ROW_NAMES.premain);
+  assert.equal(row.missing, true);
+  assert.match(row.unmeasured, /pre-main mark/);
 });

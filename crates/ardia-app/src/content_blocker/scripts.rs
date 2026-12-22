@@ -1,12 +1,21 @@
 use serde_json::Value;
 
-pub const EXTENSION_ID: &str = "fajbdaomknpkicfjcpipdmcpoamdmilh";
+pub const EXTENSION_ID: &str = ardia_ui::settings::destination::BUNDLED_CONTENT_BLOCKER_ID;
 pub const OFF_DIRECTIVE: &str = "/^(?:ardia-blocking-off|)/";
 pub const PAGE_FILE: &str = "blank.html";
 pub const RELOAD_WAIT_MS: u64 = 4000;
 
 pub fn origin_of(extension_id: &str) -> String {
     format!("chrome-extension://{extension_id}/")
+}
+
+pub fn is_blocked_page(url: &str) -> bool {
+    url.strip_prefix(origin_of(EXTENSION_ID).as_str())
+        .is_some_and(|rest| rest.starts_with("document-blocked.html"))
+}
+
+pub fn opens_behind(disposition: &str, url: &str) -> bool {
+    matches!(disposition, "foreground_tab" | "popup") && is_blocked_page(url)
 }
 
 pub fn script_with(format: &str, args: &[Value]) -> String {
@@ -36,10 +45,20 @@ const withDeadline = (promise, what) => new Promise((resolve, reject) => {
   promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
 });
 const ready = () => new Promise((resolve, reject) => {
+  let settled = false;
+  let watched = null;
+  const settle = (finish) => (value) => { if (!settled) { settled = true; finish(value); } };
+  const done = settle(resolve);
+  const fail = settle(reject);
   const look = () => {
+    if (settled) return;
     const ublock = chrome.extension.getBackgroundPage()?.µBlock;
-    if (ublock?.isReadyPromise) return ublock.isReadyPromise.then(resolve, reject);
-    if (left() === 0) return reject(new Error('uBlock Origin never started'));
+    if (ublock?.readyToFilter) return done();
+    if (ublock?.isReadyPromise && ublock.isReadyPromise !== watched) {
+      watched = ublock.isReadyPromise;
+      watched.then(done, (e) => ublock.readyToFilter ? done() : fail(e));
+    }
+    if (left() === 0) return fail(new Error('uBlock Origin never started'));
     setTimeout(look, 10);
   };
   look();
@@ -51,8 +70,19 @@ const loadScript = (src) => new Promise((resolve, reject) => {
   element.onerror = () => reject(new Error(`${src} didn't load`));
   document.head.append(element);
 });
-const client = () => self.vAPI?.messaging ? Promise.resolve()
-  : ['js/vapi.js', 'js/vapi-common.js', 'js/vapi-client.js'].reduce((p, src) => p.then(() => loadScript(src)), Promise.resolve());
+let loadingClient = null;
+const client = () => {
+  if (self.vAPI?.messaging) {
+    if (self.vAPI.messaging.shuttingDown) return Promise.reject(new Error('no reply'));
+    return Promise.resolve();
+  }
+  if (!loadingClient) {
+    loadingClient = ['js/vapi.js', 'js/vapi-common.js', 'js/vapi-client.js']
+      .reduce((p, src) => p.then(() => loadScript(src)), Promise.resolve())
+      .catch((e) => { loadingClient = null; throw e; });
+  }
+  return loadingClient;
+};
 const send = (message) => {
   if (expired) return Promise.reject(new Error(`${message.what}: timed out`));
   if (failing) { failing = false; return Promise.reject(new Error(`${message.what}: failed (dev)`)); }
@@ -111,6 +141,8 @@ pub fn prelude(failing: bool, extension_id: &str, left_ms: u64, expression: &str
 }
 
 pub const READ: &str = "Promise.all([lists(), trusted()]).then(([l, t]) => ({lists: selected(l).sort(), imported: imported(l), whitelist: [...t.whitelist].sort(), autoUpdate: l.autoUpdate !== false}))";
+
+pub const LISTS_SETTLED: &str = "(function listsSettled() { return pendingReload().then((asked) => asked && !expired ? new Promise((done) => setTimeout(done, 100)).then(listsSettled) : null); })()";
 
 pub const FOLLOW: &str = r#"Promise.all([lists(), trusted()]).then(([l, t]) => {
   const want = %@;
@@ -185,8 +217,6 @@ pub const REMOVE_LIST: &str = r#"lists().then((l) => {
   return applySelection({toRemove: [id]});
 })"#;
 
-pub const IS_ALLOWED: &str = "trusted().then((t) => t.whitelist.some((d) => covers(d, %@)))";
-
 pub const SET_ALLOWED: &str = r#"trusted().then((t) => {
   const [allowed, host] = [%@, %@];
   const kept = t.whitelist.filter((d) => allowed ? d !== host : !covers(d, host));
@@ -204,7 +234,16 @@ const savedHidingRule = /^[a-z0-9.-]+##(?![+^\s])(?!.*\/\*)[^\0-\x1f\x7f\x85\u20
 const userFilters = () => chrome.extension.getBackgroundPage().µBlock.loadUserFilters().then((d) => {
   if (!d || d.error || typeof d.content !== 'string') throw new Error(`user filters: ${d && d.error || 'unreadable'}`);
   return d.content;
-});"#;
+});
+const storedUserFilters = () => {
+  const ublock = chrome.extension.getBackgroundPage().µBlock;
+  const path = ublock.userFiltersPath;
+  return Promise.resolve(ublock.loadUserFilters()).then(() => local.get(path)).then((bin) => {
+    const content = bin[path];
+    if (content !== undefined && typeof content !== 'string') throw new Error('user filters: unreadable');
+    return content || '';
+  });
+};"#;
 
 pub const READ_HIDDEN: &str = "userFilters().then((content) => content.split('\\n').map((l) => l.trim()).filter((l) => hidingRule.test(l)))";
 
@@ -230,6 +269,36 @@ pub const RESTORE: &str = r#"Promise.resolve(new Set(%@)).then((drop) => userFil
   const ublock = chrome.extension.getBackgroundPage().µBlock;
   return ublock.saveUserFilters(kept.join('\n')).then(() => ublock.loadFilterLists());
 })).then(() => null)"#;
+
+pub const READ_USER_FILTERS: &str = "storedUserFilters()";
+
+pub const SAVE_USER_FILTERS: &str = r#"Promise.resolve([%@, %@, %@, %@]).then(([expected, text, changed, limit]) => {
+  if (typeof expected !== 'string' || typeof text !== 'string' || new TextEncoder().encode(text).length > limit) throw new Error('not filter text');
+  const ublock = chrome.extension.getBackgroundPage().µBlock;
+  return storedUserFilters().then((current) => {
+    if (current.trim() !== expected.trim()) throw new Error(changed);
+    const selecting = ublock.selectedFilterLists.includes(ublock.userFiltersPath) ? null
+      : ublock.applyFilterListSelection({toSelect: [ublock.userFiltersPath], merge: true});
+    return Promise.resolve(selecting).then(() => ublock.saveUserFilters(text));
+  }).then(storedUserFilters).then((stored) => {
+    if (stored !== text.trim()) throw new Error('user filters: not saved');
+    if (!ublock.selectedFilterLists.includes(ublock.userFiltersPath)) throw new Error('user filters: still off');
+    const reload = askReload().then(reloadLists).catch(() => send({what: 'reloadAllFilters'}).catch(() => null));
+    return Promise.race([reload, reloadWait()]).catch(() => null);
+  });
+}).then(() => null)"#;
+
+pub fn save_user_filters(expected: &str, text: &str) -> String {
+    with_hiding_rules(&script_with(
+        SAVE_USER_FILTERS,
+        &[
+            Value::from(expected),
+            Value::from(text),
+            Value::from(ardia_ui::settings::data::USER_FILTERS_CHANGED),
+            Value::from(ardia_ui::settings::data::USER_FILTERS_LIMIT),
+        ],
+    ))
+}
 
 pub fn with_hiding_rules(body: &str) -> String {
     format!("(() => {{ {HIDING_RULES} return {body}; }})()")
@@ -423,9 +492,12 @@ mod tests {
         );
         let wrapped = prelude(false, EXTENSION_ID, 1500, "null");
         assert!(wrapped.contains("const deadline = Date.now() + 1500;"));
-        assert!(wrapped.contains("\"chrome-extension://fajbdaomknpkicfjcpipdmcpoamdmilh\""));
+        assert!(wrapped.contains("\"chrome-extension://blockjmkbacgjkknlgpkjjiijinjdanf\""));
         assert!(wrapped.contains("const offDirective = \"/^(?:ardia-blocking-off|)/\";"));
         assert!(wrapped.contains("(null)), 'the call'"));
+        assert!(wrapped.contains("let loadingClient = null;"));
+        assert!(wrapped.contains("self.vAPI.messaging.shuttingDown"));
+        assert!(wrapped.contains("if (ublock?.readyToFilter) return done();"));
         assert!(!wrapped.contains('%'));
         assert!(with_hiding_rules(READ_HIDDEN).starts_with("(() => { const hidingRule"));
     }

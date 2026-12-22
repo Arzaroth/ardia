@@ -1,5 +1,5 @@
 use super::*;
-use crate::bookmarks::{MAX_BOOKMARK_DEPTH, RemovedBookmarks};
+use crate::bookmarks::{BookmarkNode, MAX_BOOKMARK_DEPTH, RemovedBookmarks};
 
 impl Tx<'_> {
     fn bookmark_tree(&self, profile: &ProfileId) -> Option<&BookmarkTree> {
@@ -90,6 +90,29 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(super) fn check_bookmark_move_depth(
+        &self,
+        profile: &ProfileId,
+        ids: &[BookmarkId],
+        parent: &BookmarkId,
+    ) -> Result<(), ActionError> {
+        let height = self.bookmark_tree(profile).and_then(|tree| {
+            ids.iter()
+                .filter(|id| tree.is_folder(id.as_str()))
+                .filter(|id| tree.get(id.as_str()).and_then(BookmarkNode::parent) != Some(parent))
+                .map(|id| tree.height_of(id.as_str()))
+                .max()
+        });
+        if let Some(height) = height
+            && !self.folder_room(profile, parent, height)
+        {
+            return Err(ActionError::Invalid(
+                "bookmark folders can't nest that deep",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn move_bookmarks(
         &mut self,
         profile: ProfileId,
@@ -97,24 +120,7 @@ impl Tx<'_> {
         parent: BookmarkId,
         index: Option<usize>,
     ) -> Result<(), ActionError> {
-        let height = self
-            .bookmark_tree(&profile)
-            .map(|tree| {
-                ids.iter()
-                    .filter(|id| tree.is_folder(id.as_str()))
-                    .map(|id| tree.height_of(id.as_str()))
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
-        let folders = self
-            .bookmark_tree(&profile)
-            .is_some_and(|tree| ids.iter().any(|id| tree.is_folder(id.as_str())));
-        if folders && !self.folder_room(&profile, &parent, height) {
-            return Err(ActionError::Invalid(
-                "bookmark folders can't nest that deep",
-            ));
-        }
+        self.check_bookmark_move_depth(&profile, &ids, &parent)?;
         let moved = self
             .bookmarks_mut(&profile)
             .move_many(&ids, &parent, index)?;
@@ -150,6 +156,7 @@ impl Tx<'_> {
             return Ok(());
         }
         self.bookmarks_mut(&profile).restore_removed(&removed);
+        self.remember_folder_looks(removed.looks);
         Ok(())
     }
 }
@@ -157,8 +164,9 @@ impl Tx<'_> {
 #[cfg(test)]
 mod tests {
     use crate::bookmarks::{BookmarkNode, MAX_BOOKMARK_DEPTH};
+    use crate::groups::{FolderLook, GroupColor};
     use crate::ids::IdGen;
-    use crate::{Action, BookmarkId, BrowserState, BrowserStore, ProfileId};
+    use crate::{Action, ActionError, BookmarkId, BrowserState, BrowserStore, ProfileId};
 
     fn store() -> (BrowserStore, ProfileId) {
         let store = BrowserStore::in_memory(BrowserState::default(), IdGen::with_launch("t"));
@@ -327,6 +335,7 @@ mod tests {
     #[test]
     fn folders_stop_at_the_depth_limit() {
         let (store, profile) = store();
+        let mut prev_parent = None;
         let mut parent = None;
         let mut made = 0;
         while let Ok(outcome) = store.dispatch(Action::AddBookmarkFolder {
@@ -335,24 +344,76 @@ mod tests {
             title: format!("level {made}"),
             index: None,
         }) {
+            prev_parent = parent;
             parent = outcome.bookmark;
             made += 1;
             assert!(made <= MAX_BOOKMARK_DEPTH);
         }
         assert_eq!(made, MAX_BOOKMARK_DEPTH - 1);
+        let prev_parent = prev_parent.unwrap();
+        let parent = parent.unwrap();
         let top = folder(&store, &profile, None, "Second");
         let child = folder(&store, &profile, Some(top.clone()), "Child");
-        assert!(
-            store
-                .dispatch(Action::MoveBookmarks {
-                    profile,
-                    ids: vec![top],
-                    parent: parent.unwrap(),
-                    index: None,
-                })
-                .is_err()
+        let before = store.snapshot();
+        for action in [
+            Action::MoveBookmark {
+                profile: profile.clone(),
+                id: child,
+                parent: parent.clone(),
+                index: None,
+            },
+            Action::MoveBookmarks {
+                profile: profile.clone(),
+                ids: vec![top],
+                parent: parent.clone(),
+                index: None,
+            },
+        ] {
+            assert_eq!(
+                store.dispatch(action),
+                Err(ActionError::Invalid(
+                    "bookmark folders can't nest that deep"
+                ))
+            );
+        }
+        assert_eq!(
+            before.bookmarks_of(&profile),
+            store.snapshot().bookmarks_of(&profile)
         );
-        let _ = child;
+        store
+            .dispatch(Action::AddBookmarkAt {
+                profile: profile.clone(),
+                parent: Some(parent.clone()),
+                index: None,
+                title: "leaf".into(),
+                url: "https://leaf.example/".into(),
+            })
+            .unwrap();
+        let sibling = folder(&store, &profile, Some(prev_parent.clone()), "Sibling");
+        store
+            .dispatch(Action::MoveBookmark {
+                profile: profile.clone(),
+                id: parent.clone(),
+                parent: prev_parent.clone(),
+                index: Some(1),
+            })
+            .unwrap();
+        store
+            .dispatch(Action::MoveBookmarks {
+                profile: profile.clone(),
+                ids: vec![parent],
+                parent: prev_parent.clone(),
+                index: Some(0),
+            })
+            .unwrap();
+        assert_eq!(
+            titles(&store, &profile, &prev_parent),
+            [
+                format!("level {}", MAX_BOOKMARK_DEPTH - 2),
+                "Sibling".into()
+            ]
+        );
+        let _ = sibling;
     }
 
     #[test]
@@ -446,5 +507,63 @@ mod tests {
             .unwrap();
         assert_eq!(titles(&store, &profile, &bar), ["a", "b", "c", "d", "Work"]);
         assert_eq!(titles(&store, &profile, &work), ["inner"]);
+    }
+
+    #[test]
+    fn a_deleted_folders_look_goes_only_once_gone_and_comes_back_on_undo() {
+        let (store, profile) = store();
+        let folder = store
+            .dispatch(Action::AddBookmarkFolder {
+                profile: profile.clone(),
+                parent: None,
+                title: "Work".into(),
+                index: None,
+            })
+            .unwrap()
+            .bookmark
+            .unwrap();
+        let look =
+            FolderLook::new(Some("symbol:star.fill".into()), Some(GroupColor::Blue)).unwrap();
+        store
+            .dispatch(Action::RememberFolderLooks {
+                looks: vec![(folder.clone(), look.clone())],
+            })
+            .unwrap();
+        let engine = store.snapshot().engine_profile(&profile);
+        let forget = |engine: &str| {
+            store
+                .dispatch(Action::ForgetFolderLooks {
+                    engine: engine.into(),
+                    folders: vec![folder.clone()],
+                })
+                .unwrap();
+        };
+        forget(&engine);
+        assert_eq!(
+            store.snapshot().folder_look(&folder),
+            Some(look.clone()),
+            "still in the tree"
+        );
+        let state = store.snapshot();
+        let mut removed = state
+            .bookmarks_of(&profile)
+            .unwrap()
+            .removal_of(std::slice::from_ref(&folder));
+        removed.looks = state.folder_looks_of(removed.nodes.iter().map(|n| n.id()));
+        store
+            .dispatch(Action::RemoveBookmarks {
+                profile: profile.clone(),
+                ids: vec![folder.clone()],
+            })
+            .unwrap();
+        forget("another engine");
+        assert!(store.snapshot().folder_look(&folder).is_some());
+        forget(&engine);
+        assert_eq!(store.snapshot().folder_look(&folder), None);
+        store
+            .dispatch(Action::RestoreBookmarks { profile, removed })
+            .unwrap();
+        assert_eq!(store.snapshot().folder_look(&folder), Some(look));
+        assert!(store.snapshot().orphaned_folder_looks(&engine).is_empty());
     }
 }

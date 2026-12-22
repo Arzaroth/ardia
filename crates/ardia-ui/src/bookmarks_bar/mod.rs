@@ -1,3 +1,5 @@
+mod entry;
+pub use entry::bookmarks_bar;
 pub mod dialog;
 pub mod fit;
 pub mod groups;
@@ -5,15 +7,20 @@ pub mod menus;
 pub mod native;
 pub mod popup;
 
+mod context_menu;
+mod drag_aim;
+
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::primitives::a11y::Accessible;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use ardia_state::bookmarks::{BookmarkNode, BookmarkTree};
 use ardia_state::settings::{BookmarksBar as BarMode, SettingsPatch};
-use ardia_state::windows::{BrowserWindow, Popover, WindowKind};
+use ardia_state::windows::{BrowserWindow, Popover};
 use ardia_state::{Action, BookmarkId, BrowserState, ProfileId, TabId, WindowId};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClickEvent, Entity, Global, Hsla,
@@ -21,16 +28,22 @@ use gpui::{
     Styled, Window, canvas, div, prelude::*,
 };
 
-use self::fit::{ItemHit, Spot, ZoneItem};
+use self::drag_aim::{clear_covered_spot, track_bar};
+pub use self::fit::bar_height;
+use self::fit::{Spot, ZoneItem};
 use crate::content::toolbar::{ToolbarInk, ink};
-use crate::host::{NativeMenuItem, UiHost, UtilityWindowKind};
+use crate::host::{HostCommand, NativeMenuItem, UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
 use crate::pages::bookmarks::edits;
 use crate::pages::bookmarks::open::{self, OpenAll, OpenMode};
-use crate::primitives::controls::tooltip;
+use crate::primitives::controls::tooltip_raw;
+use crate::primitives::cover_probe::CoverProbe;
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
+use crate::primitives::presence::Presences;
+use crate::primitives::tokens::space;
 use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::layout::{ChromeLayout, Rect};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -54,12 +67,23 @@ pub fn panel_key(parent: &BookmarkId, from: usize) -> String {
     }
 }
 
+pub struct MenuListCache {
+    pub tree: Arc<BookmarkTree>,
+    pub parent: BookmarkId,
+    pub from: usize,
+    pub ids: Rc<[BookmarkId]>,
+    pub revision: u64,
+}
+
 pub struct BarUi {
+    context_menu: Option<context_menu::BarMenu>,
     pub panels: Vec<Panel>,
     pub sprung: bool,
     pub last_closed: Option<(String, Instant)>,
     pub hover_generation: u64,
     pub hovered_row: Option<String>,
+    pub aim_from: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    pub aim_hold: Option<(usize, gpui::Point<gpui::Pixels>, Instant)>,
     pub spot: Option<Spot>,
     pub tab_spot_drag: Option<u64>,
     pub dragging: Option<BookmarkId>,
@@ -72,10 +96,14 @@ pub struct BarUi {
     pub slides: HashMap<String, fit::Slide>,
     pub line_x: Option<fit::Slide>,
     pub line_fade: crate::primitives::tokens::Tween,
-    pub drag_x: Option<f32>,
+    pub drag_at: Option<(f32, f32)>,
     pub sidebar_edge: SidebarEdge,
+    cover: CoverProbe,
+    menu_covers: HashMap<String, CoverProbe>,
     pub appear: HashMap<String, Instant>,
-    pub closing: Vec<(Panel, Instant)>,
+    pub closing: Vec<Panel>,
+    pub menus_shown: Presences<String, Panel>,
+    pub menu_lists: HashMap<String, MenuListCache>,
 }
 
 pub fn appear_key(panel: &Panel) -> String {
@@ -86,28 +114,32 @@ pub fn appear_key(panel: &Panel) -> String {
 pub struct SidebarEdge {
     pub trailing: bool,
     pub x: f32,
+    pub floating: Option<Rect>,
 }
 
 impl SidebarEdge {
-    pub fn of(c: &Chrome) -> SidebarEdge {
-        match c.layout.sidebar {
-            Some(rect) if c.layout.trailing => SidebarEdge {
+    pub fn of(layout: &ChromeLayout) -> SidebarEdge {
+        let floating = layout.sidebar.is_none().then_some(layout.peek).flatten();
+        match layout.shown_sidebar() {
+            Some(rect) if layout.trailing => SidebarEdge {
                 trailing: true,
                 x: rect.x,
+                floating,
             },
             Some(rect) => SidebarEdge {
                 trailing: false,
                 x: rect.x + rect.w,
+                floating,
             },
             None => SidebarEdge::default(),
         }
     }
 
-    pub fn holds(self, x: f32) -> bool {
-        if self.trailing {
-            x > self.x
-        } else {
-            x < self.x
+    pub fn holds(self, x: f32, y: f32) -> bool {
+        match self.floating {
+            Some(rect) => rect.contains(x, y),
+            None if self.trailing => x > self.x,
+            None => x < self.x,
         }
     }
 }
@@ -115,11 +147,14 @@ impl SidebarEdge {
 impl BarUi {
     fn new() -> Self {
         BarUi {
+            context_menu: None,
             panels: Vec::new(),
             sprung: false,
             last_closed: None,
             hover_generation: 0,
             hovered_row: None,
+            aim_from: None,
+            aim_hold: None,
             spot: None,
             tab_spot_drag: None,
             dragging: None,
@@ -132,32 +167,63 @@ impl BarUi {
             slides: HashMap::new(),
             line_x: None,
             line_fade: crate::primitives::tokens::Tween::at(0.0),
-            drag_x: None,
+            drag_at: None,
             sidebar_edge: SidebarEdge::default(),
+            cover: CoverProbe::default(),
+            menu_covers: HashMap::new(),
             appear: HashMap::new(),
             closing: Vec::new(),
+            menus_shown: Presences::default(),
+            menu_lists: HashMap::new(),
         }
     }
 
     fn retire(&mut self, keep: impl Fn(&Panel) -> bool) {
-        let now = Instant::now();
         self.hover_generation += 1;
+        self.aim_from = None;
+        self.aim_hold = None;
         let (kept, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
             .partition(|p| keep(p));
         for panel in gone {
             self.appear.remove(&appear_key(&panel));
-            self.closing.push((panel, now));
+            self.menu_covers.remove(&appear_key(&panel));
+            self.closing.push(panel);
         }
         self.panels = kept;
     }
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
-        folder && self.spot.is_none() && self.drag_x.is_some_and(|x| self.sidebar_edge.holds(x))
+        folder
+            && self
+                .drag_at
+                .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y) && !self.over_open_menu(x, y))
+    }
+
+    fn over_open_menu(&self, x: f32, y: f32) -> bool {
+        self.panels.iter().chain(&self.closing).any(|panel| {
+            self.rect(&format!("menu:{}", panel.level))
+                .is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        })
+    }
+
+    fn end_drag(&mut self, cx: &mut gpui::Context<Self>) -> Option<Spot> {
+        self.dragging = None;
+        self.drag_at = None;
+        self.spring = None;
+        if self.sprung {
+            self.close_all(false);
+        }
+        cx.notify();
+        self.spot.take()
     }
 
     pub fn menu_open(&self) -> bool {
-        !self.panels.is_empty()
+        self.context_menu.is_some() || !self.panels.is_empty()
+    }
+
+    pub fn holds_keyboard(&self) -> bool {
+        self.dialog.is_some() || self.prompt.is_some()
     }
 
     pub fn open_panel(&mut self, panel: Panel, sprung: bool) {
@@ -175,10 +241,9 @@ impl BarUi {
         } else {
             self.sprung || sprung
         };
-        let now = Instant::now();
         self.closing
-            .retain(|(gone, _)| appear_key(gone) != appear_key(&panel));
-        self.appear.insert(appear_key(&panel), now);
+            .retain(|gone| appear_key(gone) != appear_key(&panel));
+        self.appear.insert(appear_key(&panel), motion_clock::now());
         self.panels.push(panel);
     }
 
@@ -193,7 +258,8 @@ impl BarUi {
             return;
         }
         if self.last_closed.as_ref().is_some_and(|(key, at)| {
-            key == &panel.key && at.elapsed() < Duration::from_millis(fit::TOGGLE_CLOSE_MS)
+            key == &panel.key
+                && motion_clock::since(*at) < Duration::from_millis(fit::TOGGLE_CLOSE_WINDOW_MS)
         }) {
             return;
         }
@@ -206,8 +272,9 @@ impl BarUi {
 
     pub fn close_all(&mut self, outside: bool) {
         if outside && let Some(root) = self.panels.iter().find(|p| p.level == 0) {
-            self.last_closed = Some((root.key.clone(), Instant::now()));
+            self.last_closed = Some((root.key.clone(), motion_clock::now()));
         }
+        self.context_menu = None;
         self.retire(|_| false);
         self.sprung = false;
     }
@@ -253,13 +320,19 @@ pub fn escape(window: &WindowId, cx: &mut App) -> bool {
         return false;
     };
     ui.update(cx, |ui, cx| {
-        if ui.panels.is_empty() {
+        if !ui.menu_open() {
             return false;
         }
         ui.close_all(false);
         cx.notify();
         true
     })
+}
+
+pub fn holds_keyboard(window: &WindowId, cx: &App) -> bool {
+    cx.try_global::<BarWindows>()
+        .and_then(|all| all.0.get(window))
+        .is_some_and(|ui| ui.read(cx).holds_keyboard())
 }
 
 pub fn ui_for(window: &WindowId, cx: &mut App) -> Entity<BarUi> {
@@ -294,19 +367,8 @@ pub fn shown_in(state: &BrowserState, window: &BrowserWindow) -> bool {
     }
 }
 
-pub fn bar_height(state: &BrowserState, window: &BrowserWindow, page_full_screen: bool) -> f32 {
-    let active = state.active_tab(window.id.as_str());
-    let in_split = active.is_some_and(|t| state.split_of(t.id.as_str()).is_some());
-    let shown = active.is_some()
-        && shown_in(state, window)
-        && !page_full_screen
-        && !in_split
-        && window.kind != WindowKind::LittleArdia;
-    if shown { fit::HEIGHT } else { 0.0 }
-}
-
 pub fn open_mode_for(modifiers: Modifiers, middle: bool) -> OpenMode {
-    if modifiers.platform || middle {
+    if crate::keybindings::primary_held(&modifiers) || middle {
         return if modifiers.shift {
             OpenMode::Foreground
         } else {
@@ -447,18 +509,41 @@ pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, m
             .active_tab(window.as_str())
             .map(|t| t.id.clone());
         if let Some(tab) = active {
-            host.run_bookmarklet(tab, url.trim().to_owned());
+            host.send(HostCommand::RunBookmarklet(tab, url.trim().to_owned()));
         }
         return;
     }
+    if keeps_pinned_page(&host.store().snapshot(), window, mode) {
+        return open_beside_pinned_tab(host, window, url);
+    }
     open::open_url(host, window, url, mode);
+}
+
+pub fn keeps_pinned_page(state: &BrowserState, window: &WindowId, mode: OpenMode) -> bool {
+    mode == OpenMode::Current
+        && state
+            .active_tab(window.as_str())
+            .is_some_and(|tab| state.in_pinned_container(tab.id.as_str()))
+}
+
+fn open_beside_pinned_tab(host: &Arc<dyn UiHost>, window: &WindowId, url: &str) {
+    let tabs_in =
+        |state: &BrowserState| state.window(window.as_str()).map_or(0, |w| w.tab_ids.len());
+    let before = tabs_in(&host.store().snapshot());
+    open::open_url(host, window, url, OpenMode::Foreground);
+    if tabs_in(&host.store().snapshot()) > before {
+        ardia_telemetry::counts::count("bookmarks_kept_pinned_tab");
+    }
 }
 
 pub fn copy_links(links: &[(String, String)], markdown: bool, cx: &mut App) {
     if links.is_empty() {
         return;
     }
-    let text = open::copy_text(links, markdown);
+    let links = links
+        .iter()
+        .map(|(url, title)| (title.as_str(), url.as_str()));
+    let text = ardia_state::omnibox::copied_link::copied_links(links, markdown);
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
 }
 
@@ -510,6 +595,15 @@ pub fn add_folder_to_sidebar(
     window: &WindowId,
     profile: &ProfileId,
 ) {
+    place_folder_in_sidebar(host, folder, window, profile);
+}
+
+fn place_folder_in_sidebar(
+    host: &Arc<dyn UiHost>,
+    folder: &BookmarkId,
+    window: &WindowId,
+    profile: &ProfileId,
+) -> bool {
     let made = groups::add_folder_groups(
         host,
         Some(window),
@@ -518,6 +612,7 @@ pub fn add_folder_to_sidebar(
         false,
     );
     groups::note_left_out(host, &made);
+    !made.groups.is_empty()
 }
 
 pub fn restore_arc(
@@ -527,10 +622,6 @@ pub fn restore_arc(
     profile: &ProfileId,
 ) {
     groups::restore_arc_folders(host, holder, Some(window), profile);
-}
-
-pub fn menu_alternate(window: &Window) -> bool {
-    window.modifiers().alt
 }
 
 pub fn show_native(
@@ -566,6 +657,7 @@ pub fn bar_target(tree: &BookmarkTree, node: &BookmarkId) -> native::BarTarget {
 pub fn open_bar_menu(
     ctx: &BarCtx,
     node: Option<BookmarkId>,
+    at: gpui::Point<Pixels>,
     window_handle: AnyWindowHandle,
     cx: &mut App,
 ) {
@@ -580,17 +672,14 @@ pub fn open_bar_menu(
         .as_ref()
         .map_or(native::BarTarget::Bar, |id| bar_target(&tree, id));
     let items = native::bar_menu(&target, shown, ctx.split);
-    let run_ctx = ctx.clone();
-    show_native(&ctx.host, items, cx, move |choice, cx| {
-        run_bar_choice(&run_ctx, node, &choice, window_handle, cx)
-    });
+    context_menu::show(ctx, node, items, at, window_handle, cx);
 }
 
 fn run_bar_choice(
     ctx: &BarCtx,
     node: Option<BookmarkId>,
     choice: &str,
-    window_handle: AnyWindowHandle,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let Some(tree) = ctx.tree() else {
@@ -636,9 +725,7 @@ fn run_bar_choice(
     match choice {
         "edit" | "rename" => {
             if let Some(id) = node_id {
-                let _ = window_handle.update(cx, |_, window, cx| {
-                    dialog::open_editor(ctx, Some(id), false, None, None, window, cx)
-                });
+                dialog::open_editor(ctx, Some(id), false, None, None, window, cx);
             }
         }
         "delete" => {
@@ -646,11 +733,11 @@ fn run_bar_choice(
                 edits::remove_many(ctx.host.store(), &ctx.profile, std::slice::from_ref(&id));
             }
         }
-        "addPage" => {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                dialog::open_editor(ctx, None, false, Some(parent.clone()), index, window, cx)
-            });
-        }
+        "addPage" => dialog::open_editor(ctx, None, false, Some(parent), index, window, cx),
+        "hide" => ctx.host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("bookmarksImportDismissed", true),
+            from_sync: false,
+        }),
         "addFolder" => dialog::prompt_new_folder(ctx, parent, index, None, cx),
         "manage" => ctx.host.dispatch(Action::SetPopover {
             window: ctx.window.clone(),
@@ -674,7 +761,7 @@ fn run_bar_choice(
 impl BarDrag {
     pub fn restarted(&self) -> BarDrag {
         BarDrag {
-            since: Instant::now(),
+            since: motion_clock::now(),
             ..self.clone()
         }
     }
@@ -702,18 +789,24 @@ pub struct BarDrag {
 impl Render for BarDrag {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let p = self.p;
-        let shown = ghost_shown(self.since, Instant::now());
+        let shown = ghost_shown(self.since, motion_clock::now());
         if shown < 1.0 {
             window.request_animation_frame();
         }
         let to_sidebar = self.ui.read(cx).folder_over_sidebar(self.folder);
+        let titled = !self.title.is_empty();
         div()
+            .debug_selector(|| "bookmarks-bar-ghost".into())
             .w(px(self.width.max(fit::ITEM)))
             .h(px(fit::ITEM))
-            .px(px(fit::PADDING))
-            .rounded(px(fit::RADIUS))
+            .when(titled, |this| this.px(px(fit::CHIP_PADDING)))
+            .rounded(px(ardia_theme::tokens::radius::toolbar()))
             .bg(p.panel)
-            .border(px(if to_sidebar { fit::DROP_RING } else { 0.5 }))
+            .border(px(if to_sidebar {
+                crate::primitives::controls::TOOLBAR_DROP_RING
+            } else {
+                crate::primitives::tokens::HAIRLINE
+            }))
             .border_color(if to_sidebar {
                 p.accent
             } else {
@@ -726,26 +819,34 @@ impl Render for BarDrag {
             .opacity(fit::GHOST_OPACITY * shown)
             .flex()
             .items_center()
+            .when(!titled, |this| this.justify_center())
             .gap(px(fit::TITLE_GAP))
-            .child(match self.favicon.as_ref() {
-                Some(shown) => render_favicon(shown, fit::FAVICON, &p),
-                None if self.folder => sf(
-                    self.host.as_ref(),
-                    "folder",
-                    fit::ICON,
-                    fit::ICON_BOX,
-                    p.icon,
-                ),
-                None => div().into_any_element(),
-            })
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(fit::text()))
-                    .text_color(p.text)
-                    .child(self.title.clone()),
+                    .debug_selector(|| "bookmarks-bar-ghost-icon".into())
+                    .flex_none()
+                    .child(match self.favicon.as_ref() {
+                        Some(shown) => render_favicon(shown, fit::FAVICON, &p),
+                        None if self.folder => sf(
+                            self.host.as_ref(),
+                            "folder",
+                            fit::ICON,
+                            fit::ICON_BOX,
+                            p.icon,
+                        ),
+                        None => div().into_any_element(),
+                    }),
             )
+            .when(titled, |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(fit::text()))
+                        .text_color(p.text)
+                        .child(self.title.clone()),
+                )
+            })
     }
 }
 
@@ -772,7 +873,9 @@ pub fn site_scoped(p: &Palette, ink: &ToolbarInk) -> Palette {
         return *p;
     };
     let fill = gpui::Rgba::from(fill);
-    let light = ardia_theme::RgbaColor::new(fill.r, fill.g, fill.b, fill.a).is_light();
+    let light = !ardia_theme::tokens::site_toolbar_is_dark(ardia_theme::RgbaColor::new(
+        fill.r, fill.g, fill.b, fill.a,
+    ));
     let roles = if light {
         &ardia_theme::tokens::LIGHT
     } else {
@@ -850,6 +953,7 @@ pub fn measure(ui: &Entity<BarUi>, key: String) -> impl IntoElement {
 struct Item {
     id: BookmarkId,
     title: String,
+    label: String,
     url: Option<String>,
     favicon: Option<Favicon>,
     folder: bool,
@@ -864,7 +968,7 @@ fn text_width(text: &str, window: &mut Window) -> f32 {
     let run = gpui::TextRun {
         len: text.len(),
         font,
-        color: gpui::black(),
+        color: crate::primitives::theme_bridge::hsla(ardia_theme::RgbaColor::BLACK),
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -884,23 +988,9 @@ pub struct BarView {
     tree: Option<Arc<BookmarkTree>>,
     width: f32,
     ink: ToolbarInk,
+    top_radius: f32,
     import_dismissed: bool,
     window_handle: AnyWindowHandle,
-}
-
-pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> AnyElement {
-    let ctx = BarCtx::of(c, cx);
-    let edge = SidebarEdge::of(c);
-    ctx.ui.update(cx, |ui, _| ui.sidebar_edge = edge);
-    BarView {
-        tree: c.state.bookmarks_of(&ctx.profile).cloned(),
-        import_dismissed: c.state.settings.bookmarks_import_dismissed,
-        ink: ink(c),
-        width,
-        window_handle: window.window_handle(),
-        ctx,
-    }
-    .into_any_element()
 }
 
 impl RenderOnce for BarView {
@@ -926,12 +1016,17 @@ impl RenderOnce for BarView {
         let spot = ui.spot.clone();
         let dragging = ui.dragging.clone();
         let other_width = if has_other {
-            1.0 + 12.0 + fit::chip_width(Some(text_width("Other Bookmarks", window)), fit::ICON_BOX)
+            1.0 + space::S * 2.0
+                + fit::chip_width(
+                    Some(text_width(crate::i18n::t("Other Bookmarks"), window)),
+                    fit::ICON_BOX,
+                )
         } else {
             0.0
         };
-        let room = (self.width - fit::PADDING * 2.0 - other_width).max(0.0);
         let children: Vec<BookmarkId> = tree.children(bar_root.as_str()).to_vec();
+        let show_import = children.is_empty() && !self.import_dismissed;
+        let room = (self.width - 2.0 * fit::PADDING - other_width).max(0.0);
         let mut items: Vec<Item> = Vec::new();
         let mut used = 0.0;
         for id in &children {
@@ -941,7 +1036,7 @@ impl RenderOnce for BarView {
             let Some(node) = tree.get(id.as_str()) else {
                 continue;
             };
-            let title = node.title().trim().to_owned();
+            let label = node.label().trim().to_owned();
             let (url, favicon, folder) = match node {
                 BookmarkNode::Url { url, favicon, .. } => (
                     Some(url.clone()),
@@ -950,11 +1045,16 @@ impl RenderOnce for BarView {
                         &ctx.profile,
                         url,
                         favicon.as_deref(),
-                        &title,
+                        &label,
                     )),
                     false,
                 ),
                 BookmarkNode::Folder { .. } => (None, None, true),
+            };
+            let title = if folder {
+                label.clone()
+            } else {
+                node.title().trim().to_owned()
             };
             let icon_width = if folder { fit::ICON_BOX } else { fit::FAVICON };
             let width = fit::chip_width(
@@ -965,6 +1065,7 @@ impl RenderOnce for BarView {
             items.push(Item {
                 id: id.clone(),
                 title,
+                label,
                 url,
                 favicon,
                 folder,
@@ -972,7 +1073,13 @@ impl RenderOnce for BarView {
             });
         }
         let widths: Vec<f32> = items.iter().map(|i| i.width).collect();
-        let (shown_fit, _) = fit::bar_fit(&widths, room, fit::OVERFLOW_WIDTH, fit::ITEM_GAP);
+        let (shown_fit, _) = fit::bar_fit(
+            &widths,
+            children.len(),
+            room,
+            fit::OVERFLOW_WIDTH,
+            fit::ITEM_GAP,
+        );
         let hidden_from = shown_fit.shown;
         let overflow = room > 0.0 && hidden_from < children.len();
         let line_slot = match &spot {
@@ -983,7 +1090,7 @@ impl RenderOnce for BarView {
             Some(Spot::Into(id)) => Some(id.clone()),
             _ => None,
         };
-        let now = Instant::now();
+        let now = motion_clock::now();
         let shown_ids: Vec<BookmarkId> = items
             .iter()
             .take(hidden_from)
@@ -1073,15 +1180,19 @@ impl RenderOnce for BarView {
             .h(px(fit::ITEM))
             .flex()
             .items_center()
+            .gap(px(fit::ITEM_GAP))
             .overflow_hidden();
-        if children.is_empty() && !self.import_dismissed {
+        if show_import {
             row = row.child(import_button(&ctx, ink, self.window_handle));
         } else if children.is_empty() {
             row = row.child(
                 div()
-                    .ml(px(4.))
+                    .ml(px(space::XS))
                     .text_size(px(fit::text()))
-                    .text_color(ink.secondary.opacity(0.75))
+                    .text_color(
+                        ink.secondary
+                            .opacity(crate::primitives::tokens::opacity::STRONG),
+                    )
                     .child(BAR_HINT),
             );
         } else {
@@ -1119,6 +1230,7 @@ impl RenderOnce for BarView {
                     false,
                     &p,
                     Some("More bookmarks".into()),
+                    false,
                     move |_, _, cx| {
                         let Some(anchor) = opener.ui.read(cx).rect("overflow") else {
                             return;
@@ -1146,11 +1258,12 @@ impl RenderOnce for BarView {
                 .flex()
                 .items_center()
                 .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(fit::DIVIDER_HEIGHT))
-                        .mx(px(6.))
-                        .bg(ink.divider),
+                    div().mx(px(space::S)).child(
+                        crate::primitives::shapes::Divider::vertical(&p)
+                            .thick()
+                            .length(fit::DIVIDER_HEIGHT)
+                            .color(ink.divider),
+                    ),
                 )
                 .child(
                     div()
@@ -1168,6 +1281,7 @@ impl RenderOnce for BarView {
                             ring,
                             &p,
                             None,
+                            false,
                             move |_, _, cx| {
                                 let Some(anchor) = opener.ui.read(cx).rect("other") else {
                                     return;
@@ -1195,35 +1309,53 @@ impl RenderOnce for BarView {
         let link_mover = ctx.clone();
         let link_dropper = ctx.clone();
         let ink_accent = p.accent;
+        let probe = ctx.ui.read(cx).cover.clone();
+        let marker = probe.marker();
+        let (tab_probe, link_probe) = (probe.clone(), probe.clone());
+        let aims_here = line_slot.is_some()
+            || into
+                .as_ref()
+                .is_some_and(|id| *id == other_root || children.contains(id));
+        if aims_here {
+            clear_covered_spot(&ctx, &probe, spot, 0, window, || {});
+        }
         div()
             .id("bookmarks-bar")
             .debug_selector(|| "bookmarks-bar".into())
             .relative()
-            .size_full()
+            .w_full()
+            .h(px(fit::HEIGHT))
+            .rounded_t(px(self.top_radius))
             .when_some(ink.fill, |this, fill| this.bg(fill))
             .flex()
             .items_center()
             .px(px(fit::PADDING))
             .child(measure(&ctx.ui, "bar".into()))
-            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                 cx.stop_propagation();
-                open_bar_menu(&menu_ctx, None, menu_handle, cx);
+                open_bar_menu(&menu_ctx, None, event.position, menu_handle, cx);
             })
-            .on_drag_move::<BarDrag>(move |event, _, cx| {
-                let x = crate::scale::points(event.event.position.x);
-                mover.ui.update(cx, |ui, _| ui.drag_x = Some(x));
-                let inside = event.bounds.contains(&event.event.position);
+            .on_drag_move::<BarDrag>(move |event, window, cx| {
+                let at = (
+                    crate::scale::points(event.event.position.x),
+                    crate::scale::points(event.event.position.y),
+                );
+                mover.ui.update(cx, |ui, _| ui.drag_at = Some(at));
+                let inside = event.bounds.contains(&event.event.position)
+                    && probe.uncovered_at(event.event.position, window);
                 let dragged = event.drag(cx).id.clone();
                 track_bar(&mover, inside, event.event.position, Some(&dragged), cx);
             })
-            .on_drag_move::<TabDrag>(move |event, _, cx| {
-                let inside = event.bounds.contains(&event.event.position);
+            .on_drag_move::<TabDrag>(move |event, window, cx| {
+                let inside = event.bounds.contains(&event.event.position)
+                    && tab_probe.uncovered_at(event.event.position, window);
                 track_bar(&tab_mover, inside, event.event.position, None, cx);
                 let serial = crate::sidebar::drag::drag_serial(tab_mover.window.as_str());
                 tab_mover.ui.update(cx, |ui, _| ui.tab_spot_drag = serial);
             })
-            .on_drag_move::<gpui::ExternalItems>(move |event, _, cx| {
-                let inside = event.bounds.contains(&event.event.position);
+            .on_drag_move::<gpui::ExternalItems>(move |event, window, cx| {
+                let inside = event.bounds.contains(&event.event.position)
+                    && link_probe.uncovered_at(event.event.position, window);
                 track_bar(&link_mover, inside, event.event.position, None, cx);
             })
             .on_drop::<gpui::ExternalItems>(move |items, _, cx| {
@@ -1250,12 +1382,13 @@ impl RenderOnce for BarView {
                                 .top(px(fit::DROP_LINE_INSET))
                                 .w(px(fit::DROP_LINE))
                                 .h(px(fit::ITEM - fit::DROP_LINE_INSET * 2.))
-                                .rounded(px(1.))
+                                .rounded(px(ardia_theme::tokens::capsule(fit::DROP_LINE)))
                                 .bg(ink_accent),
                         )
                     }),
             )
             .children(other)
+            .child(marker)
             .into_any_element()
     }
 }
@@ -1273,43 +1406,45 @@ fn chip(
     ring: bool,
     p: &Palette,
     tip: Option<SharedString>,
+    verbatim: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let p = *p;
-    let titled = title.is_some();
-    let base = div()
-        .id(id)
-        .a11y_button(title.clone().or_else(|| tip.clone()).unwrap_or_default())
-        .h(px(fit::ITEM))
-        .flex_none()
-        .max_w(px(fit::ITEM_MAX_WIDTH))
-        .rounded(px(fit::RADIUS))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(fit::TITLE_GAP))
-        .cursor_pointer();
-    let base = match width {
-        Some(width) => base.w(px(width)),
-        None if titled => base.px(px(fit::PADDING)),
-        None => base.min_w(px(fit::ITEM)),
+    let title = if verbatim {
+        title
+    } else {
+        title.map(crate::i18n::shared)
     };
+    let tip = if verbatim {
+        tip
+    } else {
+        tip.map(crate::i18n::shared)
+    };
+    let titled = title.is_some();
+    let label = title.clone().or_else(|| tip.clone()).unwrap_or_default();
+    let chip = crate::primitives::controls::IconButton::toolbar_chip_on(
+        div(),
+        id,
+        fit::ITEM,
+        titled && width.is_none(),
+        active,
+        (ink.hover, ink.pressed),
+    );
+    let base = crate::primitives::controls::IconButton::toolbar_chip_drop_target(
+        chip,
+        ring,
+        (ink.hover, p.accent),
+    )
+    .a11y_raw(Role::Button, label)
+    .max_w(px(fit::ITEM_MAX_WIDTH))
+    .cursor_pointer()
+    .when_some(width, |this, width| this.w(px(width)));
     let icon_el = match (favicon, glyph) {
         (Some(f), _) => Some(render_favicon(f, fit::FAVICON, &site_scoped(&p, &ink))),
         (None, Some(g)) => Some(sf(host, g, fit::ICON, fit::ICON_BOX, ink.icon)),
         _ => None,
     };
-    base.when(active, |this| this.bg(ink.pressed))
-        .when(!active, |this| {
-            this.hover(move |style| style.bg(ink.hover))
-                .active(move |style| style.bg(ink.pressed))
-        })
-        .when(ring, |this| {
-            this.bg(ink.hover)
-                .border(px(fit::DROP_RING))
-                .border_color(p.accent)
-        })
-        .children(icon_el)
+    base.children(icon_el)
         .when_some(title, |this, title| {
             this.child(
                 div()
@@ -1324,7 +1459,7 @@ fn chip(
                     .child(title),
             )
         })
-        .when_some(tip, |this, tip| this.tooltip(tooltip(tip, &p)))
+        .when_some(tip, |this, tip| this.tooltip(tooltip_raw(tip, &p)))
         .on_click(on_click)
 }
 
@@ -1341,11 +1476,7 @@ fn bar_item(
 ) -> AnyElement {
     let p = ctx.p;
     let key = format!("bar:{}", item.id);
-    let tip: SharedString = match &item.url {
-        Some(url) if !item.title.is_empty() => format!("{}\n{url}", item.title).into(),
-        Some(url) => url.clone().into(),
-        None => item.title.clone().into(),
-    };
+    let tip: SharedString = fit::chip_tip(&item.title, item.url.as_deref()).into();
     let clicker = ctx.clone();
     let hover = ctx.clone();
     let middle = ctx.clone();
@@ -1354,7 +1485,7 @@ fn bar_item(
     let (hover_id, middle_url, menu_id) = (item.id.clone(), item.url.clone(), item.id.clone());
     let drag = BarDrag {
         ui: ctx.ui.clone(),
-        since: Instant::now(),
+        since: motion_clock::now(),
         id: item.id.clone(),
         title: item.title.clone().into(),
         favicon: item.favicon.clone(),
@@ -1365,7 +1496,7 @@ fn bar_item(
     };
     let title = (!item.title.is_empty()).then(|| SharedString::from(item.title.clone()));
     let glyph = folder.then_some("folder");
-    let selector = format!("bookmarks-bar-item:{}", item.title);
+    let selector = format!("bookmarks-bar-item:{}", item.label);
     div()
         .id(gpui::ElementId::Name(
             format!("bookmarks-bar-item:{}", item.id).into(),
@@ -1379,11 +1510,11 @@ fn bar_item(
             if !*hovered || !folder {
                 return;
             }
-            let open = hover.ui.read(cx).menu_open() && hover.ui.read(cx).dragging.is_none();
-            if !open {
+            let ui = hover.ui.read(cx);
+            if ui.panels.is_empty() || ui.dragging.is_some() {
                 return;
             }
-            let Some(anchor) = hover.ui.read(cx).rect(&format!("bar:{hover_id}")) else {
+            let Some(anchor) = ui.rect(&format!("bar:{hover_id}")) else {
                 return;
             };
             let parent = hover_id.clone();
@@ -1411,9 +1542,15 @@ fn bar_item(
                 );
             }
         })
-        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             cx.stop_propagation();
-            open_bar_menu(&menu, Some(menu_id.clone()), window_handle, cx);
+            open_bar_menu(
+                &menu,
+                Some(menu_id.clone()),
+                event.position,
+                window_handle,
+                cx,
+            );
         })
         .child(
             div().relative().left(px(offset)).child(
@@ -1429,6 +1566,7 @@ fn bar_item(
                     ring,
                     &p,
                     Some(tip),
+                    true,
                     move |event, _, cx| {
                         if folder {
                             let Some(anchor) = clicker.ui.read(cx).rect(&format!("bar:{id}"))
@@ -1466,25 +1604,18 @@ fn bar_item(
 
 fn import_button(ctx: &BarCtx, ink: ToolbarInk, window_handle: AnyWindowHandle) -> AnyElement {
     let host = Arc::clone(&ctx.host);
-    let menu_host = Arc::clone(&ctx.host);
-    let _ = window_handle;
+    let menu = ctx.clone();
     div()
         .debug_selector(|| "bookmarks-bar-import".into())
-        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             cx.stop_propagation();
-            let host = Arc::clone(&menu_host);
-            show_native(
-                &menu_host,
+            context_menu::show(
+                &menu,
+                None,
                 native::import_button_menu(),
+                event.position,
+                window_handle,
                 cx,
-                move |choice, _| {
-                    if choice == "hide" {
-                        host.dispatch(Action::UpdateSettings {
-                            patch: SettingsPatch::new().set("bookmarksImportDismissed", true),
-                            from_sync: false,
-                        });
-                    }
-                },
             );
         })
         .child(chip(
@@ -1499,6 +1630,7 @@ fn import_button(ctx: &BarCtx, ink: ToolbarInk, window_handle: AnyWindowHandle) 
             false,
             &ctx.p,
             Some("Add bookmarks from another browser".into()),
+            false,
             move |_, _, _| host.open_utility_window(UtilityWindowKind::Import),
         ))
         .into_any_element()
@@ -1518,47 +1650,6 @@ fn bar_zone_items(ctx: &BarCtx, tree: &BookmarkTree, cx: &App) -> Vec<ZoneItem> 
             })
         })
         .collect()
-}
-
-fn track_bar(
-    ctx: &BarCtx,
-    inside: bool,
-    at: gpui::Point<Pixels>,
-    dragged: Option<&BookmarkId>,
-    cx: &mut App,
-) {
-    let Some(tree) = ctx.tree() else {
-        return;
-    };
-    let x = crate::scale::points(at.x);
-    let next = if inside {
-        let other = ctx.ui.read(cx).rect("other");
-        if let Some(other) = other.filter(|o| x >= o.x - 6.0) {
-            let _ = other;
-            Some(Spot::Into(tree.other()))
-        } else {
-            let items = bar_zone_items(ctx, &tree, cx);
-            match fit::zone_hit(&items, x, dragged, fit::ITEM_GAP) {
-                ItemHit::Into(id) => Some(Spot::Into(id)),
-                ItemHit::Slot(slot) => Some(Spot::Slot {
-                    parent: tree.bar(),
-                    slot: slot.min(items.len()),
-                }),
-            }
-        }
-    } else {
-        let mine = matches!(&ctx.ui.read(cx).spot, Some(Spot::Slot { parent, .. }) if parent == &tree.bar())
-            || matches!(&ctx.ui.read(cx).spot, Some(Spot::Into(id)) if tree.get(id.as_str()).and_then(BookmarkNode::parent) == Some(&tree.bar()) || id == &tree.other());
-        if !mine {
-            return;
-        }
-        None
-    };
-    let next = next.filter(|spot| match (spot, dragged) {
-        (Spot::Into(target), Some(dragged)) => !fit::is_within(&tree, target, dragged),
-        _ => true,
-    });
-    set_spot(ctx, next, dragged.cloned(), 0, cx);
 }
 
 pub fn set_spot(
@@ -1591,7 +1682,7 @@ pub fn set_spot(
         let ui = ctx.ui.clone();
         cx.spawn(async move |cx: &mut AsyncApp| {
             cx.background_executor()
-                .timer(Duration::from_millis(fit::SPRING_OPEN_MS))
+                .timer(Duration::from_millis(fit::SPRING_OPEN_TIMEOUT_MS))
                 .await;
             ui.update(cx, |ui, cx| {
                 if ui.spring.as_ref().map(|(_, g)| *g) != Some(generation) {
@@ -1634,7 +1725,8 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
         let folder = dragged
             .as_ref()
             .is_some_and(|id| matches!(tree.get(id.as_str()), Some(BookmarkNode::Folder { .. })));
-        (dragged, ui.folder_over_sidebar(folder))
+        let docked = ui.sidebar_edge.floating.is_none();
+        (dragged, docked && ui.folder_over_sidebar(folder))
     });
     ctx.ui.update(cx, |ui, _| ui.spot = None);
     end_drag(ctx, cx);
@@ -1644,16 +1736,27 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
 }
 
 pub fn end_drag(ctx: &BarCtx, cx: &mut App) -> Option<Spot> {
-    ctx.ui.update(cx, |ui, cx| {
-        ui.dragging = None;
-        ui.drag_x = None;
-        ui.spring = None;
-        if ui.sprung {
-            ui.close_all(false);
+    ctx.ui.update(cx, BarUi::end_drag)
+}
+
+pub fn drop_on_floating_sidebar(c: &Chrome) -> impl Fn(&BarDrag, &mut Window, &mut App) + 'static {
+    let host = Arc::clone(c.host);
+    let window_id = c.window.id.clone();
+    let profile = bookmark_profile(&c.window.profile_id);
+    let shown = c.layout.peek;
+    let scale = crate::scale::current();
+    move |drag, window, cx| {
+        drag.ui.update(cx, BarUi::end_drag);
+        let at = window.mouse_position();
+        let on_sidebar = shown
+            .is_some_and(|rect| rect.contains(f32::from(at.x) / scale, f32::from(at.y) / scale));
+        if drag.folder
+            && on_sidebar
+            && place_folder_in_sidebar(&host, &drag.id, &window_id, &profile)
+        {
+            ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
         }
-        cx.notify();
-        ui.spot.take()
-    })
+    }
 }
 
 pub fn drop_bookmark(ctx: &BarCtx, id: &BookmarkId, cx: &mut App) {
@@ -1684,7 +1787,7 @@ pub fn dragged_tab_ids(window: &WindowId, tab: &TabId, state: &BrowserState) -> 
             .unwrap_or_default();
     }
     let moving = crate::sidebar::drag::with_drag(window.as_str(), |s| {
-        (s.dragging.as_ref() == Some(tab)).then(|| s.moving.to_vec())
+        (&s.tab == tab).then(|| s.moving.to_vec())
     })
     .unwrap_or_default();
     if moving.len() > 1 && moving.contains(tab) {
@@ -1849,13 +1952,14 @@ impl RenderOnce for LayerView {
         if active_changed {
             ctx.ui.update(cx, |ui, _| ui.close_all(false));
         }
-        let menus = self.tree.as_deref().map(|tree| {
+        let menus = self.tree.as_ref().map(|tree| {
             menus::render_panels(&ctx, tree, self.layer, self.window_handle, window, cx)
         });
         let dialog_view = dialog::render(&ctx, self.tree.as_deref(), self.dialog_place, window, cx);
         let prompt_view = dialog::render_prompt(&ctx, self.dialog_place, window, cx);
         div()
             .children(menus.into_iter().flatten())
+            .children(context_menu::render(&ctx, window, cx))
             .children(dialog_view)
             .children(prompt_view)
             .into_any_element()
@@ -1870,54 +1974,37 @@ pub fn bookmark_page(ctx: &BarCtx, window_ref: &mut Window, cx: &mut App) {
     if tab.url.is_empty() {
         return;
     }
-    let existing = state.bookmarks_of(&ctx.profile).and_then(|tree| {
-        tree.nodes()
-            .find(|n| {
-                matches!(n, BookmarkNode::Url { url, .. } if url == &tab.url)
-                    && within_roots(tree, n.id())
-            })
-            .map(|n| n.id().clone())
-    });
+    let existing = state
+        .bookmarks_of(&ctx.profile)
+        .and_then(|tree| page_bookmark(tree, &tab.url));
     let title = tab.display_title();
     let url = tab.url.clone();
+    let editing = existing.is_some();
     let id =
         existing.or_else(|| edits::add_url_to_bar(ctx.host.store(), &ctx.profile, &title, &url));
     if let Some(id) = id {
-        dialog::open_added(ctx, id, window_ref, cx);
+        dialog::open_added(ctx, id, editing, window_ref, cx);
     }
 }
 
-pub fn toggle_tab_bookmark(host: &Arc<dyn UiHost>, window: &WindowId) {
-    let state = host.store().snapshot();
-    let Some(shown) = state.window(window.as_str()) else {
-        return;
-    };
-    let profile = bookmark_profile(&shown.profile_id);
-    let Some(tab) = state.active_tab(window.as_str()).cloned() else {
-        return;
-    };
-    if tab.url.is_empty() {
-        return;
+pub fn page_bookmark(tree: &BookmarkTree, url: &str) -> Option<BookmarkId> {
+    let first = tree.find_url(url)?;
+    if within_roots(tree, first.id()) {
+        return Some(first.id().clone());
     }
-    let (url, title, favicon) = (tab.url.clone(), tab.display_title(), tab.favicon.clone());
-    let _ = favicon;
-    let found: Vec<BookmarkId> = state
-        .bookmarks_of(&profile)
-        .map(|tree| {
-            tree.nodes()
-                .filter(|n| {
-                    matches!(n, BookmarkNode::Url { url: u, .. } if u == &url)
-                        && within_roots(tree, n.id())
-                })
-                .map(|n| n.id().clone())
-                .collect()
+    tree.nodes()
+        .find(|n| {
+            matches!(n, BookmarkNode::Url { url: found, .. } if found == url)
+                && within_roots(tree, n.id())
         })
-        .unwrap_or_default();
-    if found.is_empty() {
-        edits::add_url_to_bar(host.store(), &profile, &title, &url);
-    } else {
-        edits::remove_many(host.store(), &profile, &found);
-    }
+        .map(|n| n.id().clone())
+}
+
+pub fn tab_is_bookmarked(state: &BrowserState, tab: &ardia_state::tabs::Tab) -> bool {
+    !tab.url.is_empty()
+        && state
+            .bookmarks_of(&bookmark_profile(&tab.profile_id))
+            .is_some_and(|tree| page_bookmark(tree, &tab.url).is_some())
 }
 
 fn within_roots(tree: &BookmarkTree, id: &BookmarkId) -> bool {
@@ -1945,27 +2032,6 @@ pub fn export_bookmarks(host: &Arc<dyn UiHost>, window: &WindowId) {
         return;
     };
     host.export_bookmarks(window.clone(), bookmark_profile(&shown.profile_id));
-}
-
-pub fn toggle_message(c: &Chrome, tab: &ardia_state::tabs::Tab) -> Msg {
-    let profile = bookmark_profile(&tab.profile_id);
-    let found = c.state.bookmarks_of(&profile).and_then(|tree| {
-        tree.nodes()
-            .find(|n| {
-                matches!(n, BookmarkNode::Url { url, .. } if url == &tab.url)
-                    && within_roots(tree, n.id())
-            })
-            .map(|n| n.id().clone())
-    });
-    match found {
-        Some(id) => Msg::Store(Action::RemoveBookmark { profile, id }),
-        None => Msg::Store(Action::AddBookmark {
-            profile,
-            parent: None,
-            title: tab.display_title(),
-            url: tab.url.clone(),
-        }),
-    }
 }
 
 pub fn run_command(
@@ -2012,9 +2078,12 @@ pub fn run_command(
             let active = state.active_tab(ctx.window.as_str()).map(|t| t.id.clone());
             if let (Some(url), Some(tab)) = (url, active) {
                 if is_bookmarklet(&url) {
-                    ctx.host.run_bookmarklet(tab, url);
+                    ctx.host.send(HostCommand::RunBookmarklet(tab, url));
+                } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
+                    open_beside_pinned_tab(&ctx.host, &ctx.window, &url);
                 } else {
-                    ctx.host.navigate(ctx.window.clone(), tab, url);
+                    ctx.host
+                        .send(HostCommand::Navigate(ctx.window.clone(), tab, url));
                 }
             }
         }
@@ -2040,27 +2109,58 @@ pub fn run_command(
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn copied_bookmark_and_history_links_carry_no_trackers(cx: &mut gpui::TestAppContext) {
+        let links = [
+            (
+                "https://a.example/a)b?utm_source=mail".into(),
+                "A [one]".into(),
+            ),
+            ("https://b.example/".into(), "B".into()),
+        ];
+        let copied = |markdown, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| copy_links(&links, markdown, cx));
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        assert_eq!(
+            copied(false, cx).as_deref(),
+            Some("https://a.example/a)b\nhttps://b.example/")
+        );
+        assert_eq!(
+            copied(true, cx).as_deref(),
+            Some("- [A \\[one\\]](https://a.example/a\\)b)\n- [B](https://b.example/)")
+        );
+    }
+
+    #[test]
+    fn a_floating_sidebar_holds_a_dragged_folder_on_either_side() {
+        let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
+        assert!(!leading.trailing && leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
+        assert!(!leading.holds(100.0, 855.0) && !leading.holds(2.0, 60.0));
+        let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
+        assert!(trailing.trailing && trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
+    }
+
     #[test]
     fn panels_toggle_cascade_and_close_like_the_old_menus() {
         let mut ui = BarUi::new();
-        let anchor = fit::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 10.0,
-            h: 10.0,
-        };
         let panel = |key: &str, level| Panel {
             key: key.into(),
             parent: BookmarkId::new(key),
             from: 0,
-            anchor,
+            anchor: fit::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            },
             level,
         };
         ui.toggle_panel(panel("a", 0));
         assert_eq!(ui.panels.len(), 1);
-        ui.open_panel(panel("b", 1), false);
-        ui.open_panel(panel("c", 2), false);
-        ui.open_panel(panel("d", 1), false);
+        for (key, level) in [("b", 1), ("c", 2), ("d", 1)] {
+            ui.open_panel(panel(key, level), false);
+        }
         assert_eq!(
             ui.panels.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(),
             ["a", "d"]
@@ -2070,16 +2170,19 @@ mod tests {
         ui.toggle_panel(panel("a", 0));
         ui.close_all(true);
         ui.toggle_panel(panel("a", 0));
-        assert!(
-            ui.panels.is_empty(),
-            "a click right after an outside close doesn't reopen"
-        );
+        assert!(ui.panels.is_empty());
         assert_eq!(panel_key(&BookmarkId::new("f"), 3), "f+3");
         assert_eq!(
-            open_mode_for(Modifiers::command(), false),
+            open_mode_for(crate::keybindings::primary_modifiers(), false),
             OpenMode::Background
         );
         assert_eq!(open_mode_for(Modifiers::none(), true), OpenMode::Background);
+        if !ardia_state::shortcuts::Platform::current().is_mac() {
+            assert_eq!(
+                open_mode_for(Modifiers::command(), false),
+                OpenMode::Current
+            );
+        }
         assert_eq!(open_mode_for(Modifiers::shift(), false), OpenMode::Window);
         assert_eq!(open_mode_for(Modifiers::alt(), false), OpenMode::Split);
         assert_eq!(open_mode_for(Modifiers::none(), false), OpenMode::Current);

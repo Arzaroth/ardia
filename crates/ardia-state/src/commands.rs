@@ -6,6 +6,7 @@ string_enum!(Command {
     NewIncognitoWindow = "newIncognitoWindow",
     NewLittleArdia = "newLittleArdia",
     ToggleOpenLinksInLittleArdia = "toggleOpenLinksInLittleArdia",
+    SearchWithLittleArdia = "searchWithLittleArdia",
     ReopenClosedTab = "reopenClosedTab",
     ReopenClosedWindow = "reopenClosedWindow",
     RestoreClosed = "restoreClosed",
@@ -22,6 +23,9 @@ string_enum!(Command {
     FindPrevious = "findPrevious",
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
+    Capture = "capture",
+    CaptureVisiblePage = "captureVisiblePage",
+    CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
     ForceReload = "forceReload",
@@ -74,6 +78,8 @@ string_enum!(Command {
     ToggleMute = "toggleMute",
     TogglePageEngine = "togglePageEngine",
     ToggleReader = "toggleReader",
+    ToggleAdaptiveDarkMode = "toggleAdaptiveDarkMode",
+    ToggleAdaptiveDarkModeForSite = "toggleAdaptiveDarkModeForSite",
     Downloads = "downloads",
     MergeAllWindows = "mergeAllWindows",
     SwitchProfile = "switchProfile",
@@ -114,9 +120,12 @@ string_enum!(Command {
     ManageExtensions = "manageExtensions",
     PinExtensions = "pinExtensions",
     ManagePlugins = "managePlugins",
+    PluginInspector = "pluginInspector",
     Autofill = "autofill",
     OpenFile = "openFile",
     SavePage = "savePage",
+    InstallPageAsApp = "installPageAsApp",
+    OpenInApp = "openInApp",
     EmailPageLocation = "emailPageLocation",
     PrintWithSystemDialog = "printWithSystemDialog",
     Stop = "stop",
@@ -400,6 +409,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         Command::ToggleOpenLinksInLittleArdia,
         "Open Links from Other Apps in Main Window",
     ),
+    spec(Command::SearchWithLittleArdia, "Search with Little Ardia"),
     spec(Command::ReopenClosedTab, "Reopen Closed Tab")
         .symbol("arrow.uturn.backward")
         .keys(&["⇧⌘T"])
@@ -453,6 +463,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         .bar("Show Hidden Elements on This Site")
         .symbol("eye")
         .keys(&["⇧⌘U"])
+        .page(),
+    spec(Command::Capture, "Capture…")
+        .bar("Capture Part of Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘2", "⌘@"])
+        .page(),
+    spec(Command::CaptureVisiblePage, "Capture Visible Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘1", "⌘!"])
+        .page(),
+    spec(Command::CaptureFullPage, "Capture Full Page")
+        .symbol("camera.viewfinder")
         .page(),
     spec(Command::SetAppearance, "Appearance").chooses("appearance", APPEARANCE),
     spec(Command::Reload, "Refresh")
@@ -619,6 +641,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("doc.plaintext")
         .keys(&["⌥⌘R"])
         .page(),
+    spec(Command::ToggleAdaptiveDarkMode, "Adaptive Dark Mode")
+        .bar("Toggle Adaptive Dark Mode")
+        .symbol("circle.lefthalf.filled")
+        .toggles("adaptiveDarkMode"),
+    spec(
+        Command::ToggleAdaptiveDarkModeForSite,
+        "Adaptive Dark Mode for This Site",
+    )
+    .bar("Toggle Adaptive Dark Mode for This Site")
+    .symbol("circle.lefthalf.filled")
+    .page(),
     spec(Command::Downloads, "Downloads")
         .symbol("arrow.down.circle")
         .keys(&["⇧⌘J", "⌥⌘L"])
@@ -712,11 +745,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::ManageExtensions, "Manage Extensions…"),
     spec(Command::PinExtensions, "Pin Extensions…"),
     spec(Command::ManagePlugins, "Plugins…").symbol("puzzlepiece.extension"),
+    spec(Command::PluginInspector, "Plugin Inspector")
+        .symbol("ladybug")
+        .keys(&["⌥⇧⌘P"]),
     spec(Command::Autofill, "Autofill")
         .page_in_little()
         .variants(AUTOFILL),
     spec(Command::OpenFile, "Open File…").keys(&["⌘O"]),
     spec(Command::SavePage, "Save Page As…").page(),
+    spec(Command::InstallPageAsApp, "Install Page as App…").page(),
+    spec(Command::OpenInApp, "Open in App").page(),
     spec(Command::EmailPageLocation, "Email Page Location")
         .keys(&["⇧⌘I"])
         .page(),
@@ -769,10 +807,16 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("forceReload", &["⇧⌘R", "⇧F5"]),
     ("devTools", &["⇧⌘I", "⌥⌘I"]),
     ("emailPageLocation", &[]),
+    ("showHistory", &["⌘H"]),
+    ("viewSource", &["⌘U"]),
+    ("clearBrowsingData", &["⇧⌘⌦"]),
+    ("manageBookmarks", &["⇧⌘O"]),
+    ("findNext", &["⌘G", "F3"]),
+    ("findPrevious", &["⇧⌘G", "⇧F3"]),
     ("jumpToSelection", &[]),
     ("downloads", &["⌘J", "⌥⌘L"]),
     ("javaScriptConsole", &["⇧⌘J", "⌥⌘J"]),
-    ("zoomIn", &["⌘=", "⇧⌘="]),
+    ("zoomIn", &["⌘=", "⇧⌘=", "⌘+"]),
     ("openSplitPane", &["⌘\\"]),
     ("back", &["⌘[", "⌥←"]),
     ("forward", &["⌘]", "⌥→"]),
@@ -783,6 +827,8 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("moveSplitPaneRight", &["⌥⇧→"]),
     ("moveSplitPaneUp", &["⌥⇧↑"]),
     ("moveSplitPaneDown", &["⌥⇧↓"]),
+    ("moveTabDown", &["⇧⌘⇟"]),
+    ("moveTabUp", &["⇧⌘⇞"]),
     ("tabSwitcher:forward", &["⌘⇥"]),
     ("tabSwitcher:backward", &["⇧⌘⇥"]),
     ("std:quit:", &["⇧⌘Q"]),
@@ -800,31 +846,28 @@ impl Command {
     }
 
     pub fn acts_on_peek(self) -> bool {
+        use Command::*;
         matches!(
             self,
-            Command::Reload
-                | Command::ForceReload
-                | Command::Stop
-                | Command::Back
-                | Command::Forward
-                | Command::ZoomIn
-                | Command::ZoomOut
-                | Command::ZoomReset
-                | Command::DevTools
-                | Command::ToggleDevTools
-                | Command::JavaScriptConsole
-                | Command::InspectElements
-                | Command::ViewSource
-                | Command::HideElement
-                | Command::ToggleMute
-                | Command::CopyUrl
-                | Command::CopyUrlAsMarkdown
-                | Command::Cast
-                | Command::Share
-                | Command::Print
-                | Command::SavePage
-                | Command::PrintWithSystemDialog
-                | Command::ToggleReader
+            FocusCommandBar | Reload | ForceReload | Stop | Back | Forward
+        ) || matches!(
+            self,
+            ZoomIn | ZoomOut | ZoomReset | DevTools | ToggleDevTools
+        ) || matches!(
+            self,
+            JavaScriptConsole | InspectElements | ViewSource | HideElement
+        ) || matches!(
+            self,
+            ToggleMute | CopyUrl | CopyUrlAsMarkdown | Cast | Share | Print
+        ) || matches!(
+            self,
+            SavePage | InstallPageAsApp | OpenInApp | PrintWithSystemDialog
+        ) || matches!(
+            self,
+            ToggleReader | ToggleAdaptiveDarkModeForSite | FindInPage
+        ) || matches!(
+            self,
+            FindAndReplace | UseSelectionForFind | FindNext | FindPrevious
         )
     }
 

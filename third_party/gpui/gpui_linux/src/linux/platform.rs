@@ -130,7 +130,9 @@ impl LinuxCommon {
         let (power_sender, power_receiver) = calloop::channel::channel();
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let text_system = Arc::new(crate::linux::CosmicTextSystem::new("IBM Plex Sans"));
+        let text_system = Arc::new(crate::linux::CosmicTextSystem::new(
+            &crate::linux::desktop_font::desktop_ui_family(),
+        ));
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let text_system = Arc::new(gpui::NoopTextSystem::new());
 
@@ -381,6 +383,10 @@ impl LinuxPlatform {
     }
 
     pub(crate) fn new_attached(host: Rc<dyn HostLoop>) -> anyhow::Result<Rc<Self>> {
+        #[cfg(feature = "wayland")]
+        if let Some(display) = host.wayland_display() {
+            return Self::new_attached_wayland(host, display);
+        }
         if !cfg!(feature = "x11") {
             return Err(anyhow!(ATTACHED_NEEDS_X11));
         }
@@ -388,8 +394,48 @@ impl LinuxPlatform {
         environment.wayland_display = None;
         let backend = select_backend(WindowingModes::X11, &environment)
             .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?;
-        let platform = Rc::new_cyclic(|this| {
-            let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
+        let platform = Self::attached_shell(host, WindowingModes::X11 | WindowingModes::HEADLESS);
+        let startup = platform
+            .startup_environment
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        let connection = platform
+            .connect(backend, &environment, startup)
+            .context("connecting the attached GPUI platform to X11")?;
+        platform.replace_connection(connection);
+        platform.watch_host_loop()?;
+        Ok(platform)
+    }
+
+    #[cfg(feature = "wayland")]
+    fn new_attached_wayland(
+        host: Rc<dyn HostLoop>,
+        display: crate::linux::HostWaylandDisplay,
+    ) -> anyhow::Result<Rc<Self>> {
+        let environment = GraphicalEnvironment::detect();
+        let platform = Self::attached_shell(host.clone(), WindowingModes::WAYLAND);
+        let startup = platform
+            .startup_environment
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        let connection = crate::linux::WaylandConnection::attach(
+            platform.loop_handle.clone(),
+            platform.common.clone(),
+            &environment,
+            crate::linux::WaylandSourceKind::Host(host, display),
+            startup.activation_token,
+        )
+        .context("connecting the attached GPUI platform to the host's Wayland display")?;
+        platform.replace_connection(DisplayConnection::Wayland(connection));
+        platform.watch_host_loop()?;
+        Ok(platform)
+    }
+
+    fn attached_shell(host: Rc<dyn HostLoop>, modes: WindowingModes) -> Rc<Self> {
+        Rc::new_cyclic(|this| {
+            let mut platform = Self::new(modes);
             platform.common.borrow_mut().host_driven = true;
             let event_loop = platform.event_loop.borrow_mut().take();
             let fd = event_loop
@@ -406,18 +452,7 @@ impl LinuxPlatform {
                 quit: Cell::new(AttachedQuit::Idle),
             });
             platform
-        });
-        let startup = platform
-            .startup_environment
-            .borrow_mut()
-            .take()
-            .unwrap_or_default();
-        let connection = platform
-            .connect(backend, &environment, startup)
-            .context("connecting the attached GPUI platform to X11")?;
-        platform.replace_connection(connection);
-        platform.watch_host_loop()?;
-        Ok(platform)
+        })
     }
 
     fn watch_host_loop(&self) -> anyhow::Result<()> {
@@ -454,6 +489,7 @@ impl LinuxPlatform {
         let Some(attached) = self.attached.as_ref() else {
             return;
         };
+        let _turn = gpui::main_loop::main_loop_turn();
         match attached.event_loop.try_borrow_mut() {
             Ok(mut event_loop) => {
                 let Some(event_loop) = event_loop.as_mut() else {
@@ -474,6 +510,12 @@ impl LinuxPlatform {
         let drain_queued_events = self.common.borrow().after_runnable.clone();
         if let Some(drain_queued_events) = drain_queued_events {
             drain_queued_events();
+        }
+        #[cfg(feature = "wayland")]
+        if let Ok(connection) = self.connection.try_borrow()
+            && let DisplayConnection::Wayland(connection) = &*connection
+        {
+            connection.flush_host_display();
         }
         self.apply_pending_mode();
         if attached.suspended.get() {
@@ -653,7 +695,7 @@ impl LinuxPlatform {
                         loop_handle,
                         common,
                         environment,
-                        startup.wayland_socket,
+                        crate::linux::WaylandSourceKind::Socket(startup.wayland_socket),
                         activation_token,
                     )?,
                 ))
@@ -906,6 +948,10 @@ impl Platform for LinuxPlatform {
             .borrow_mut()
             .take()
             .expect("App is already running");
+        event_loop
+            .handle()
+            .insert_source(super::main_loop_phases::MainLoopPhases, |_, _, _| {})
+            .log_err();
         event_loop
             .run(None, &mut (), |_| self.apply_pending_mode())
             .log_err();
@@ -1527,7 +1573,7 @@ pub(super) fn reveal_path_internal(
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+pub(crate) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bool {
     let diff = a - b;
     diff.x.abs() <= DOUBLE_CLICK_DISTANCE && diff.y.abs() <= DOUBLE_CLICK_DISTANCE
 }
@@ -1570,6 +1616,14 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
         }
     }
     state
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn clipboard_image(item: &ClipboardItem) -> Option<&gpui::Image> {
+    item.entries().iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::Image(image) => Some(image),
+        gpui::ClipboardEntry::String(_) | gpui::ClipboardEntry::ExternalPaths(_) => None,
+    })
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1933,7 +1987,8 @@ pub(super) fn compositor_gpu_hint_from_dev_t(dev: u64) -> Option<gpui_wgpu::Comp
 
     fn read_sysfs_hex_id(path: &str) -> Option<u32> {
         let content = std::fs::read_to_string(path).ok()?;
-        let trimmed = content.trim().trim_prefix("0x");
+        let trimmed = content.trim();
+        let trimmed = trimmed.strip_prefix("0x").unwrap_or(trimmed);
         u32::from_str_radix(trimmed, 16).ok()
     }
 
@@ -2012,6 +2067,35 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    struct QuietHost;
+
+    impl crate::linux::HostLoop for QuietHost {
+        fn watch_fd(
+            &self,
+            _: std::os::fd::RawFd,
+            _: crate::linux::FdInterest,
+            _: Box<dyn FnMut()>,
+        ) -> anyhow::Result<crate::linux::HostWatch> {
+            Ok(crate::linux::HostWatch(1))
+        }
+
+        fn unwatch(&self, _: crate::linux::HostWatch) {}
+
+        fn post_task(&self, _: std::time::Duration, _: Box<dyn FnOnce()>) {}
+
+        fn request_quit(&self) {}
+    }
+
+    #[test]
+    fn each_dispatch_the_host_loop_hands_an_attached_platform_is_one_main_loop_turn() {
+        let turns = crate::linux::main_loop_phases::observed::watch();
+        let platform = LinuxPlatform::attached_shell(Rc::new(QuietHost), WindowingModes::HEADLESS);
+        platform.dispatch_attached();
+        assert_eq!(turns.since(), (1, 1));
+        platform.dispatch_attached();
+        assert_eq!(turns.since(), (2, 2));
+    }
 
     #[test]
     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {

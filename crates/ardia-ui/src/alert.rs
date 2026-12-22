@@ -1,15 +1,21 @@
+mod prompt;
+pub use prompt::install_prompt_builder;
+mod text_prompt;
+pub use text_prompt::{TextPromptView, prompt_text};
+
+use crate::primitives::tokens::typography::TextRole;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, size,
+    App, AppContext as _, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, ParentElement,
+    Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, point, prelude::*, size,
 };
 
 use crate::look::{Look, Palette};
 use crate::primitives::controls::{ButtonKind, PushButton};
-use crate::primitives::tokens::{line_height, radius, space, type_size};
+use crate::primitives::tokens::{radius, space};
 use crate::scale::px;
 
 pub const WIDTH: f32 = 260.0;
@@ -18,7 +24,7 @@ pub const TITLE_GAP: f32 = space::S;
 pub const PARAGRAPH_GAP: f32 = space::M;
 pub const BUTTONS_TOP: f32 = space::XL;
 pub const BUTTON_GAP: f32 = space::M;
-pub const BUTTON_HEIGHT: f32 = 28.0;
+pub use crate::primitives::controls::PUSH_HEIGHT as BUTTON_HEIGHT;
 pub const FOCUS_RING: f32 = 2.0;
 pub const FIRST_HEIGHT: f32 = 360.0;
 pub const TOP_FRACTION: f32 = 0.18;
@@ -212,7 +218,7 @@ impl Render for AlertView {
                 div()
                     .w_full()
                     .p(px(FOCUS_RING))
-                    .rounded(px(radius::control() + FOCUS_RING))
+                    .rounded(px(radius::badge() + FOCUS_RING))
                     .border(px(FOCUS_RING))
                     .border_color(if ring {
                         p.form_accent
@@ -223,7 +229,6 @@ impl Render for AlertView {
                         div().w_full().flex().flex_col().child(
                             PushButton::new(("alert-button", index), button.label.clone(), &p)
                                 .kind(button.kind)
-                                .height(BUTTON_HEIGHT)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.choose(index, window, cx)
                                 })),
@@ -245,12 +250,10 @@ impl Render for AlertView {
             .items_center()
             .p(px(INSET))
             .child(
-                div()
+                TextRole::BodyStrong
+                    .apply(div())
                     .w_full()
                     .text_center()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(type_size::body()))
-                    .line_height(px(line_height::body()))
                     .text_color(p.text)
                     .child(self.spec.title.clone()),
             )
@@ -268,7 +271,8 @@ impl Render for AlertView {
                 }
             })
             .child(
-                div()
+                TextRole::Caption
+                    .apply(div())
                     .id("alert-detail")
                     .w_full()
                     .overflow_y_scroll()
@@ -279,8 +283,6 @@ impl Render for AlertView {
                     .flex_col()
                     .gap(px(PARAGRAPH_GAP))
                     .text_center()
-                    .text_size(px(type_size::caption()))
-                    .line_height(px(line_height::caption()))
                     .text_color(p.text)
                     .children(
                         paragraphs
@@ -324,6 +326,22 @@ impl Render for AlertView {
     }
 }
 
+pub fn window_palette(window: &Window, cx: &App) -> Palette {
+    if let Some(Some(view)) = window.root::<crate::settings::SettingsWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::BrowserWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::little_ardia::LittleArdiaWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::import::ImportWindowView>() {
+        view.read(cx).look.p
+    } else if let Some(Some(view)) = window.root::<crate::onboarding::OnboardingWindowView>() {
+        view.read(cx).look.p
+    } else {
+        default_palette(window.appearance())
+    }
+}
+
 pub fn default_palette(appearance: gpui::WindowAppearance) -> Palette {
     Look::new(&ardia_state::BrowserState::default(), "", appearance).p
 }
@@ -358,9 +376,10 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
         }),
         focus: true,
         show: true,
-        kind: WindowKind::Normal,
+        kind: crate::window::floating_kind(),
         is_resizable: false,
         is_minimizable: false,
+        app_id: Some(crate::window::WindowClass::Main.app_id()),
         ..WindowOptions::default()
     }
 }
@@ -371,8 +390,19 @@ pub fn open_alert(
     on_choice: impl FnMut(usize, &mut App) -> AfterChoice + 'static,
     on_closed: impl FnOnce(&mut App) + 'static,
 ) -> anyhow::Result<WindowHandle<AlertView>> {
-    #[cfg(target_os = "linux")]
-    anyhow::ensure!(!cx.displays().is_empty(), "an alert needs a display");
+    open_alert_with(cx, spec, default_palette, on_choice, on_closed)
+}
+
+pub fn open_alert_with(
+    cx: &mut App,
+    spec: AlertSpec,
+    palette: impl FnOnce(gpui::WindowAppearance) -> Palette + 'static,
+    on_choice: impl FnMut(usize, &mut App) -> AfterChoice + 'static,
+    on_closed: impl FnOnce(&mut App) + 'static,
+) -> anyhow::Result<WindowHandle<AlertView>> {
+    if crate::platform::profile(cx).chrome.alert_requires_display {
+        anyhow::ensure!(!cx.displays().is_empty(), "an alert needs a display");
+    }
     anyhow::ensure!(!spec.buttons.is_empty(), "an alert needs a button");
     anyhow::ensure!(
         spec.default < spec.buttons.len() && spec.cancel < spec.buttons.len(),
@@ -381,7 +411,7 @@ pub fn open_alert(
     let (bounds, most) = placement(cx);
     let on_choice: ChoiceHandler = Box::new(on_choice);
     let handle = cx.open_window(window_options(bounds), move |window, cx| {
-        let p = default_palette(window.appearance());
+        let p = palette(window.appearance());
         let view = cx.new(|cx| {
             let view = AlertView::new(spec, p, on_choice, window, cx).most_height(most);
             cx.on_release(move |_, cx| cx.defer(on_closed)).detach();
@@ -560,6 +590,21 @@ mod tests {
             .expect("open");
         cx.run_until_parked();
         assert_eq!(*picks.borrow(), vec![0]);
+    }
+
+    #[gpui::test]
+    fn an_alert_paints_with_the_palette_it_is_given(cx: &mut TestAppContext) {
+        let dark = default_palette(gpui::WindowAppearance::Dark);
+        let light = default_palette(gpui::WindowAppearance::Light);
+        assert_ne!(dark.panel, light.panel);
+        let handle = cx
+            .update(|cx| {
+                open_alert_with(cx, spec(), move |_| dark, |_, _| AfterChoice::Close, |_| {})
+            })
+            .expect("opened");
+        cx.run_until_parked();
+        let painted = handle.read_with(cx, |view, _| view.p.panel).expect("open");
+        assert_eq!(painted, dark.panel);
     }
 
     #[test]

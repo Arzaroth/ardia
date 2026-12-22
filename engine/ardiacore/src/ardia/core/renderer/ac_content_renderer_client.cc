@@ -18,7 +18,6 @@
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/render_frame_observer.h"
 #include "content/public/renderer/render_thread.h"
-#include "content/public/renderer/render_thread_observer.h"
 #include "gin/arguments.h"
 #include "gin/converter.h"
 #include "gin/function_template.h"
@@ -26,7 +25,9 @@
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "ardia/core/ac_page_limits.h"
+#include "ardia/core/ac_page_script_report.h"
 #include "ardia/core/ac_prerender_posts.h"
+#include "ardia/core/renderer/ac_render_thread_observer.h"
 #include "ardia/core/mojom/ardiacore.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
@@ -52,7 +53,6 @@
 
 namespace blink {
 BLINK_EXPORT bool ArdiaAllowsPageWindowDrag(const WebNode& hit,
-                                            v8::Isolate* isolate,
                                             int app_script_id,
                                             double x,
                                             double y);
@@ -61,11 +61,6 @@ BLINK_EXPORT bool ArdiaAllowsPageWindowDrag(const WebNode& hit,
 namespace ardiacore {
 
 namespace {
-
-std::string& PageScript() {
-  static base::NoDestructor<std::string> script;
-  return *script;
-}
 
 constexpr char kPictureInPictureCandidates[] =
     "const videos = [...document.querySelectorAll('video')].filter((v) => "
@@ -113,6 +108,15 @@ class ACPageObserver : public content::RenderFrameObserver,
 
   void OnDestruct() override { delete this; }
 
+  void DidCommitProvisionalLoad(ui::PageTransition transition) override {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    if (!frame || !frame->IsOutermostMainFrame()) {
+      return;
+    }
+    page_script_.Committed(frame->GetDocument().Token());
+    MaybeReportPageScript();
+  }
+
   void DidCreateScriptContext(v8::Local<v8::Context> context,
                               int32_t world_id) override {
     if (world_id != content::ISOLATED_WORLD_ID_GLOBAL) {
@@ -122,7 +126,13 @@ class ACPageObserver : public content::RenderFrameObserver,
       render_frame()->GetWebFrame()->ExecuteScript(
           Source(PageColorScript(), "ardia://page-color"));
     }
-    InstallPageScript(context);
+    if (render_frame()->GetWebFrame()->Parent() || IsWebDocument()) {
+      InstallPageScript(context);
+      return;
+    }
+    receive_.Reset();
+    receive_context_.Reset();
+    installed_for_web_ = false;
   }
 
   static ACPageObserver* For(content::RenderFrame* frame) {
@@ -131,27 +141,31 @@ class ACPageObserver : public content::RenderFrameObserver,
   }
 
   void RunAtDocumentStart() {
-    if (installed_for_web_ || !IsWebDocument()) {
+    if (!CanInstallPageScript() || !IsWebDocument()) {
       return;
     }
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
-    v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
-    v8::HandleScope handle_scope(isolate);
+    v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
     base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
     v8::Local<v8::Context> context = frame->MainWorldScriptContext();
-    if (!alive || installed_for_web_ || context.IsEmpty()) {
-      return;
+    if (alive && !context.IsEmpty()) {
+      InstallPageScript(context);
     }
-    InstallPageScript(context);
   }
 
   bool IsWebDocument() {
-    const GURL url = render_frame()->GetWebFrame()->GetDocument().Url();
-    return url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile();
+    const blink::WebURL url = render_frame()->GetWebFrame()->GetDocument().Url();
+    return url.ProtocolIs("http") || url.ProtocolIs("https") ||
+           url.ProtocolIs("file");
+  }
+
+  bool CanInstallPageScript() const {
+    return !installing_ && !installed_for_web_ &&
+           !ACRenderThreadObserver::PageScript().code.IsEmpty();
   }
 
   void InstallPageScript(v8::Local<v8::Context> context) {
-    if (PageScript().empty() || installing_ || installed_for_web_) {
+    if (!CanInstallPageScript()) {
       return;
     }
     installing_ = true;
@@ -170,8 +184,8 @@ class ACPageObserver : public content::RenderFrameObserver,
     receive_.Reset();
     installed_for_web_ = IsWebDocument();
     base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
-    v8::Local<v8::Value> install = frame->ExecuteScriptAndReturnValue(
-        Source(PageScript(), "ardia://page-script"));
+    v8::Local<v8::Value> install =
+        frame->ExecuteScriptAndReturnValue(ACRenderThreadObserver::PageScript());
     if (!alive || install.IsEmpty() || !install->IsFunction()) {
       return;
     }
@@ -190,12 +204,25 @@ class ACPageObserver : public content::RenderFrameObserver,
     page_script_id_ = script_id;
     receive_.Reset(isolate, receive.As<v8::Function>());
     receive_context_.Reset(isolate, context);
+    if (installed_for_web_ && frame->IsOutermostMainFrame()) {
+      page_script_.Installed(frame->GetDocument().Token(), script_id);
+      MaybeReportPageScript();
+    }
   }
 
   void WillReleaseScriptContext(v8::Local<v8::Context> context,
                                 int32_t world_id) override {
     if (world_id != content::ISOLATED_WORLD_ID_GLOBAL) {
       return;
+    }
+    if (std::optional<blink::DocumentToken> reported =
+            page_script_.Released();
+        reported && host_.is_bound()) {
+      blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+      if (frame && frame->IsOutermostMainFrame() &&
+          !frame->GetDocument().IsPrerendering()) {
+        host_->NotePageScript(*reported, 0);
+      }
     }
     receive_.Reset();
     receive_context_.Reset();
@@ -249,7 +276,7 @@ class ACPageObserver : public content::RenderFrameObserver,
     std::move(reply).Run(
         valid && alive &&
         blink::ArdiaAllowsPageWindowDrag(
-            blink::WebNode::FromV8Value(isolate, target), isolate, page_script_id_,
+            blink::WebNode::FromV8Value(isolate, target), page_script_id_,
             x.As<v8::Number>()->Value(), y.As<v8::Number>()->Value()));
   }
 
@@ -462,6 +489,28 @@ class ACPageObserver : public content::RenderFrameObserver,
     }
   }
 
+  void MaybeReportPageScript() {
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    if (!frame || !frame->IsOutermostMainFrame()) {
+      return;
+    }
+    blink::WebDocument document = frame->GetDocument();
+    if (!page_script_.Ready(document.Token())) {
+      return;
+    }
+    if (document.IsPrerendering()) {
+      document.AddPostPrerenderingActivationStep(
+          base::BindOnce(&ACPageObserver::MaybeReportPageScript,
+                         weak_factory_.GetWeakPtr()));
+      return;
+    }
+    if (!host_.is_bound()) {
+      render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(&host_);
+    }
+    auto [reported, script_id] = page_script_.Take();
+    host_->NotePageScript(reported, script_id);
+  }
+
   void Answer(int id, std::optional<std::string> json) {
     auto it = evaluations_.find(id);
     if (it == evaluations_.end()) {
@@ -489,6 +538,7 @@ class ACPageObserver : public content::RenderFrameObserver,
   std::map<int, EvaluateCallback> evaluations_;
   int last_evaluation_ = 0;
   std::string page_color_;
+  PageScriptReport<blink::DocumentToken> page_script_;
   bool installed_for_web_ = false;
   bool installing_ = false;
   raw_ptr<content::RenderFrame> registered_frame_;
@@ -496,32 +546,6 @@ class ACPageObserver : public content::RenderFrameObserver,
 };
 
 }
-
-class ACRenderThreadObserver : public content::RenderThreadObserver,
-                               public mojom::ACRendererConfig {
- public:
-  void RegisterMojoInterfaces(
-      blink::AssociatedInterfaceRegistry* associated_interfaces) override {
-    associated_interfaces->AddInterface<mojom::ACRendererConfig>(
-        base::BindRepeating(&ACRenderThreadObserver::Bind,
-                            base::Unretained(this)));
-  }
-  void UnregisterMojoInterfaces(
-      blink::AssociatedInterfaceRegistry* associated_interfaces) override {
-    associated_interfaces->RemoveInterface(mojom::ACRendererConfig::Name_);
-  }
-
-  void SetPageScript(const std::string& script) override {
-    PageScript() = script;
-  }
-
- private:
-  void Bind(mojo::PendingAssociatedReceiver<mojom::ACRendererConfig> receiver) {
-    receivers_.Add(this, std::move(receiver));
-  }
-
-  mojo::AssociatedReceiverSet<mojom::ACRendererConfig> receivers_;
-};
 
 ACContentRendererClient::ACContentRendererClient() = default;
 ACContentRendererClient::~ACContentRendererClient() = default;

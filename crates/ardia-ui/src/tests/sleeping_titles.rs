@@ -1,9 +1,9 @@
 use ardia_state::model::{Orientation, TabLayout, TabPin};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, TabId};
-use gpui::{AppContext, TestAppContext};
+use gpui::{Modifiers, TestAppContext, point, px};
 
-use super::support::Browser;
+use super::support::{Browser, InWindow};
 use crate::primitives::fade_label::take_painted_labels;
 use crate::sidebar::row_look::{SLEEPING_TITLE_OPACITY, row_marks};
 
@@ -22,44 +22,42 @@ fn inspect_region(
     region: gpui::Bounds<gpui::Pixels>,
 ) -> RegionPaint {
     let _ = take_painted_labels();
-    let bars = cx
-        .update_window(browser.handle.into(), |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            let scale = window.scale_factor();
-            let scene = window.rendered_scene().flatten_groups();
-            let left = f32::from(region.origin.x);
-            let right = left + f32::from(region.size.width);
-            let top = f32::from(region.origin.y) + 2.0;
-            let bottom = f32::from(region.origin.y) + f32::from(region.size.height) - 2.0;
-            scene
-                .quads
-                .iter()
-                .filter(|quad| {
-                    quad.background
-                        .as_solid()
-                        .is_some_and(|color| color.a > 0.0)
-                })
-                .map(|quad| {
-                    let b = quad.bounds;
-                    [
-                        b.origin.x.0 / scale,
-                        b.origin.y.0 / scale,
-                        b.size.width.0 / scale,
-                        b.size.height.0 / scale,
-                    ]
-                })
-                .filter(|&[x, y, w, h]| {
-                    h <= 1.5
-                        && w >= 12.0
-                        && x >= left
-                        && x + w <= right + 1.0
-                        && y >= top
-                        && y + h <= bottom
-                })
-                .collect::<Vec<_>>()
-        })
-        .expect("the window is open");
+    let bars = cx.in_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let scene = window.rendered_scene().flatten_groups();
+        let left = f32::from(region.origin.x);
+        let right = left + f32::from(region.size.width);
+        let top = f32::from(region.origin.y) + 2.0;
+        let bottom = f32::from(region.origin.y) + f32::from(region.size.height) - 2.0;
+        scene
+            .quads
+            .iter()
+            .filter(|quad| {
+                quad.background
+                    .as_solid()
+                    .is_some_and(|color| color.a > 0.0)
+            })
+            .map(|quad| {
+                let b = quad.bounds;
+                [
+                    b.origin.x.0 / scale,
+                    b.origin.y.0 / scale,
+                    b.size.width.0 / scale,
+                    b.size.height.0 / scale,
+                ]
+            })
+            .filter(|&[x, y, w, h]| {
+                h <= 1.5
+                    && w >= 12.0
+                    && x >= left
+                    && x + w <= right + 1.0
+                    && y >= top
+                    && y + h <= bottom
+            })
+            .collect::<Vec<_>>()
+    });
     let labels = take_painted_labels();
     let left = f32::from(region.origin.x);
     let right = left + f32::from(region.size.width);
@@ -79,6 +77,16 @@ fn inspect_region(
 }
 
 fn setup_browser(cx: &mut TestAppContext, layout: TabLayout, appearance: &str) -> Browser {
+    setup_look(cx, layout, appearance, true, true)
+}
+
+fn setup_look(
+    cx: &mut TestAppContext,
+    layout: TabLayout,
+    appearance: &str,
+    fade: bool,
+    strike: bool,
+) -> Browser {
     let browser = Browser::open(cx);
     browser.act(
         cx,
@@ -87,15 +95,12 @@ fn setup_browser(cx: &mut TestAppContext, layout: TabLayout, appearance: &str) -
             layout,
         },
     );
-    browser.act(
+    browser.patch(
         cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new()
-                .set("strikeSleepingTabs", true)
-                .set("fadeUnloadedTabs", true)
-                .set("appearance", appearance),
-            from_sync: false,
-        },
+        SettingsPatch::new()
+            .set("strikeSleepingTabs", strike)
+            .set("fadeUnloadedTabs", fade)
+            .set("appearance", appearance),
     );
     browser
 }
@@ -115,12 +120,7 @@ fn a_sleeping_tabs_title_is_dimmed_without_a_line_through_it(cx: &mut TestAppCon
         let asleep = browser.new_tab(cx, "https://clamav.example/");
         let awake_inactive = browser.new_tab(cx, "https://awake-bg.example/");
         let _active = browser.new_tab(cx, "https://active.example/");
-        browser.act(
-            cx,
-            Action::SleepTabs {
-                tabs: vec![asleep.clone()],
-            },
-        );
+        browser.sleep_tabs(cx, vec![asleep.clone()]);
         browser.settle_rows(cx);
         browser.redraw(cx);
         let state = browser.state();
@@ -163,13 +163,7 @@ fn a_sleeping_pinned_away_row_and_split_pane_have_no_strike_bar(cx: &mut TestApp
     for appearance in ["light", "dark"] {
         let browser = setup_browser(cx, TabLayout::Sidebar, appearance);
         let pinned = browser.new_tab(cx, "https://docs.example/home");
-        browser.act(
-            cx,
-            Action::PinTabs {
-                tabs: vec![pinned.clone()],
-                pin: Some(TabPin::Row),
-            },
-        );
+        browser.pin_tabs(cx, vec![pinned.clone()], Some(TabPin::Row));
         browser.act(
             cx,
             Action::Navigate {
@@ -180,19 +174,15 @@ fn a_sleeping_pinned_away_row_and_split_pane_have_no_strike_bar(cx: &mut TestApp
         let awake_bg = browser.new_tab(cx, "https://awake-ref.example/");
         let split_left = browser.new_tab(cx, "https://left.example/");
         let split_right = browser.new_tab(cx, "https://right.example/");
-        browser.act(
+        browser.split_tabs(
             cx,
-            Action::SplitTabs {
-                tabs: vec![split_left.clone(), split_right.clone()],
-                orientation: Orientation::Horizontal,
-            },
+            vec![split_left.clone(), split_right.clone()],
+            Orientation::Horizontal,
         );
         let _active = browser.new_tab(cx, "https://active.example/");
-        browser.act(
+        browser.sleep_tabs(
             cx,
-            Action::SleepTabs {
-                tabs: vec![pinned.clone(), split_left.clone(), split_right.clone()],
-            },
+            vec![pinned.clone(), split_left.clone(), split_right.clone()],
         );
         browser.settle_rows(cx);
         browser.redraw(cx);
@@ -257,12 +247,7 @@ fn a_sleeping_tab_on_the_top_strip_has_no_line_through_its_title(cx: &mut TestAp
         let browser = setup_browser(cx, TabLayout::Top, appearance);
         let asleep = browser.new_tab(cx, "https://clamav.example/");
         let _active = browser.new_tab(cx, "https://awake.example/");
-        browser.act(
-            cx,
-            Action::SleepTabs {
-                tabs: vec![asleep.clone()],
-            },
-        );
+        browser.sleep_tabs(cx, vec![asleep.clone()]);
         browser.settle_rows(cx);
         browser.redraw(cx);
         let chip = browser
@@ -273,6 +258,214 @@ fn a_sleeping_tab_on_the_top_strip_has_no_line_through_its_title(cx: &mut TestAp
             paint.bars.is_empty(),
             "{appearance}: a thin bar runs through the sleeping tab's chip: {:?}",
             paint.bars
+        );
+    }
+}
+
+fn title_alpha(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> Vec<f32> {
+    let bounds = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    inspect_region(browser, cx, bounds).title_alphas
+}
+
+fn first_alpha(label: &str, alphas: &[f32]) -> f32 {
+    *alphas
+        .first()
+        .unwrap_or_else(|| panic!("{label}: a title is painted"))
+}
+
+fn assert_full_ink(label: &str, alphas: &[f32], awake_alpha: f32) {
+    assert!(
+        !alphas.is_empty() && alphas.iter().all(|&a| (a - awake_alpha).abs() < 1e-3),
+        "{label}: expected full title alpha {awake_alpha}, got {alphas:?}"
+    );
+}
+
+fn hover(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
+    let bounds = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn unhover(browser: &Browser, cx: &mut TestAppContext) {
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(point(px(900.), px(600.)), None, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn wake(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    let url = browser
+        .state()
+        .tab(tab.as_str())
+        .expect("the tab")
+        .url
+        .clone();
+    browser.update_page(
+        cx,
+        tab,
+        ardia_state::PageUpdate {
+            url: Some(url),
+            loading: Some(true),
+            ..Default::default()
+        },
+    );
+    browser.settle_rows(cx);
+    browser.redraw(cx);
+}
+
+fn close(browser: Browser, cx: &mut TestAppContext) {
+    browser.update(cx, |_, window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_faded_look_dims_a_sleeping_rows_title_until_it_is_hovered_or_loads(cx: &mut TestAppContext) {
+    for appearance in ["light", "dark"] {
+        let browser = setup_look(cx, TabLayout::Sidebar, appearance, true, false);
+        let asleep = browser.new_tab(cx, "https://asleep.example/");
+        let awake = browser.new_tab(cx, "https://awake-bg.example/");
+        let split_left = browser.new_tab(cx, "https://left.example/");
+        let split_right = browser.new_tab(cx, "https://right.example/");
+        browser.split_tabs(
+            cx,
+            vec![split_left.clone(), split_right.clone()],
+            Orientation::Horizontal,
+        );
+        let _active = browser.new_tab(cx, "https://active.example/");
+        browser.sleep_tabs(cx, vec![asleep.clone(), split_left.clone()]);
+        browser.settle_rows(cx);
+        unhover(&browser, cx);
+        browser.redraw(cx);
+
+        let state = browser.state();
+        let marks = row_marks(&state, state.tab(asleep.as_str()).expect("asleep"));
+        assert!(marks.faded && marks.dim_title, "{appearance}: {marks:?}");
+
+        let awake_alpha = first_alpha(
+            appearance,
+            &title_alpha(&browser, cx, key("tab-row", &awake)),
+        );
+        assert_dimmed_relative(
+            &format!("{appearance} faded row"),
+            &title_alpha(&browser, cx, key("tab-row", &asleep)),
+            awake_alpha,
+        );
+        assert_dimmed_relative(
+            &format!("{appearance} faded split pane"),
+            &title_alpha(&browser, cx, key("split-pane", &split_left)),
+            awake_alpha,
+        );
+        assert_full_ink(
+            &format!("{appearance} awake split pane"),
+            &title_alpha(&browser, cx, key("split-pane", &split_right)),
+            awake_alpha,
+        );
+
+        hover(&browser, cx, key("tab-row", &asleep));
+        browser.redraw(cx);
+        assert_full_ink(
+            &format!("{appearance} hovered faded row"),
+            &title_alpha(&browser, cx, key("tab-row", &asleep)),
+            awake_alpha,
+        );
+        unhover(&browser, cx);
+        browser.redraw(cx);
+        assert_dimmed_relative(
+            &format!("{appearance} faded row after hover"),
+            &title_alpha(&browser, cx, key("tab-row", &asleep)),
+            awake_alpha,
+        );
+
+        wake(&browser, cx, &asleep);
+        assert_full_ink(
+            &format!("{appearance} loading row"),
+            &title_alpha(&browser, cx, key("tab-row", &asleep)),
+            awake_alpha,
+        );
+        close(browser, cx);
+    }
+}
+
+#[gpui::test]
+fn a_sleeping_top_strip_chip_dims_its_title_until_it_is_hovered_or_loads(cx: &mut TestAppContext) {
+    for (fade, strike) in [(true, false), (false, true)] {
+        for appearance in ["light", "dark"] {
+            let label = format!("{appearance} fade={fade} strike={strike}");
+            let browser = setup_look(cx, TabLayout::Top, appearance, fade, strike);
+            let asleep = browser.new_tab(cx, "https://asleep.example/");
+            let awake = browser.new_tab(cx, "https://awake-bg.example/");
+            let _active = browser.new_tab(cx, "https://active.example/");
+            browser.sleep_tabs(cx, vec![asleep.clone()]);
+            browser.settle_rows(cx);
+            unhover(&browser, cx);
+            browser.redraw(cx);
+
+            let awake_alpha = first_alpha(
+                &label,
+                &title_alpha(&browser, cx, key("strip-title", &awake)),
+            );
+            assert_dimmed_relative(
+                &format!("{label} strip chip"),
+                &title_alpha(&browser, cx, key("strip-title", &asleep)),
+                awake_alpha,
+            );
+
+            hover(&browser, cx, key("strip-tab", &asleep));
+            browser.redraw(cx);
+            assert_full_ink(
+                &format!("{label} hovered strip chip"),
+                &title_alpha(&browser, cx, key("strip-title", &asleep)),
+                awake_alpha,
+            );
+            unhover(&browser, cx);
+            browser.redraw(cx);
+
+            wake(&browser, cx, &asleep);
+            assert_full_ink(
+                &format!("{label} loading strip chip"),
+                &title_alpha(&browser, cx, key("strip-title", &asleep)),
+                awake_alpha,
+            );
+            close(browser, cx);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_sleeping_half_of_a_top_strip_split_chip_dims_its_title(cx: &mut TestAppContext) {
+    for appearance in ["light", "dark"] {
+        let browser = setup_look(cx, TabLayout::Top, appearance, true, false);
+        let awake = browser.new_tab(cx, "https://awake-bg.example/");
+        let left = browser.new_tab(cx, "https://left.example/");
+        let right = browser.new_tab(cx, "https://right.example/");
+        browser.split_tabs(
+            cx,
+            vec![left.clone(), right.clone()],
+            Orientation::Horizontal,
+        );
+        let _active = browser.new_tab(cx, "https://active.example/");
+        browser.sleep_tabs(cx, vec![left.clone()]);
+        browser.settle_rows(cx);
+        unhover(&browser, cx);
+        browser.redraw(cx);
+
+        let awake_alpha = first_alpha(
+            appearance,
+            &title_alpha(&browser, cx, key("strip-title", &awake)),
+        );
+        assert_dimmed_relative(
+            &format!("{appearance} sleeping split half"),
+            &title_alpha(&browser, cx, key("strip-split-title", &left)),
+            awake_alpha,
+        );
+        assert_full_ink(
+            &format!("{appearance} awake split half"),
+            &title_alpha(&browser, cx, key("strip-split-title", &right)),
+            awake_alpha,
         );
     }
 }

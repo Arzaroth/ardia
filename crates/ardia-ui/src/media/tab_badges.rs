@@ -1,12 +1,12 @@
 use ardia_state::tabs::Tab;
-use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, Styled, div, rgba};
+use gpui::{
+    AnyElement, InteractiveElement, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder,
+};
 
 use crate::host_data::CaptureBadge;
 use crate::primitives::icons::{Icon, icon};
 use crate::scale::px;
 use crate::window::chrome::Chrome;
-
-pub const CAPTURE_DOT_RIM: u32 = 0xFFFFFFE6;
 
 pub fn screen_diameter(size: f32) -> f32 {
     (size * 0.72).round()
@@ -31,7 +31,11 @@ pub fn capture_badge(c: &Chrome, badge: CaptureBadge, size: f32) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(Icon::ScreenShare, d * 0.5, gpui::white()))
+                .child(icon(
+                    Icon::ScreenShare,
+                    d * 0.5,
+                    crate::primitives::theme_bridge::hsla(ardia_theme::tokens::media::FOREGROUND),
+                ))
                 .into_any_element()
         }
         CaptureBadge::Recording => {
@@ -44,23 +48,53 @@ pub fn capture_badge(c: &Chrome, badge: CaptureBadge, size: f32) -> AnyElement {
                 .rounded_full()
                 .bg(p.destructive)
                 .border(px(1.0))
-                .border_color(rgba(CAPTURE_DOT_RIM))
+                .border_color(crate::primitives::theme_bridge::hsla(
+                    ardia_theme::tokens::media::CAPTURE_DOT_RIM,
+                ))
                 .into_any_element()
         }
     }
 }
 
+pub fn capture_frame(c: &Chrome, tab: &Tab) -> crate::sidebar::tab_badge_motion::CaptureFrame {
+    crate::sidebar::tab_badge_motion::capture(
+        c.window.id.as_str(),
+        &tab.id,
+        c.host.tab_capture(&tab.id),
+    )
+}
+
 pub fn with_badges(c: &Chrome, tab: &Tab, size: f32, favicon: AnyElement) -> AnyElement {
-    match c.host.tab_capture(&tab.id) {
+    with_capture_frame(c, tab, size, favicon, capture_frame(c, tab))
+}
+
+pub fn with_capture_frame(
+    c: &Chrome,
+    tab: &Tab,
+    size: f32,
+    favicon: AnyElement,
+    frame: crate::sidebar::tab_badge_motion::CaptureFrame,
+) -> AnyElement {
+    match frame.badge.filter(|_| frame.visible()) {
         Some(badge) => div()
-            .debug_selector({
+            .when(frame.active, |this| {
                 let id = tab.id.clone();
-                move || format!("capture-badge:{}", id.as_str())
+                this.debug_selector(move || format!("capture-badge:{}", id.as_str()))
             })
             .relative()
             .flex_none()
             .child(favicon)
-            .child(capture_badge(c, badge, size))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(frame.presence)
+                    .scale(frame.scale())
+                    .child(capture_badge(c, badge, size)),
+            )
+            .when(frame.moving, |this| {
+                this.child(crate::sidebar::tab_row::frame_pump())
+            })
             .into_any_element(),
         None => favicon,
     }

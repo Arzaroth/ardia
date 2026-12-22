@@ -23,6 +23,7 @@ data class SyncMeta(
     val retiringDeviceId: String? = null,
     val visitsSyncedThrough: Long? = null,
     val chainSeen: Boolean = false,
+    val skippedOversized: Map<String, Int> = emptyMap(),
 ) {
     companion object {
         const val DEFAULT_DEVICE_NAME = "Android"
@@ -44,8 +45,9 @@ data class SyncJournal(val entries: List<Entry> = emptyList()) {
         val next = entries.toMutableList()
         for (batch in batches) {
             val seq = syncJson.decodeFromString<Sequence>(batch).seq
-            if (next.any { it.scope == scope && it.seq == seq }) continue
-            next += Entry(scope, seq, batch)
+            val index = next.indexOfFirst { it.scope == scope && it.seq == seq }
+            val entry = Entry(scope, seq, batch)
+            if (index < 0) next += entry else next[index] = entry
         }
         return SyncJournal(next)
     }

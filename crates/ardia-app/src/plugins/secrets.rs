@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
+
+use crate::platform::plugin_secrets as keychain;
 
 pub const PLUGIN_KEYCHAIN_SERVICE: &str = "Ardia Connected Accounts";
 pub const EARLIER_PLUGIN_KEYCHAIN_SERVICE: &str = "Ardia Plugins";
@@ -23,9 +25,11 @@ pub fn read_moving_earlier(
     }
     Ok(Some(value))
 }
+#[cfg(test)]
 pub const ISOLATED_FILE: &str = "Plugin Secrets.json";
 pub const MAX_KEYS: usize = 64;
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+const MAX_ISOLATED_BYTES: u64 = 16 << 20;
 
 pub fn is_secret_key(key: &str) -> bool {
     !key.is_empty()
@@ -56,6 +60,7 @@ impl PluginSecrets {
         }
     }
 
+    #[cfg(test)]
     pub fn isolated(dir: PathBuf) -> Self {
         PluginSecrets {
             isolated: Some(dir.join(ISOLATED_FILE)),
@@ -63,11 +68,18 @@ impl PluginSecrets {
         }
     }
 
-    fn load(path: &PathBuf) -> Option<BTreeMap<String, String>> {
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
-            Err(_) => None,
+    fn load(path: &Path) -> Option<BTreeMap<String, String>> {
+        let recovered = crate::state_files::read_recovering(
+            path,
+            MAX_ISOLATED_BYTES,
+            crate::state_files::string_map,
+            crate::state_files::Restore::NowUnderCallersLock,
+        )
+        .ok()?;
+        match recovered.bytes {
+            Some(bytes) => serde_json::from_slice(&bytes).ok(),
+            None if recovered.primary_broken => None,
+            None => Some(BTreeMap::new()),
         }
     }
 
@@ -90,10 +102,13 @@ impl PluginSecrets {
                     None => all.remove(account),
                 };
                 let json = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
-                let staged = path.with_extension("json.tmp");
-                std::fs::write(&staged, json)
-                    .and_then(|_| std::fs::rename(&staged, path))
-                    .map_err(|e| e.to_string())
+                ardia_fs::durable::replace(
+                    path,
+                    &json,
+                    ardia_fs::durable::Options::keeping_backup(crate::state_files::string_map)
+                        .private(),
+                )
+                .map_err(|e| e.to_string())
             }
             None => match value {
                 Some(value) => keychain::set(account, value),
@@ -161,13 +176,15 @@ impl PluginSecrets {
             Some(&serde_json::to_string(&index).unwrap_or_default()),
         )
     }
-}
 
-impl PluginSecrets {
     pub fn clear(&self, plugin: &str) -> Result<(), String> {
         let _guard = self.lock.lock();
-        let remaining: Vec<String> = self
-            .index(plugin)?
+        let Some(raw) = self.read(&index_account(plugin))? else {
+            return Ok(());
+        };
+        let keys: Vec<String> =
+            serde_json::from_str(&raw).map_err(|_| keychain::INDEX_UNREADABLE.to_owned())?;
+        let remaining: Vec<String> = keys
             .into_iter()
             .filter(|key| self.write(&secret_account(plugin, key), None).is_err())
             .collect();
@@ -183,178 +200,6 @@ impl PluginSecrets {
             (Ok(()), 0) => Ok(()),
             (_, count) => Err(keychain::leftover(plugin, count)),
         }
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod keychain {
-    use super::{EARLIER_PLUGIN_KEYCHAIN_SERVICE, PLUGIN_KEYCHAIN_SERVICE, read_moving_earlier};
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
-
-    const NOT_FOUND: i32 = -25300;
-
-    pub const INDEX_UNREADABLE: &str =
-        "The Keychain's list of this plugin's secrets can't be read, so Ardia leaves it alone.";
-
-    pub fn leftover(plugin: &str, count: usize) -> String {
-        match count {
-            0 => format!(
-                "Its secrets may still be in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
-            ),
-            1 => format!(
-                "1 secret is still in your Keychain, under ardia.plugin.{plugin}. Delete it in Keychain Access."
-            ),
-            count => format!(
-                "{count} secrets are still in your Keychain, under ardia.plugin.{plugin}. Delete them in Keychain Access."
-            ),
-        }
-    }
-
-    fn get_from(service: &str, account: &str) -> Result<Option<String>, String> {
-        match get_generic_password(service, account) {
-            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("The Keychain refused: {e}")),
-        }
-    }
-
-    pub fn get(account: &str) -> Result<Option<String>, String> {
-        read_moving_earlier(
-            || get_from(PLUGIN_KEYCHAIN_SERVICE, account),
-            || get_from(EARLIER_PLUGIN_KEYCHAIN_SERVICE, account),
-            |value| set(account, value),
-            || match delete_generic_password(EARLIER_PLUGIN_KEYCHAIN_SERVICE, account) {
-                Ok(()) => Ok(()),
-                Err(e) if e.code() == NOT_FOUND => Ok(()),
-                Err(e) => Err(format!("The Keychain refused: {e}")),
-            },
-        )
-    }
-
-    pub fn set(account: &str, value: &str) -> Result<(), String> {
-        set_generic_password(PLUGIN_KEYCHAIN_SERVICE, account, value.as_bytes())
-            .map_err(|e| format!("The Keychain refused: {e}"))
-    }
-
-    pub fn delete(account: &str) -> Result<(), String> {
-        for service in [PLUGIN_KEYCHAIN_SERVICE, EARLIER_PLUGIN_KEYCHAIN_SERVICE] {
-            match delete_generic_password(service, account) {
-                Ok(()) => {}
-                Err(e) if e.code() == NOT_FOUND => {}
-                Err(e) => return Err(format!("The Keychain refused: {e}")),
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(any(target_os = "linux", windows))]
-fn text_of(found: Option<&[u8]>) -> Result<Option<String>, String> {
-    found
-        .map(|bytes| {
-            std::str::from_utf8(bytes)
-                .map(str::to_owned)
-                .map_err(|_| "The saved secret isn't text, so Ardia leaves it alone.".to_owned())
-        })
-        .transpose()
-}
-
-#[cfg(target_os = "linux")]
-mod keychain {
-    use super::text_of;
-    use crate::os_secrets::secret_service::{self, CONNECTED_ACCOUNTS};
-
-    pub const INDEX_UNREADABLE: &str =
-        "The keyring's list of this plugin's secrets can't be read, so Ardia leaves it alone.";
-
-    pub fn leftover(plugin: &str, count: usize) -> String {
-        match count {
-            0 => format!(
-                "Its secrets may still be in your keyring, under ardia.plugin.{plugin}. Delete them in Passwords and Keys or KWalletManager."
-            ),
-            1 => format!(
-                "1 secret is still in your keyring, under ardia.plugin.{plugin}. Delete it in Passwords and Keys or KWalletManager."
-            ),
-            count => format!(
-                "{count} secrets are still in your keyring, under ardia.plugin.{plugin}. Delete them in Passwords and Keys or KWalletManager."
-            ),
-        }
-    }
-
-    pub fn get(account: &str) -> Result<Option<String>, String> {
-        secret_service::lookup(&CONNECTED_ACCOUNTS, account)
-            .map_err(|failure| failure.message())
-            .and_then(|found| text_of(found.as_deref().map(Vec::as_slice)))
-    }
-
-    pub fn set(account: &str, value: &str) -> Result<(), String> {
-        secret_service::store(&CONNECTED_ACCOUNTS, account, value.as_bytes())
-            .map_err(|failure| failure.message())
-    }
-
-    pub fn delete(account: &str) -> Result<(), String> {
-        secret_service::clear(&CONNECTED_ACCOUNTS, account).map_err(|failure| failure.message())
-    }
-}
-
-#[cfg(windows)]
-mod keychain {
-    use super::text_of;
-    use crate::os_secrets::sealed_folder::{CONNECTED_ACCOUNTS, SealedFolder};
-
-    pub const INDEX_UNREADABLE: &str =
-        "Ardia's list of this plugin's saved secrets can't be read, so Ardia leaves it alone.";
-
-    pub fn leftover(plugin: &str, count: usize) -> String {
-        let _ = plugin;
-        match count {
-            0 => "Its secrets may still be saved in Ardia's Secrets folder. Remove the plugin again to delete them.".to_owned(),
-            1 => "1 secret is still saved in Ardia's Secrets folder. Remove the plugin again to delete it.".to_owned(),
-            count => format!(
-                "{count} secrets are still saved in Ardia's Secrets folder. Remove the plugin again to delete them."
-            ),
-        }
-    }
-
-    fn folder() -> SealedFolder {
-        crate::os_secrets::real_folder(CONNECTED_ACCOUNTS)
-    }
-
-    pub fn get(account: &str) -> Result<Option<String>, String> {
-        folder()
-            .load(account)
-            .and_then(|found| text_of(found.as_deref().map(Vec::as_slice)))
-    }
-
-    pub fn set(account: &str, value: &str) -> Result<(), String> {
-        folder().save(account, value.as_bytes())
-    }
-
-    pub fn delete(account: &str) -> Result<(), String> {
-        folder().delete(account)
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-mod keychain {
-    pub const INDEX_UNREADABLE: &str = "Secrets aren't available here.";
-
-    pub fn leftover(_plugin: &str, _count: usize) -> String {
-        "Secrets aren't available here.".into()
-    }
-
-    pub fn get(_: &str) -> Result<Option<String>, String> {
-        Err("Secrets aren't available here.".into())
-    }
-
-    pub fn set(_: &str, _: &str) -> Result<(), String> {
-        Err("Secrets aren't available here.".into())
-    }
-
-    pub fn delete(_: &str) -> Result<(), String> {
-        Err("Secrets aren't available here.".into())
     }
 }
 
@@ -375,12 +220,15 @@ mod tests {
         assert!(secrets.index("p").unwrap().is_empty());
         secrets.set("p", "a", "1").unwrap();
         secrets.set("p", "b", "2").unwrap();
+        secrets.set("v3.p", "a", "9").unwrap();
         secrets.set("q", "a", "3").unwrap();
         secrets.clear("p").unwrap();
         assert_eq!(secrets.get("p", "a").unwrap(), None);
         assert_eq!(secrets.get("p", "b").unwrap(), None);
         assert!(secrets.keys("p").unwrap().is_empty());
+        assert_eq!(secrets.get("v3.p", "a").unwrap().as_deref(), Some("9"));
         assert_eq!(secrets.get("q", "a").unwrap().as_deref(), Some("3"));
+        secrets.clear("never-saved").unwrap();
         assert!(is_secret_key("api_key-2"));
         assert!(!is_secret_key("bad key"));
     }

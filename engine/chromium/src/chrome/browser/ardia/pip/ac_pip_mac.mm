@@ -4,17 +4,12 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
-#import <objc/runtime.h>
 
+#include "ardia/core/ac_launch_switches.h"
 #include "base/apple/foundation_util.h"
 #include "base/files/file_path.h"
 #include "base/path_service.h"
 #include "chrome/common/chrome_paths.h"
-
-@protocol ArdiaPictureInPictureControlsPresenter <NSObject>
-- (void)presentArdiaPictureInPictureControls:
-    (NSArray<NSDictionary<NSString*, id>*>*)controls;
-@end
 
 namespace {
 
@@ -69,6 +64,10 @@ void SaveArdiaPictureInPictureBounds(const gfx::Rect& bounds) {
 void FadeOutArdiaPictureInPicture(gfx::NativeWindow window,
                                       base::TimeDelta duration) {
   NSWindow* ns_window = window.GetNativeNSWindow();
+  ns_window.ignoresMouseEvents = YES;
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:@"ArdiaPictureInPictureWillHide"
+                    object:ns_window];
   CALayer* layer = FadeLayer(ns_window);
   if (!layer) {
     return;
@@ -90,6 +89,7 @@ void FadeOutArdiaPictureInPicture(gfx::NativeWindow window,
 
 void ResetArdiaPictureInPictureFade(gfx::NativeWindow window) {
   NSWindow* ns_window = window.GetNativeNSWindow();
+  ns_window.ignoresMouseEvents = ardiacore::BackgroundInstance();
   CALayer* layer = FadeLayer(ns_window);
   if (!layer || layer.opacity == 1) {
     return;
@@ -100,29 +100,4 @@ void ResetArdiaPictureInPictureFade(gfx::NativeWindow window) {
   layer.opacity = 1;
   [CATransaction commit];
   ns_window.hasShadow = YES;
-}
-
-bool PresentArdiaPictureInPictureControls(
-    gfx::NativeWindow window,
-    const std::vector<ArdiaPipNativeControl>& controls) {
-  SEL present = @selector(presentArdiaPictureInPictureControls:);
-  id<ArdiaPictureInPictureControlsPresenter> presenter =
-      objc_getAssociatedObject(window.GetNativeNSWindow(), present);
-  if (![presenter respondsToSelector:present]) {
-    return false;
-  }
-  NSMutableArray* list = [NSMutableArray arrayWithCapacity:controls.size()];
-  for (const ArdiaPipNativeControl& control : controls) {
-    const gfx::Rect& b = control.bounds;
-    [list addObject:@{
-      @"name" : @(control.name),
-      @"frame" : [NSValue
-          valueWithRect:NSMakeRect(b.x(), b.y(), b.width(), b.height())],
-      @"hovered" : @(control.hovered),
-      @"pressed" : @(control.pressed),
-      @"opacity" : @(control.opacity),
-    }];
-  }
-  [presenter presentArdiaPictureInPictureControls:list];
-  return true;
 }

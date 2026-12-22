@@ -2,6 +2,13 @@ import type { HLC } from "./hlc.ts";
 
 export type Origin = [device: string, seq: number];
 export type SyncRecord = { h: HLC; v: unknown; o: Origin };
+export function recordOrder(a: SyncRecord, b: SyncRecord) {
+  if (a.h !== b.h) return a.h < b.h ? -1 : 1;
+  if ((a.v === null) !== (b.v === null)) return a.v === null ? 1 : -1;
+  if (a.o[0] !== b.o[0]) return a.o[0] < b.o[0] ? -1 : 1;
+  return a.o[1] - b.o[1];
+}
+
 type Op = { k: string; h: HLC; v: unknown };
 
 export type LogFile = { v: 1; kind: "log"; device: string; seq: number; at: number; ops: Op[] };
@@ -31,7 +38,10 @@ export type ScopeState = {
   pendingSince?: Record<string, number>;
   seq: number;
   outbox: Op[];
+  skippedOversized?: Record<string, HLC>;
   journal?: LogFile[];
+  recoveryInspected?: string[];
+  removedRecoveryInspected?: string[];
   seen: Record<string, number>;
   joined: boolean;
   awaitRemote?: boolean;
@@ -43,6 +53,15 @@ export type ScopeState = {
   snapshotAt: number;
   pending: number;
 };
+
+export const own = <T>(map: Readonly<Record<string, T>> | undefined, key: string): T | undefined => (map !== undefined && Object.hasOwn(map, key) ? map[key] : undefined);
+
+export const has = (map: object | undefined, key: string) => map !== undefined && Object.hasOwn(map, key);
+
+export function putOwn<T>(map: Record<string, T>, key: string, value: T) {
+  if (key === "__proto__" && !Object.hasOwn(map, key)) Object.defineProperty(map, key, { value, writable: true, enumerable: true, configurable: true });
+  else map[key] = value;
+}
 
 export const emptyScope = (): ScopeState => ({
   records: {},
@@ -61,8 +80,8 @@ export const emptyScope = (): ScopeState => ({
 });
 
 export interface Transport {
-  write(scope: string, payload: string): Promise<string>;
-  read(scope: string, known: string[]): Promise<Listing>;
+  write(scope: string, payload: string, notAfterMs?: number): Promise<string | null>;
+  read(scope: string, known: string[], mode?: "recovery"): Promise<Listing>;
   remove(scope: string, ids: string[]): Promise<void>;
 }
 
@@ -115,6 +134,11 @@ export interface Adapter {
 }
 
 export type ScopeOptions = {
+  maxPayloadBytes?: number;
+  checkpointOutgoing?: () => void;
+  onOutgoingRecovery?: (file: LogFile) => void;
+  countOversized?: (count: number) => void;
+  writeDeadline?: (key: string, value: unknown) => number | undefined;
   expired?: (key: string, value: unknown, now: number) => boolean;
   tombstoneTTL?: number;
   compactAfterFiles?: number;
@@ -130,3 +154,8 @@ export type ScopeOptions = {
   nativeSaveMs?: number;
   monotonic?: () => number;
 };
+
+export function see(state: ScopeState, device: string, at: number) {
+  const known = own(state.seen, device);
+  if (known === undefined || at > known) putOwn(state.seen, device, at);
+}

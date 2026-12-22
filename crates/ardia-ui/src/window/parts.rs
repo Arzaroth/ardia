@@ -18,7 +18,7 @@ pub type ReuseHook = Rc<dyn Fn(&mut Window, &mut App)>;
 const KEEP_RENDERS: u64 = 240;
 
 struct Building {
-    pane: EntityId,
+    parts: Rc<PaneParts>,
     props: Rc<ChromeProps>,
     stamp: u64,
 }
@@ -29,68 +29,112 @@ struct Slot {
     _stir_watch: gpui::Subscription,
 }
 
+#[derive(Default)]
+pub(super) struct PaneParts {
+    slots: RefCell<HashMap<SharedString, Slot>>,
+    active: Cell<Option<Instant>>,
+    pub(super) stirred: Cell<bool>,
+}
+
 thread_local! {
     static BUILDING: RefCell<Option<Building>> = const { RefCell::new(None) };
     static INLINE: Cell<bool> = const { Cell::new(false) };
     static DRAWING_PART: Cell<Option<EntityId>> = const { Cell::new(None) };
     static INLINE_PART: Cell<bool> = const { Cell::new(false) };
     static UNDER_MOVING_CLIP: Cell<bool> = const { Cell::new(false) };
-    static SLOTS: RefCell<HashMap<(EntityId, SharedString), Slot>> = RefCell::new(HashMap::new());
     static HOOKS: RefCell<Vec<ReuseHook>> = const { RefCell::new(Vec::new()) };
     static COLLECTING: Cell<usize> = const { Cell::new(0) };
-    static ACTIVE: RefCell<HashMap<EntityId, Instant>> = RefCell::new(HashMap::new());
-    static LIVE_PANES: RefCell<HashMap<EntityId, bool>> = RefCell::new(HashMap::new());
+    static PART_STACK: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
+    static HOLED_PARTS: RefCell<std::collections::HashSet<EntityId>> =
+        RefCell::new(std::collections::HashSet::new());
 }
 
-pub fn note_live(pane: EntityId, live: bool) {
-    LIVE_PANES.with(|panes| panes.borrow_mut().insert(pane, live));
+const ACTIVE_WINDOW: Duration = Duration::from_millis(1000);
+
+impl PaneParts {
+    #[cfg(test)]
+    pub(super) fn renders(&self, cx: &App) -> u64 {
+        self.slots
+            .borrow()
+            .values()
+            .map(|slot| slot.entity.read(cx).renders)
+            .sum()
+    }
+
+    pub(super) fn note_activity(&self) {
+        self.active.set(Some(crate::sidebar::motion_clock::now()));
+    }
+
+    pub(super) fn is_live(&self, live: bool) -> bool {
+        live && self
+            .active
+            .get()
+            .is_some_and(|at| crate::sidebar::motion_clock::since(at) < ACTIVE_WINDOW)
+    }
+
+    fn prune(&self, stamp: u64) {
+        let mut removed_parts = Vec::new();
+        self.slots.borrow_mut().retain(|_, slot| {
+            let keep = slot.used + KEEP_RENDERS >= stamp;
+            if !keep {
+                removed_parts.push(slot.entity.entity_id());
+            }
+            keep
+        });
+        forget_holes(removed_parts);
+    }
+
+    pub(super) fn invalidate(&self, cx: &mut App) {
+        for slot in self.slots.borrow().values() {
+            cx.notify(slot.entity.entity_id());
+        }
+    }
 }
 
-fn drawn_live(pane: EntityId) -> bool {
-    LIVE_PANES.with(|panes| panes.borrow().get(&pane).copied().unwrap_or(false))
+impl Drop for PaneParts {
+    fn drop(&mut self) {
+        let removed_parts = self
+            .slots
+            .get_mut()
+            .values()
+            .map(|slot| slot.entity.entity_id())
+            .collect();
+        forget_holes(removed_parts);
+    }
 }
 
-const ACTIVE_FOR: Duration = Duration::from_millis(1000);
-
-pub fn note_activity(pane: EntityId) {
-    ACTIVE.with(|active| {
-        active
-            .borrow_mut()
-            .insert(pane, crate::sidebar::motion_clock::now())
+fn forget_holes(parts: Vec<EntityId>) {
+    if parts.is_empty() {
+        return;
+    }
+    let _ = HOLED_PARTS.try_with(|holed| {
+        let mut holed = holed.borrow_mut();
+        for part in parts {
+            holed.remove(&part);
+        }
     });
 }
 
 pub fn note_building_activity() {
-    if let Some(pane) = BUILDING.with(|cell| cell.borrow().as_ref().map(|b| b.pane)) {
-        note_activity(pane);
-    }
+    BUILDING.with_borrow(|building| {
+        if let Some(building) = building {
+            building.parts.note_activity();
+        }
+    });
 }
 
-pub fn active(pane: EntityId) -> bool {
-    ACTIVE.with(|active| {
-        active
-            .borrow()
-            .get(&pane)
-            .is_some_and(|at| crate::sidebar::motion_clock::since(*at) < ACTIVE_FOR)
-    })
-}
-
-pub fn building_in<R>(
-    pane: EntityId,
+pub(super) fn building_in<R>(
+    parts: &Rc<PaneParts>,
     props: &Rc<ChromeProps>,
     stamp: u64,
     f: impl FnOnce() -> R,
 ) -> R {
     if stamp.is_multiple_of(KEEP_RENDERS) {
-        SLOTS.with(|slots| {
-            slots
-                .borrow_mut()
-                .retain(|(owner, _), slot| *owner != pane || slot.used + KEEP_RENDERS >= stamp)
-        });
+        parts.prune(stamp);
     }
     let previous = BUILDING.with(|cell| {
         cell.replace(Some(Building {
-            pane,
+            parts: Rc::clone(parts),
             props: Rc::clone(props),
             stamp,
         }))
@@ -107,26 +151,6 @@ pub fn inline_while<R>(inline: bool, f: impl FnOnce() -> R) -> R {
     result
 }
 
-pub fn invalidate(pane: EntityId, cx: &mut App) {
-    let parts: Vec<EntityId> = SLOTS.with(|slots| {
-        slots
-            .borrow()
-            .iter()
-            .filter(|((owner, _), _)| *owner == pane)
-            .map(|(_, slot)| slot.entity.entity_id())
-            .collect()
-    });
-    for part in parts {
-        cx.notify(part);
-    }
-}
-
-pub fn forget(pane: EntityId) {
-    ACTIVE.with(|active| active.borrow_mut().remove(&pane));
-    LIVE_PANES.with(|panes| panes.borrow_mut().remove(&pane));
-    SLOTS.with(|slots| slots.borrow_mut().retain(|(owner, _), _| *owner != pane));
-}
-
 fn in_inline_part<R>(f: impl FnOnce() -> R) -> R {
     let previous = INLINE_PART.with(|cell| cell.replace(true));
     let result = f();
@@ -136,9 +160,38 @@ fn in_inline_part<R>(f: impl FnOnce() -> R) -> R {
 
 fn in_part<R>(part: EntityId, f: impl FnOnce() -> R) -> R {
     let previous = DRAWING_PART.with(|cell| cell.replace(Some(part)));
+    PART_STACK.with_borrow_mut(|stack| stack.push(part));
     let result = f();
+    PART_STACK.with_borrow_mut(|stack| stack.pop());
     DRAWING_PART.with(|cell| cell.set(previous));
     result
+}
+
+pub fn enclosing_parts() -> Vec<EntityId> {
+    PART_STACK.with_borrow(Clone::clone)
+}
+
+pub fn note_hole_in(parts: &[EntityId]) {
+    HOLED_PARTS.with_borrow_mut(|holed| holed.extend(parts.iter().copied()));
+}
+
+pub(crate) fn reuse_size(
+    part: EntityId,
+    size: Option<gpui::Size<gpui::Pixels>>,
+    reshaped: bool,
+    live: bool,
+    was_live: bool,
+) -> Option<gpui::Size<gpui::Pixels>> {
+    let holed = take_holed_part(part);
+    size.filter(|_| reuses_cache(reshaped, live, was_live, holed))
+}
+
+pub(crate) fn reuses_cache(reshaped: bool, live: bool, was_live: bool, holed: bool) -> bool {
+    !reshaped && !live && !was_live && !holed
+}
+
+fn take_holed_part(part: EntityId) -> bool {
+    HOLED_PARTS.with_borrow_mut(|holed| holed.remove(&part))
 }
 
 pub fn paint_under_moving_clip<R>(paint: impl FnOnce() -> R) -> R {
@@ -152,11 +205,31 @@ pub fn drawing_part() -> Option<EntityId> {
     DRAWING_PART.with(Cell::get)
 }
 
+#[cfg(test)]
+pub(crate) fn collecting_reuse_hooks(collect: impl FnOnce()) -> Vec<ReuseHook> {
+    let mark = HOOKS.with(|hooks| hooks.borrow().len());
+    COLLECTING.with(|depth| depth.set(depth.get() + 1));
+    collect();
+    COLLECTING.with(|depth| depth.set(depth.get() - 1));
+    HOOKS.with(|hooks| hooks.borrow_mut().drain(mark..).collect())
+}
+
 pub fn on_reuse(hook: impl FnOnce() -> ReuseHook) {
     if COLLECTING.with(Cell::get) > 0 {
         let hook = hook();
         HOOKS.with(|hooks| hooks.borrow_mut().push(hook));
     }
+}
+
+pub(crate) fn tab_deps<'a>(
+    tabs: impl IntoIterator<Item = &'a std::sync::Arc<ardia_state::tabs::Tab>>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for tab in tabs {
+        std::sync::Arc::as_ptr(tab).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 pub(crate) fn sidebar_part(
@@ -173,18 +246,18 @@ pub(crate) fn sidebar_part(
     let target = BUILDING.with(|cell| {
         cell.borrow().as_ref().and_then(|b| {
             let built = b.props.chrome();
-            let same_chrome = std::ptr::eq(c.sections, built.sections)
-                && std::ptr::eq(c.state, built.state)
-                && std::ptr::eq(c.window, built.window);
-            same_chrome.then(|| (b.pane, Rc::clone(&b.props), b.stamp))
+            let same_chrome = Rc::ptr_eq(c.sections, built.sections)
+                && std::sync::Arc::ptr_eq(c.state, built.state)
+                && std::sync::Arc::ptr_eq(c.window, built.window);
+            same_chrome.then(|| (Rc::clone(&b.parts), Rc::clone(&b.props), b.stamp))
         })
     });
-    let Some((pane, props, stamp)) = target else {
+    let Some((parts, props, stamp)) = target else {
         return build(c);
     };
     PartElement {
         key: key.into(),
-        pane,
+        parts,
         props,
         stamp,
         deps,
@@ -197,7 +270,6 @@ pub(crate) fn sidebar_part(
 }
 
 pub struct Part {
-    pane: Option<EntityId>,
     props: Option<Rc<ChromeProps>>,
     deps: u64,
     build: Option<Build>,
@@ -209,9 +281,8 @@ pub struct Part {
 }
 
 impl Part {
-    fn new(_: &mut Context<Self>) -> Self {
+    fn new() -> Self {
         Part {
-            pane: None,
             props: None,
             deps: 0,
             build: None,
@@ -227,9 +298,6 @@ impl Part {
 impl Render for Part {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        if let Some(pane) = self.pane.filter(|pane| drawn_live(*pane)) {
-            note_activity(pane);
-        }
         let (Some(props), Some(build)) = (self.props.clone(), self.build.as_ref()) else {
             return div().into_any_element();
         };
@@ -263,7 +331,7 @@ struct Placed {
 
 struct PartElement {
     key: SharedString,
-    pane: EntityId,
+    parts: Rc<PaneParts>,
     props: Rc<ChromeProps>,
     stamp: u64,
     deps: u64,
@@ -275,32 +343,25 @@ struct PartElement {
 
 impl PartElement {
     fn entity(&self, cx: &mut App) -> Entity<Part> {
-        let slot_key = (self.pane, self.key.clone());
-        let found = SLOTS.with(|slots| {
-            let mut slots = slots.borrow_mut();
-            slots.get_mut(&slot_key).map(|slot| {
-                slot.used = self.stamp;
-                slot.entity.clone()
-            })
-        });
-        if let Some(entity) = found {
-            return entity;
+        if let Some(slot) = self.parts.slots.borrow_mut().get_mut(&self.key) {
+            slot.used = self.stamp;
+            return slot.entity.clone();
         }
-        let entity = cx.new(Part::new);
-        let pane = self.pane;
+        let parts = Rc::downgrade(&self.parts);
+        let entity = cx.new(|_| Part::new());
         let _stir_watch = cx.observe(&entity, move |_, _| {
-            crate::window::panes::note_stirred(pane)
+            if let Some(parts) = parts.upgrade() {
+                parts.stirred.set(true);
+            }
         });
-        SLOTS.with(|slots| {
-            slots.borrow_mut().insert(
-                slot_key,
-                Slot {
-                    entity: entity.clone(),
-                    used: self.stamp,
-                    _stir_watch,
-                },
-            )
-        });
+        self.parts.slots.borrow_mut().insert(
+            self.key.clone(),
+            Slot {
+                entity: entity.clone(),
+                used: self.stamp,
+                _stir_watch,
+            },
+        );
         entity
     }
 }
@@ -308,14 +369,6 @@ impl PartElement {
 impl Element for PartElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
 
     fn request_layout(
         &mut self,
@@ -327,7 +380,19 @@ impl Element for PartElement {
         let entity = self.entity(cx);
         let props = Rc::clone(&self.props);
         if self.inline {
-            entity.update(cx, |part, _| part.props = None);
+            entity.update(cx, |part, _| {
+                if part.deps != self.deps
+                    || self.live
+                    || part
+                        .props
+                        .as_ref()
+                        .is_some_and(|old| !old.same_for_parts(&props))
+                {
+                    part.size = None;
+                }
+                part.props = Some(Rc::clone(&props));
+                part.build = None;
+            });
             let build = self.build.take();
             let mut element = in_inline_part(|| {
                 let contents = build.map(|build| props.with_window(window, |c, _| build(&c.ink())));
@@ -349,20 +414,20 @@ impl Element for PartElement {
             });
             return (layout, ());
         }
-        let (pane, deps, live) = (self.pane, self.deps, self.live);
+        let (deps, live) = (self.deps, self.live);
         let build = self.build.take();
+        let part_id = entity.entity_id();
         let (cached_size, renders) = entity.update(cx, |part, _| {
             let reshaped = part
                 .props
                 .as_ref()
-                .is_none_or(|old| !Rc::ptr_eq(old, &props))
+                .is_none_or(|old| !Rc::ptr_eq(old, &props) && !old.same_for_parts(&props))
                 || part.deps != deps;
-            part.pane = Some(pane);
             part.props = Some(props);
             part.deps = deps;
             part.build = build;
             let was_live = std::mem::replace(&mut part.live, live);
-            let cached_size = part.size.filter(|_| !reshaped && !live && !was_live);
+            let cached_size = reuse_size(part_id, part.size, reshaped, live, was_live);
             (cached_size, part.renders)
         });
         let mut element = match cached_size {
@@ -459,5 +524,64 @@ impl Element for PartElement {
                 window.on_next_frame(move |_, cx| cx.notify(part));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::*;
+
+    #[test]
+    fn resting_the_pointer_does_not_renew_pane_activity() {
+        let _clock = crate::tests::support::SteppedClock::start();
+        let parts = PaneParts::default();
+        parts.note_activity();
+        crate::sidebar::motion_clock::advance(ACTIVE_WINDOW / 2);
+        assert!(parts.is_live(true));
+        assert!(!parts.is_live(false));
+        crate::sidebar::motion_clock::advance(ACTIVE_WINDOW / 2);
+        assert!(!parts.is_live(true));
+    }
+
+    #[gpui::test]
+    fn a_hole_marks_every_part_it_was_built_in_so_none_of_them_is_cached(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let outer = cx.new(|_| ()).entity_id();
+        let inner = cx.new(|_| ()).entity_id();
+        let built_in = in_part(outer, || in_part(inner, enclosing_parts));
+        assert_eq!(built_in, vec![outer, inner]);
+        assert!(enclosing_parts().is_empty());
+        note_hole_in(&built_in);
+        assert!(take_holed_part(outer), "the outer part is drawn fresh");
+        assert!(take_holed_part(inner), "and so is the inner one");
+        assert!(
+            !take_holed_part(inner),
+            "until a later frame draws the hole again"
+        );
+        let parts = Rc::new(PaneParts::default());
+        let slot = |used: u64, cx: &mut gpui::TestAppContext| {
+            let entity = cx.new(|_| Part::new());
+            let id = entity.entity_id();
+            let _stir_watch = cx.update(|cx| cx.observe(&entity, |_, _| {}));
+            let slot = Slot {
+                entity,
+                used,
+                _stir_watch,
+            };
+            (id, slot)
+        };
+        let (stale, stale_slot) = slot(1, cx);
+        let (fresh, fresh_slot) = slot(KEEP_RENDERS, cx);
+        parts.slots.borrow_mut().insert("stale".into(), stale_slot);
+        parts.slots.borrow_mut().insert("fresh".into(), fresh_slot);
+        note_hole_in(&[stale, fresh, inner]);
+        parts.prune(KEEP_RENDERS * 2);
+        assert!(!take_holed_part(stale), "a pruned part leaves no hole mark");
+        assert!(take_holed_part(fresh), "a kept part keeps its mark");
+        note_hole_in(&[fresh]);
+        drop(parts);
+        assert!(!take_holed_part(fresh), "nor does a part of a dropped pane");
+        assert!(take_holed_part(inner));
     }
 }

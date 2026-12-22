@@ -1,10 +1,11 @@
 use ardia_state::{Action, NewTab, TabId};
-use gpui::{App, PromptLevel, Window};
+use gpui::{App, Window};
 
 use crate::host_data::ExtensionItem;
 use crate::msg::{Emit, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::extensions::WEB_STORE_URL;
+use crate::primitives::icons::Icon;
 use crate::settings::SettingsDestination;
 use crate::window::chrome::Chrome;
 
@@ -23,10 +24,10 @@ pub fn cast_source_entries(c: &Chrome, tab: &TabId) -> Vec<MenuEntry> {
     let source = |key: &'static str, title: &'static str, on: bool, screen: bool| {
         MenuItem::new(key, title)
             .checked(on)
-            .msg(Msg::CastSource {
+            .msg(Msg::Cast(crate::host::CastCommand::Source {
                 tab: tab.clone(),
                 screen,
-            })
+            }))
             .entry()
     };
     vec![
@@ -38,18 +39,17 @@ pub fn cast_source_entries(c: &Chrome, tab: &TabId) -> Vec<MenuEntry> {
 pub fn overflow_entries(c: &Chrome) -> Vec<MenuEntry> {
     let list = c.host.extensions(&c.window.id);
     let enabled = list.menu();
-    let tab = c.active.map(|tab| tab.id.clone());
     let listed: Vec<MenuEntry> = enabled
         .iter()
         .map(|item| {
-            let mut row = MenuItem::new(format!("extension:{}", item.id), item.name.clone());
-            if item.pinned {
-                row = row.symbol("pin.fill");
-            }
-            match &tab {
+            let mut row = MenuItem::new(format!("extension:{}", item.id), item.name.clone())
+                .icon(Icon::PuzzleExtension);
+            row.image = item.icon.clone();
+            row.trailing_icon = item.pinned.then_some(Icon::PinFill);
+            match c.active {
                 Some(tab) => row
                     .msg(Msg::Extension {
-                        tab: tab.clone(),
+                        tab: tab.id.clone(),
                         extension: item.id.clone(),
                     })
                     .entry(),
@@ -85,14 +85,14 @@ pub fn cast_routes_entries(c: &Chrome) -> Vec<MenuEntry> {
                 format!("Stop Casting to {}", route.sink),
             )
             .symbol("stop.circle")
-            .msg(Msg::StopCastRoute(route.id))
+            .msg(Msg::Cast(crate::host::CastCommand::StopRoute(route.id)))
             .entry()
         })
         .collect();
     out.push(MenuEntry::Separator);
     let mut open = MenuItem::new("open", "Cast…").symbol("tv.and.mediabox");
     match c.active {
-        Some(tab) => open = open.msg(Msg::Cast(tab.id.clone())),
+        Some(tab) => open = open.msg(Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))),
         None => open = open.enabled(false),
     }
     out.push(open.entry());
@@ -106,14 +106,19 @@ pub fn extension_entries(c: &Chrome, extension: &str) -> Vec<MenuEntry> {
     };
     let mut first = Vec::new();
     if let Some(options) = item.options_url.clone().filter(|_| item.enabled) {
+        let open = match SettingsDestination::extension_options(&item.id) {
+            Some(destination) => Msg::SettingsTo(destination),
+            None => open_tab(c, &options),
+        };
         first.push(
             MenuItem::new("options", "Options")
                 .symbol("gearshape")
-                .msg(open_tab(c, &options))
+                .msg(open)
                 .entry(),
         );
     }
-    if item.side_panel && item.enabled {
+    let shows_side_panels = c.window.kind != ardia_state::windows::WindowKind::LittleArdia;
+    if item.side_panel && item.enabled && shows_side_panels {
         let open = c
             .host
             .side_panel(&c.window.id)
@@ -184,38 +189,65 @@ pub fn ask_remove_extension(
     if !item.may_modify {
         return;
     }
-    let title = format!("Remove “{}”?", item.name);
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &title,
-        Some(removal_message(&item)),
-        &["Remove", "Cancel"],
-        cx,
-    );
+    let answer = crate::host::prompt_confirmation(window, cx, &removal_question(&item));
     let emit = emit.clone();
-    let id = item.id.clone();
+    let id = item.id;
     window
         .spawn(cx, async move |cx| {
-            if answer.await.is_ok_and(|choice| choice == 0) {
+            if answer.await.unwrap_or(false) {
                 let _ = cx.update(|window, cx| emit.send(Msg::RemoveExtension(id), window, cx));
             }
         })
         .detach();
 }
 
+pub fn removal_question(item: &ExtensionItem) -> crate::host::Confirmation {
+    crate::host::Confirmation {
+        title: format!("Remove “{}”?", item.name),
+        message: removal_message(item).to_owned(),
+        confirm: "Remove".to_owned(),
+        destructive: true,
+    }
+}
+
 pub fn removal_message(item: &ExtensionItem) -> &'static str {
+    removal_message_on(crate::platform_copy::PLATFORM, item)
+}
+
+pub fn removal_message_on(
+    platform: crate::platform_copy::Platform,
+    item: &ExtensionItem,
+) -> &'static str {
     if item.from_web_store {
         "Its data and settings will be removed too."
-    } else if cfg!(target_os = "macos") {
-        "The extension's folder stays on your Mac."
     } else {
-        "The extension's folder stays on your computer."
+        crate::platform_copy::PlatformCopy::for_os(platform).extension_folder_stays
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_an_extension_from_its_menu_is_destructive_so_enter_cancels() {
+        let item = ExtensionItem {
+            name: "Dark Reader".to_owned(),
+            from_web_store: true,
+            ..ExtensionItem::default()
+        };
+        let question = removal_question(&item);
+        assert_eq!(question.title, "Remove “Dark Reader”?");
+        assert!(question.destructive);
+        let shown = crate::host::confirmation_prompt(
+            question.destructive,
+            &question.message,
+            &question.confirm,
+            "Cancel",
+        );
+        assert_eq!(shown.level, gpui::PromptLevel::Critical);
+        assert_eq!(gpui::default_prompt_answer(shown.level, &shown.buttons), 1);
+    }
 
     #[test]
     fn removal_copy_matches_the_old_confirmation() {

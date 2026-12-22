@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use ardia_state::omnibox::providers::{PluginProvider, ProviderRow};
-use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId, WindowId};
 use futures::FutureExt as _;
 use gpui::{Context, Window};
@@ -14,24 +13,16 @@ use crate::omnibox::{
 
 pub const REMOTE_DEBOUNCE_MS: u64 = 120;
 
-pub fn private_window(state: &BrowserState, window: &WindowId) -> bool {
-    state
-        .window(window.as_str())
-        .is_some_and(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito())
-}
-
 pub fn discover_providers(
     host: &dyn UiHost,
     state: &BrowserState,
     window: &WindowId,
 ) -> Vec<ActiveProvider> {
-    let mut plugins: Vec<PluginProvider> = Vec::new();
-    if !private_window(state, window) {
-        if let Some(plugin_host) = host.plugins() {
-            plugins = plugin_host.omnibox_providers(window);
-        }
-        plugins.extend(host.hook_omnibox_providers());
-    }
+    let plugins: Vec<PluginProvider> = if crate::pages::links::private_window(state, window) {
+        Vec::new()
+    } else {
+        host.hook_omnibox_providers()
+    };
     active_providers(state, window, &plugins, &|key| {
         host.automation_approved(key)
     })
@@ -59,14 +50,8 @@ pub fn query_providers<V: 'static>(
                 .query_hook_omnibox_provider(&id, &query)
                 .map(Result::ok)
                 .boxed_local(),
-            ProviderQuery::Plugin => match host.plugins() {
-                Some(plugins) => plugins
-                    .query_omnibox_provider(&id, &query)
-                    .map(Result::ok)
-                    .boxed_local(),
-                None => continue,
-            },
-            ProviderQuery::Remote { url, template } => {
+            ProviderQuery::Plugin => continue,
+            ProviderQuery::Remote { request, template } => {
                 let host = Arc::clone(host);
                 let profile = profile.clone();
                 let executor = cx.background_executor().clone();
@@ -74,7 +59,11 @@ pub fn query_providers<V: 'static>(
                     executor
                         .timer(std::time::Duration::from_millis(REMOTE_DEBOUNCE_MS))
                         .await;
-                    let Some(body) = host.search_suggestions(profile, url).await.ok().flatten()
+                    let Some(body) = host
+                        .search_suggestions(profile, request)
+                        .await
+                        .ok()
+                        .flatten()
                     else {
                         return Some(Vec::new());
                     };

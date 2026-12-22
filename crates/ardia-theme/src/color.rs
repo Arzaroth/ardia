@@ -129,6 +129,16 @@ impl RgbaColor {
         }
     }
 
+    pub fn parse_hex_rgb(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        if matches!(digits.len(), 3 | 6) {
+            parse_hex(digits)
+        } else {
+            None
+        }
+    }
+
     pub fn to_u8(self) -> [u8; 4] {
         [byte(self.r), byte(self.g), byte(self.b), byte(self.a)]
     }
@@ -149,11 +159,6 @@ impl RgbaColor {
     pub fn to_hex_rgb(self) -> String {
         let [r, g, b, _] = self.to_u8();
         format!("#{r:02X}{g:02X}{b:02X}")
-    }
-
-    pub fn to_css(self) -> String {
-        let [r, g, b, _] = self.to_u8();
-        format!("rgba({r},{g},{b},{})", trim_float(self.a))
     }
 
     pub fn premultiplied(self) -> Self {
@@ -292,6 +297,12 @@ impl RgbaColor {
 impl fmt::Display for RgbaColor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_hex())
+    }
+}
+
+impl From<[f32; 3]> for RgbaColor {
+    fn from([r, g, b]: [f32; 3]) -> Self {
+        Self::new(r, g, b, 1.0)
     }
 }
 
@@ -449,16 +460,6 @@ fn byte(v: f32) -> u8 {
     (f64::from(unit(v)) * 255.0).round() as u8
 }
 
-fn trim_float(v: f32) -> String {
-    let text = format!("{:.3}", unit(v));
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text.is_empty() {
-        "0".to_owned()
-    } else {
-        text.to_owned()
-    }
-}
-
 fn parse_hex(hex: &str) -> Option<RgbaColor> {
     if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -518,6 +519,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_hex_rgb_takes_typed_and_pasted_opaque_hex_only() {
+        let rgb = |text: &str| RgbaColor::parse_hex_rgb(text).map(RgbaColor::to_u8);
+        assert_eq!(rgb("#1a2b3c"), Some([0x1A, 0x2B, 0x3C, 255]));
+        assert_eq!(rgb("1A2B3C"), Some([0x1A, 0x2B, 0x3C, 255]));
+        assert_eq!(rgb("  #1a2B3c\n"), Some([0x1A, 0x2B, 0x3C, 255]));
+        assert_eq!(rgb("#f80"), Some([0xFF, 0x88, 0x00, 255]));
+        assert_eq!(rgb("F80"), Some([0xFF, 0x88, 0x00, 255]));
+        for bad in [
+            "",
+            "#",
+            "#1a",
+            "#1a2b",
+            "#1a2b3",
+            "#1a2b3c4",
+            "#1a2b3c4d",
+            "##1a2b3c",
+            "#1g2b3c",
+            "1a 2b3c",
+            "rgb(1,2,3)",
+            "#\u{e9}e9",
+        ] {
+            assert_eq!(rgb(bad), None, "{bad:?} is not an opaque hex colour");
+        }
+    }
+
+    #[test]
     fn parses_every_hex_form_and_css_functions() {
         assert_eq!(RgbaColor::parse("#fff"), Some(RgbaColor::WHITE));
         assert_eq!(
@@ -568,10 +595,6 @@ mod tests {
         assert_eq!(RgbaColor::hex(0x2A191F).to_hex(), "#2A191F");
         assert_eq!(RgbaColor::hexa(0x12121280).to_hex(), "#12121280");
         assert_eq!(RgbaColor::hex(0x123456).to_u32(), 0x123456FF);
-        assert_eq!(
-            RgbaColor::rgba8(120, 125, 134, 0.7).to_css(),
-            "rgba(120,125,134,0.7)"
-        );
     }
 
     #[test]

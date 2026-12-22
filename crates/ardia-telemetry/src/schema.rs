@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 pub const OLD_APP_FIELDS: &str = include_str!("../old-app-fields.json");
-pub const PORT_FIELDS: &str = include_str!(concat!(env!("OUT_DIR"), "/port-fields.json"));
+pub const PORT_FIELDS: &str = include_str!("../port-fields.json");
+pub const OS_GAPS: &str = include_str!("../os-gaps.json");
+pub const DESKTOP_OS_TYPES: [&str; 3] = ["darwin", "linux", "windows"];
 pub const ANY_KEY: &str = "*";
 pub const ZERO_FILLED_EVENTS: [&str; 1] = ["usage_counts"];
 pub const SENT_ONLY_WHEN_SET: [&str; 1] = ["usage_counts.menu_sleep_kept_reason"];
@@ -24,6 +26,12 @@ pub struct PortFields {
     pub port_only: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct OsGaps {
+    pub fields: BTreeMap<String, BTreeMap<String, String>>,
+    pub adapters: BTreeMap<String, Vec<String>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Sent,
@@ -40,6 +48,7 @@ static PORT: LazyLock<PortFields> = LazyLock::new(|| {
         port_only: BTreeMap::new(),
     })
 });
+static GAPS: LazyLock<OsGaps> = LazyLock::new(|| serde_json::from_str(OS_GAPS).unwrap_or_default());
 static SENT: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
     OLD.iter()
         .filter(|(event, _)| event_status(event) == Status::Sent)
@@ -88,6 +97,17 @@ pub fn status(event: &str, field: &str) -> Status {
     }
 }
 
+pub fn os_gaps() -> &'static OsGaps {
+    &GAPS
+}
+
+pub fn os_gap(event: &str, field: &str, os_type: &str) -> Option<&'static str> {
+    GAPS.fields
+        .get(&format!("{event}.{field}"))?
+        .get(os_type)
+        .map(String::as_str)
+}
+
 pub fn sent_fields(event: &str) -> &'static [&'static str] {
     SENT.get(event).map_or(&[], Vec::as_slice)
 }
@@ -126,40 +146,74 @@ mod tests {
     fn every_port_fields_file_is_in_the_built_lists() {
         let parsed: PortFields =
             serde_json::from_str(PORT_FIELDS).expect("the built port fields parse");
-        let on_disk = |section: &str| -> BTreeSet<String> {
-            let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("port-fields")
-                .join(section);
-            let listing = match std::fs::read_dir(&directory) {
-                Ok(listing) => listing,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return BTreeSet::new();
-                }
-                Err(error) => panic!("{}: {error}", directory.display()),
-            };
-            listing
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .filter(|name| !name.starts_with('.'))
-                .collect()
-        };
-        assert_eq!(
-            parsed
-                .not_applicable
-                .keys()
-                .cloned()
-                .collect::<BTreeSet<_>>(),
-            on_disk("not_applicable")
-        );
-        assert_eq!(parsed.not_yet, on_disk("not_yet"));
-        assert_eq!(
-            parsed.port_only.keys().cloned().collect::<BTreeSet<_>>(),
-            on_disk("port_only")
-        );
+        assert!(!parsed.not_applicable.is_empty());
+        assert!(!parsed.port_only.is_empty());
         assert!(
             parsed
                 .not_applicable
                 .values()
                 .all(|reason| !reason.trim().is_empty())
+        );
+        assert!(
+            parsed
+                .port_only
+                .values()
+                .all(|meaning| !meaning.trim().is_empty())
+        );
+        for key in parsed.not_applicable.keys() {
+            assert!(!parsed.not_yet.contains(key), "{key}");
+            assert!(!parsed.port_only.contains_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_os_gap_names_a_desktop_os_a_reason_and_no_macos_only_promise() {
+        let parsed: OsGaps = serde_json::from_str(OS_GAPS).expect("os-gaps.json parses");
+        assert!(!parsed.fields.is_empty());
+        for (key, by_os) in &parsed.fields {
+            assert!(key.split_once('.').is_some(), "{key}: name it event.field");
+            assert!(!by_os.is_empty(), "{key}: an entry with no OS");
+            assert!(
+                !by_os.contains_key("darwin"),
+                "{key}: macOS is the reference platform; a field it can't send needs a port-fields.json entry"
+            );
+            for (os, reason) in by_os {
+                assert!(DESKTOP_OS_TYPES.contains(&os.as_str()), "{key}: {os}");
+                assert!(!reason.trim().is_empty(), "{key} on {os}: give a reason");
+                if let Some(issue) = reason.strip_prefix("tracked:#") {
+                    assert!(issue.parse::<u32>().is_ok(), "{key} on {os}: {reason}");
+                }
+            }
+        }
+        for (adapter, keys) in &parsed.adapters {
+            assert!(
+                !keys.is_empty(),
+                "{adapter}: name the fields it leaves empty"
+            );
+            for key in keys {
+                for os in ["linux", "windows"] {
+                    assert!(
+                        parsed
+                            .fields
+                            .get(key)
+                            .is_some_and(|by_os| by_os.contains_key(os)),
+                        "{adapter} answers nothing on {os}, so {key} needs a gap for {os}"
+                    );
+                }
+            }
+        }
+        assert!(os_gap("perf_memory", "browser_wakeups_per_s", "linux").is_some());
+        assert_eq!(os_gap("perf_memory", "browser_cpu_pct", "linux"), None);
+        assert_eq!(os_gap("perf_launch", "startup_ms", "windows"), None);
+    }
+
+    #[test]
+    fn port_fields_json_is_the_only_place_a_port_field_lives() {
+        let stray = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("port-fields");
+        assert!(
+            !stray.exists(),
+            "{} is read by nothing; move its entries into port-fields.json",
+            stray.display()
         );
     }
 

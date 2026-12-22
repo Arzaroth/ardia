@@ -23,8 +23,6 @@
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "components/dom_distiller/core/url_constants.h"
-#include "components/dom_distiller/core/url_utils.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/favicon_base/favicon_types.h"
 #include "components/favicon_base/favicon_util.h"
@@ -32,6 +30,8 @@
 #include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "components/web_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_utils.h"
 #include "components/webapps/isolated_web_apps/scheme.h"
 #include "content/public/common/url_constants.h"
 #include "extensions/common/constants.h"
@@ -144,8 +144,8 @@ bool DrawnWithoutTheDatabase(const GURL& page) {
 }
 
 GURL StoredPageFor(const GURL& page) {
-  return page.SchemeIs(dom_distiller::kDomDistillerScheme)
-             ? dom_distiller::url_utils::GetOriginalUrlFromDistillerUrl(page)
+  return page.SchemeIs(web_distiller::kWebDistillerScheme)
+             ? web_distiller::url_utils::GetOriginalUrlFromDistillerUrl(page)
              : page;
 }
 

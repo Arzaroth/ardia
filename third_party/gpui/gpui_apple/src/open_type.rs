@@ -29,7 +29,11 @@ pub fn apply_features_and_fallbacks(
     font: &mut FontKitFont,
     features: &FontFeatures,
     fallbacks: Option<&FontFallbacks>,
+    fast_app_fallbacks: &crate::fast::font_fallbacks::AppFallbacks,
 ) -> anyhow::Result<()> {
+    if features.0.is_empty() && fallbacks.is_none_or(|list| list.fallback_list().is_empty()) {
+        return Ok(());
+    }
     unsafe {
         let mut keys = vec![kCTFontFeatureSettingsAttribute];
         let mut values = vec![generate_feature_array(features)];
@@ -37,7 +41,7 @@ pub fn apply_features_and_fallbacks(
             && !fallbacks.fallback_list().is_empty()
         {
             keys.push(kCTFontCascadeListAttribute);
-            values.push(generate_fallback_array(fallbacks, font));
+            values.push(generate_fallback_array(fallbacks, font, fast_app_fallbacks));
         }
         let attrs = CFDictionaryCreate(
             kCFAllocatorDefault,
@@ -102,13 +106,25 @@ fn generate_feature_array(features: &FontFeatures) -> CFMutableArrayRef {
     }
 }
 
-fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) -> CFMutableArrayRef {
+fn generate_fallback_array(
+    fallbacks: &FontFallbacks,
+    font: &mut FontKitFont,
+    fast_app_fallbacks: &crate::fast::font_fallbacks::AppFallbacks,
+) -> CFMutableArrayRef {
     unsafe {
-        let symbolic_traits = font.native_font().symbolic_traits();
-        let all_traits = font.native_font().all_traits();
+        let native = font.native_font();
+        let symbolic_traits = native.symbolic_traits();
+        let all_traits = native.all_traits();
 
         let fallback_array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
         for user_fallback in fallbacks.fallback_list() {
+            if crate::fast::font_fallbacks::AppFallbacks::append(
+                fast_app_fallbacks,
+                fallback_array,
+                user_fallback,
+            ) {
+                continue;
+            }
             let name = CFString::from(user_fallback.as_str());
 
             let traits_keys = [kCTFontWeightTrait, kCTFontSlantTrait];
@@ -149,23 +165,41 @@ fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) ->
             CFRelease(fallback_desc as _);
         }
 
-        append_system_fallbacks(fallback_array, &font.native_font());
+        append_system_fallbacks(fallback_array, &native);
         fallback_array
     }
 }
 
 fn append_system_fallbacks(fallback_array: CFMutableArrayRef, font: &CTFont) {
-    unsafe {
-        let preferred_languages: CFArray<CFString> =
-            CFArray::wrap_under_create_rule(CFLocaleCopyPreferredLanguages());
-
-        let default_fallbacks = cascade_list_for_languages(font, &preferred_languages);
-
-        for desc in default_fallbacks
-            .iter()
-            .filter(|desc| desc.font_path().is_some())
-        {
-            CFArrayAppendValue(fallback_array, desc.as_concrete_TypeRef() as _);
-        }
+    thread_local! {
+        static LANGUAGES: CFArray<CFString> = unsafe {
+            CFArray::wrap_under_create_rule(CFLocaleCopyPreferredLanguages())
+        };
+        static CASCADES: std::cell::RefCell<std::collections::VecDeque<(CTFont, Vec<CTFontDescriptor>)>> = const {
+            std::cell::RefCell::new(std::collections::VecDeque::new())
+        };
     }
+
+    CASCADES.with_borrow_mut(|cache| {
+        let index = cache
+            .iter()
+            .position(|(base, _)| base == font)
+            .unwrap_or_else(|| {
+                let descriptors = LANGUAGES.with(|languages| {
+                    cascade_list_for_languages(font, languages)
+                        .iter()
+                        .filter(|desc| desc.font_path().is_some())
+                        .map(|desc| (*desc).clone())
+                        .collect()
+                });
+                if cache.len() == 16 {
+                    cache.pop_front();
+                }
+                cache.push_back((font.clone(), descriptors));
+                cache.len() - 1
+            });
+        for desc in &cache[index].1 {
+            unsafe { CFArrayAppendValue(fallback_array, desc.as_concrete_TypeRef() as _) };
+        }
+    });
 }

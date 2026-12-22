@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseNote } from "../lib/release-note.mjs";
@@ -11,11 +11,12 @@ const USAGE = `usage: scripts/release/preflight.mjs <version> [--mode release|dr
 
 Checks in a few seconds what would stop the release of <version> later, with one
 network request (the published appcast):
-  the version fits a channel; docs/release-notes/<version>.md exists, has a body
+  the version fits a channel; apps/site/src/content/release-notes/<version>.md exists, has a body
   and its frontmatter reads; ARDIA_VERSION, ARDIA_BUILD and ARDIA_MIN_MACOS each
   have exactly one value in version.env and ARDIA_VERSION is <version>; the GPUI
   app's Info.plist template takes both from the build;
-  and tarball, and the committed .SRCINFO matches its PKGBUILD; the build number
+  official-plugins-history.json matches the pinned plugins for v<version> in
+  release and dry-run modes; the build number
   is above every build in the feed, stable and nightly.
 
   --mode release     everything fails (the default)
@@ -39,7 +40,9 @@ network request (the published appcast):
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const DEFAULT_FEED = `https://github.com/${REPO}/releases/latest/download/appcast.xml`;
 const MODES = new Set(["release", "dry-run", "candidate"]);
-const FETCH_TIMEOUT_MS = 4_000;
+const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_ATTEMPTS = 3;
+const FETCH_RETRY_DELAY_MS = 500;
 const PARSE_TIMEOUT_MS = 3_000;
 const MAX_FEED_BYTES = 8 * 1024 * 1024;
 
@@ -83,21 +86,29 @@ if len(channels) != 1 or len(list(channels[0].iter("item"))) != len(channels[0].
 print(json.dumps({"items": [[item.findtext(SPARKLE + "shortVersionString"), item.findtext(SPARKLE + "version"), item.findtext(SPARKLE + "channel") or "stable"] for item in channels[0].findall("item")]}))
 `;
 
-function parsedItems(xml) {
+export function parsedItems(xml) {
   const run = spawnSync("python3", ["-I", "-c", PARSE_FEED], { input: xml, encoding: "utf8", timeout: PARSE_TIMEOUT_MS });
   if (run.status !== 0) return null;
   const parsed = JSON.parse(run.stdout);
   return parsed.error ? null : parsed.items;
 }
 
-export function feedFacts(xml, version) {
+export function feedFacts(xml, version, { parse = parsedItems } = {}) {
   if (Buffer.byteLength(xml, "utf8") > MAX_FEED_BYTES || !xml.includes("xmlns:sparkle") || /<!(?:DOCTYPE|ENTITY)/i.test(xml)) return null;
   if ((xml.match(/<channel>/g) ?? []).length !== 1 || (xml.match(/<\/channel>/g) ?? []).length !== 1) return null;
-  const parsed = parsedItems(xml);
+  const parsed = parse(xml);
   if (!parsed || parsed.length === 0) return null;
-  const items = xml.match(/<item>[\s\S]*?<\/item>/g) ?? [];
+  if ((xml.match(/<item[\s>]/g) ?? []).length !== parsed.length || (xml.match(/<\/item\s*>/g) ?? []).length !== parsed.length) return null;
+  const items = [];
+  for (let at = 0; ; ) {
+    const start = xml.indexOf("<item>", at);
+    if (start < 0) break;
+    const end = xml.indexOf("</item>", start + 6);
+    if (end < 0) return null;
+    items.push(xml.slice(start, end + 7));
+    at = end + 7;
+  }
   if (parsed.length !== items.length) return null;
-  if ((xml.match(/<item[\s>]/g) ?? []).length !== items.length || (xml.match(/<\/item\s*>/g) ?? []).length !== items.length) return null;
   let newest = null;
   let newestOther = null;
   const listedBuilds = [];
@@ -137,27 +148,40 @@ async function boundedText(response) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function readFeed(source, { fetchImpl, allowNoFeed }) {
+async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
   if (source === "none") return { xml: "", none: true, note: "no feed (--feed none): this release starts it" };
   if (!/^https?:\/\//.test(source)) {
     if (!existsSync(source)) return { error: `no feed file at ${source}` };
     if (statSync(source).size > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
     return { xml: readFileSync(source, "utf8") };
   }
-  try {
-    const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
-    if (!response.ok) return { error: `${source} answered HTTP ${response.status}` };
-    if (Number(response.headers?.get?.("content-length") ?? 0) > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-    const text = await boundedText(response);
-    if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-    return { xml: text };
-  } catch (error) {
-    return { error: `couldn't fetch ${source} within ${FETCH_TIMEOUT_MS / 1000} s: ${error?.message ?? error}` };
+  const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+  for (let attempt = 1; attempt <= fetchAttempts; attempt++) {
+    try {
+      const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(fetchTimeoutMs) });
+      if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
+      if (!response.ok) {
+        if ((response.status === 429 || response.status >= 500) && attempt < fetchAttempts) {
+          await wait(retryDelayMs * attempt);
+          continue;
+        }
+        return { error: `${source} answered HTTP ${response.status}` };
+      }
+      if (Number(response.headers?.get?.("content-length") ?? 0) > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      const text = await boundedText(response);
+      if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      return { xml: text };
+    } catch (error) {
+      if (attempt < fetchAttempts) {
+        await wait(retryDelayMs * attempt);
+        continue;
+      }
+      return { error: `couldn't fetch ${source} within ${fetchTimeoutMs / 1000} s: ${error?.message ?? error}` };
+    }
   }
 }
 
-export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, allowNoFeed = false, root = ROOT, fetchImpl = globalThis.fetch }) {
+export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, allowNoFeed = false, root = ROOT, fetchImpl = globalThis.fetch, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
   const results = [];
   const soft = mode !== "release";
   const pass = (message) => results.push({ level: "pass", message });
@@ -171,8 +195,8 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
   }
   pass(`version ${version} is a ${channel}`);
 
-  const notesPath = join(root, "docs/release-notes", `${version}.md`);
-  const notesName = `docs/release-notes/${version}.md`;
+  const notesPath = join(root, "apps/site/src/content/release-notes", `${version}.md`);
+  const notesName = `apps/site/src/content/release-notes/${version}.md`;
   if (!existsSync(notesPath)) {
     if (mode === "candidate") note(`no ${notesName}: the candidate uses a placeholder`);
     else fail(`no ${notesName}: write and commit the notes first`);
@@ -217,6 +241,17 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
     }
   }
 
+  if (mode !== "candidate") {
+    const history = spawnSync("python3", [
+      "-I", join(ROOT, "scripts/release/official-plugins.py"),
+      "--pin", "apps/browser/official-plugins.json",
+      "--history", "apps/browser/official-plugins-history.json",
+      "history-check", "--upcoming", `v${version}`,
+    ], { cwd: root, encoding: "utf8", timeout: PARSE_TIMEOUT_MS });
+    if (history.status === 0) pass(history.stdout.trim());
+    else fail(history.error?.message || history.stderr.trim() || `couldn't check official plugin history for v${version}`);
+  }
+
   const plistPath = join(root, "crates/ardia-app/resources/Info.plist");
   const plist = existsSync(plistPath) ? readFileSync(plistPath, "utf8") : "";
   const shortVersion = plistString(plist, "CFBundleShortVersionString");
@@ -227,7 +262,7 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
 
   let alreadyReleased = "none";
   const source = feed ?? process.env.APPCAST_BASE ?? DEFAULT_FEED;
-  const read = await readFeed(source, { fetchImpl, allowNoFeed });
+  const read = await readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs, fetchAttempts, retryDelayMs });
   let xml = "";
   if (read.error) {
     if (mode === "candidate") note(`${read.error}: the candidate's appcast starts from nothing`);
@@ -300,7 +335,7 @@ function parseArgs(argv) {
   return options;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   let options;
   try {
     options = parseArgs(process.argv.slice(2));

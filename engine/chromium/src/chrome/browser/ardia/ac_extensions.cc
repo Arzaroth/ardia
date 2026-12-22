@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "ardia/core/ac_hooks.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
 #include "base/functional/bind.h"
@@ -18,6 +19,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ardia/ac_extension_sites_internal.h"
+#include "chrome/browser/ardia/ac_extension_summary.h"
 #include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "chrome/browser/extensions/api/developer_private/extension_info_generator.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
@@ -45,6 +47,7 @@
 #include "extensions/browser/user_script_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/manifest.h"
 
 namespace ardia {
 namespace {
@@ -121,7 +124,9 @@ content::WebContents* PromptTab(Profile* profile) {
   content::WebContents* tab = nullptr;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [&](BrowserWindowInterface* window) {
-        if (window->GetProfile() != profile || !window->GetTabStripModel()) {
+        if (window->GetProfile() != profile || !window->GetTabStripModel() ||
+            (g_ardia_hidden_from_extensions &&
+             g_ardia_hidden_from_extensions(window))) {
           return true;
         }
         tab = window->GetTabStripModel()->GetActiveWebContents();
@@ -193,32 +198,11 @@ class ExtensionsState : public ProfileState {
               extensions::ExtensionInfoGenerator::ExtensionInfoList infos) {
     Drop(key);
     base::ListValue list;
-    ToolbarActionsModel* toolbar = ToolbarActionsModel::Get(profile());
-    const bool toolbar_ready = toolbar && toolbar->actions_initialized();
-    std::vector<ToolbarActionsModel::ActionId> toolbar_order;
-    if (toolbar_ready) {
-      toolbar_order = toolbar->pinned_action_ids();
-    } else {
-      for (const auto& id :
-           extensions::ExtensionPrefs::Get(profile())->GetPinnedExtensions()) {
-        const bool enabled = std::ranges::any_of(infos, [&id](const auto& info) {
-          return info.id == id &&
-                 info.state == developer::ExtensionState::kEnabled;
-        });
-        if (enabled) {
-          toolbar_order.push_back(id);
-        }
-      }
-    }
+    const auto toolbar_order = PinnedActions(profile());
     for (const auto& info : infos) {
       if (info.type == developer::ExtensionType::kExtension) {
         base::DictValue entry = Entry(info);
-        auto on_toolbar = std::ranges::find(toolbar_order, info.id);
-        entry.Set("pinned", on_toolbar != toolbar_order.end());
-        if (on_toolbar != toolbar_order.end()) {
-          entry.Set("pinnedIndex",
-                    static_cast<int>(on_toolbar - toolbar_order.begin()));
-        }
+        SetPin(entry, toolbar_order, info.id);
         const Extension* extension = Find(profile(), info.id);
         if (extension && !info.disable_reasons.blocked_by_policy &&
             info.state != developer::ExtensionState::kEnabled &&
@@ -334,13 +318,17 @@ using ardia::Call;
 using ardia::Reply;
 
 AC_PROFILE_CALL(ac_extensions_list) {
+  ardia::WatchExtensionActions(call.profile());
+  if (call.Bool("summary")) {
+    return ardia::ListExtensionSummary(call.profile(), call.TakeReply());
+  }
   ardia::StateFor<ardia::ExtensionsState>(call.profile())
       .List(call.TakeReply());
 }
 
 AC_PROFILE_CALL(ac_extensions_install) {
   const std::string path = call.String("path");
-  if (path.empty() || path[0] != '/') {
+  if (!ardia::PathFromUTF8(path).IsAbsolute()) {
     return call.TakeReply().Error("an absolute path required");
   }
   Profile* profile = call.profile();
@@ -349,7 +337,7 @@ AC_PROFILE_CALL(ac_extensions_install) {
     return call.TakeReply().Error(
         "Extension installation is blocked by policy.");
   }
-  base::FilePath load_path(path);
+  base::FilePath load_path = ardia::PathFromUTF8(path);
   const bool scripts = ardia::NamesScriptsFolder(load_path);
   base::ScopedClosureRunner scripts_install;
   if (scripts) {
@@ -449,16 +437,6 @@ AC_PROFILE_CALL(ac_extensions_uninstall) {
     return call.TakeReply().Error(error.empty() ? std::string("Not removed")
                                                 : base::UTF16ToUTF8(error));
   }
-  call.TakeReply().Ok();
-}
-
-AC_PROFILE_CALL(ac_extensions_reload) {
-  const std::string id = call.String("id");
-  if (!ardia::Find(call.profile(), id)) {
-    return call.TakeReply().Error("No such extension");
-  }
-  extensions::ExtensionRegistrar::Get(call.profile())
-      ->ReloadExtensionWithQuietFailure(id);
   call.TakeReply().Ok();
 }
 

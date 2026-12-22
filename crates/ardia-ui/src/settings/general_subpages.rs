@@ -1,18 +1,24 @@
+use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
+use crate::settings::data::grouped_thousands;
+use crate::settings::subpages::{row, tagged};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    AnyElement, Context, Entity, Hsla, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, linear_color_stop, linear_gradient, prelude::*,
 };
 use serde_json::Value;
 
-use crate::look::Palette;
 use crate::msg::Msg;
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, IconButton, PushButton, Toggle, field_box,
+    ButtonKind, Checkbox, IconButton, PushButton, Toggle, text_field,
 };
 use crate::primitives::icons::Icon;
-use crate::primitives::list::{Row, group};
-use crate::primitives::text_input::{InputEvent, TextInput, text_field_style};
+use crate::primitives::list::group;
+use crate::primitives::text_editing::Substitutions;
+use crate::primitives::text_input::{
+    InputEvent, TextInput, multiline_text_field, text_field_style,
+};
+use crate::primitives::tokens::space;
 use crate::primitives::virtual_list::{VirtualItem, virtual_list};
 use crate::settings::SettingsWindowView;
 use crate::settings::data::{self, SettingsCall, SettingsQuery};
@@ -199,21 +205,9 @@ pub fn filter_list_label(id: &str, title: &str) -> String {
 pub fn filters_text(n: u64) -> String {
     format!(
         "{} {}",
-        grouped(n),
+        grouped_thousands(n),
         if n == 1 { "filter" } else { "filters" }
     )
-}
-
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (index, c) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 pub fn custom_list_text(list: &BlockerList) -> String {
@@ -240,8 +234,8 @@ pub fn version_note(blocker: &ContentBlockerView) -> String {
 pub fn rules_footnote(blocker: &ContentBlockerView) -> String {
     format!(
         "{} network and {} cosmetic rules loaded. {}",
-        grouped(blocker.stats.network_filters),
-        grouped(blocker.stats.cosmetic_filters),
+        grouped_thousands(blocker.stats.network_filters),
+        grouped_thousands(blocker.stats.cosmetic_filters),
         version_note(blocker)
     )
 }
@@ -250,16 +244,8 @@ fn cmd(text: impl Into<String>) -> Msg {
     Msg::Command(SharedString::from(text.into()))
 }
 
-fn tagged(selector: String, element: impl IntoElement) -> AnyElement {
-    div()
-        .debug_selector(move || selector)
-        .child(element)
-        .into_any_element()
-}
-
-fn row(id: impl Into<SharedString>, p: &Palette) -> Row {
-    let id: SharedString = id.into();
-    Row::new(gpui::ElementId::Name(id), p).native(true)
+fn sub(text: impl std::fmt::Display) -> Msg {
+    cmd(format!("{COMMAND}{text}"))
 }
 
 fn button(view: &SettingsWindowView, id: String, label: &'static str, msg: Msg) -> PushButton {
@@ -273,20 +259,25 @@ pub fn control_approvals(view: &SettingsWindowView) -> Option<data::ControlAppro
         .map(|value| data::control_approvals_of(&value))
 }
 
-pub fn allowed_programs_description(view: &SettingsWindowView) -> String {
-    control_approvals(view)
-        .and_then(|approvals| data::allowed_programs_note(&approvals))
-        .unwrap_or_else(|| data::ALLOWED_PROGRAMS_BASE.to_owned())
-}
-
 pub fn approval_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
+    let Some(approvals) = control_approvals(view) else {
+        return Vec::new();
+    };
+    if approvals.approvals.is_empty() && approvals.problem.is_none() {
+        return Vec::new();
+    }
     let p = view.look.p;
     let now = ardia_state::store::now_ms() as f64;
-    control_approvals(view)
-        .map(|approvals| approvals.approvals)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|approval| {
+    let description = data::allowed_programs_note(&approvals)
+        .unwrap_or_else(|| data::ALLOWED_PROGRAMS_BASE.to_owned());
+    let header = tagged(
+        "allowed-programs".into(),
+        row("allowed-programs", &p)
+            .title(crate::i18n::t("Programs you let in"))
+            .description(crate::i18n::tr(&description).to_owned()),
+    );
+    std::iter::once(header)
+        .chain(approvals.approvals.into_iter().map(|approval| {
             tagged(
                 format!("approval:{}", approval.key),
                 row(format!("approval:{}", approval.key), &p)
@@ -298,16 +289,15 @@ pub fn approval_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
                             Icon::Trash,
                             &p,
                         )
-                        .square(24., 5.)
-                        .glyph(13.)
+                        .size(ardia_theme::tokens::icon_button::M)
                         .tooltip("Remove", &p)
                         .on_click(
                             view.emit
-                                .click(cmd(format!("{COMMAND}approval:revoke:{}", approval.key))),
+                                .click(sub(format_args!("approval:revoke:{}", approval.key))),
                         ),
                     ),
             )
-        })
+        }))
         .collect()
 }
 
@@ -321,9 +311,12 @@ pub fn search_controlled_row(view: &SettingsWindowView) -> AnyElement {
     } else {
         engine.extension_name.clone()
     };
-    let id = engine.extension_id.clone();
+    let title = match view.state.profile(&engine.profile) {
+        Some(owner) => format!("{name} in {} is controlling this setting", owner.name),
+        None => format!("{name} is controlling this setting"),
+    };
     tagged(
-        "setting:profiles.searchControlled".into(),
+        "setting:general.searchControlled".into(),
         row("search-controlled", &p)
             .icon(
                 div()
@@ -338,7 +331,7 @@ pub fn search_controlled_row(view: &SettingsWindowView) -> AnyElement {
                         p.form_accent,
                     )),
             )
-            .title_line(format!("{name} is controlling this setting"))
+            .title_line(title)
             .description(
                 "To change your default search engine, disable the extension or manage its settings.",
             )
@@ -346,13 +339,13 @@ pub fn search_controlled_row(view: &SettingsWindowView) -> AnyElement {
                 view,
                 "search-controlled-manage".into(),
                 "Manage",
-                cmd(format!("{COMMAND}open:extension:{id}")),
+                sub("searchController:manage"),
             ))
             .child(button(
                 view,
                 "search-controlled-disable".into(),
                 "Disable",
-                cmd(format!("{COMMAND}ext:enable:false:{id}")),
+                sub("searchController:disable"),
             )),
     )
 }
@@ -360,10 +353,7 @@ pub fn search_controlled_row(view: &SettingsWindowView) -> AnyElement {
 pub fn content_blocking_control(view: &SettingsWindowView, row_id: &'static str) -> AnyElement {
     let category = category_of_row(row_id).unwrap_or("ads");
     let blocker = frame_blocker(view);
-    if blocker.is_none() && !view.sub.blocker_asked.replace(true) {
-        view.host
-            .content_blocker_command(ContentBlockerCommand::Refresh);
-    }
+    ask_for_blocker_once(view, blocker);
     let available = blocker_available(blocker);
     let on = available.is_some_and(|b| category_on(b, category));
     let emit = view.emit.clone();
@@ -377,17 +367,27 @@ pub fn content_blocking_control(view: &SettingsWindowView, row_id: &'static str)
                 &view.look.p,
             )
             .label(crate::settings::rows::find(row_id).map_or("", |row| row.title))
-            .native(true)
             .disabled(available.is_none())
             .on_toggle(move |value, window, cx| {
                 emit.send(
-                    cmd(format!("{COMMAND}blocker:category:{category}:{value}")),
+                    sub(format_args!("blocker:category:{category}:{value}")),
                     window,
                     cx,
                 )
             }),
         )
         .into_any_element()
+}
+
+pub fn asks_for_blocker(view: Option<&ContentBlockerView>) -> bool {
+    blocker_available(view).is_none()
+}
+
+fn ask_for_blocker_once(view: &SettingsWindowView, blocker: Option<&ContentBlockerView>) {
+    if asks_for_blocker(blocker) && !view.sub.blocker_asked.replace(true) {
+        view.host
+            .content_blocker_command(ContentBlockerCommand::Refresh);
+    }
 }
 
 pub fn blocker_unavailable(view: &SettingsWindowView) -> bool {
@@ -404,16 +404,12 @@ fn frame_blocker(view: &SettingsWindowView) -> Option<&ContentBlockerView> {
 }
 
 pub fn retry_row(view: &SettingsWindowView) -> AnyElement {
-    let p = view.look.p;
-    row("blocker-retry", &p)
+    let msg = sub("blocker:retry");
+    let retry = button(view, "blocker-retry-button".into(), "Try Again", msg);
+    row("blocker-retry", &view.look.p)
         .title_line("uBlock Origin isn't answering")
         .description("Its settings show here once it responds. Pages keep the blocking they had.")
-        .child(button(
-            view,
-            "blocker-retry-button".into(),
-            "Try Again",
-            cmd(format!("{COMMAND}blocker:retry")),
-        ))
+        .child(tagged("blocker-retry-button".into(), retry))
         .into_any_element()
 }
 
@@ -442,15 +438,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
     let p = view.look.p;
     let blocker = frame_blocker(view);
     let available = blocker_available(blocker);
-    let mut out: Vec<AnyElement> = vec![
-        div()
-            .mt(px(16.))
-            .text_size(px(crate::primitives::tokens::type_size::small()))
-            .line_height(px(17.))
-            .text_color(p.text_secondary)
-            .child("Extra filter lists for the blocker.")
-            .into_any_element(),
-    ];
+    let mut out: Vec<AnyElement> = Vec::new();
     if blocker.is_some() && available.is_none() {
         out.push(header(&p, "uBlock Origin", None, None));
         out.push(group(&p, [retry_row(view)]).into_any_element());
@@ -469,7 +457,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
         .iter()
         .map(|list| {
             row(format!("custom-list:{}", list.id), &p)
-                .title_element(checkbox_title(
+                .check_title(checkbox_title(
                     view,
                     format!("check:list:{}", list.id),
                     list.enabled,
@@ -483,12 +471,11 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
                         Icon::Trash,
                         &p,
                     )
-                    .square(24., 5.)
-                    .glyph(13.)
+                    .size(ardia_theme::tokens::icon_button::M)
                     .tooltip("Remove", &p)
                     .on_click(
                         view.emit
-                            .click(cmd(format!("{COMMAND}blocker:removeList:{}", list.id))),
+                            .click(sub(format_args!("blocker:removeList:{}", list.id))),
                     ),
                 )
                 .into_any_element()
@@ -499,23 +486,15 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
     custom_rows.push(
         row("custom-list-add", &p)
             .title_element(
-                field_box(&p)
-                    .debug_selector(|| "custom-list-field".into())
-                    .h(px(22.))
-                    .when(invalid, |this| this.border_color(p.destructive))
-                    .children(
-                        view.sub
-                            .list_input
-                            .clone()
-                            .map(|input| div().flex_1().min_w_0().child(input)),
-                    ),
+                text_field(view.sub.list_input.as_ref(), &p, invalid)
+                    .debug_selector(|| "custom-list-field".into()),
             )
             .child(
                 button(
                     view,
                     "custom-list-add-button".into(),
                     "Add",
-                    cmd(format!("{COMMAND}blocker:addList")),
+                    sub("blocker:addList"),
                 )
                 .disabled(available.is_none() || typed.is_empty()),
             )
@@ -525,7 +504,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
     if let Some((text, error)) = view.sub.list_note.clone() {
         out.push(
             div()
-                .mt(px(6.))
+                .mt(px(space::S))
                 .text_size(px(crate::primitives::tokens::type_size::caption()))
                 .text_color(if error {
                     p.destructive
@@ -552,7 +531,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
                         filters_text(list.filters)
                     };
                     row(format!("list:{}", list.id), &p)
-                        .title_element(checkbox_title(
+                        .check_title(checkbox_title(
                             view,
                             format!("check:list:{}", list.id),
                             list.enabled,
@@ -595,7 +574,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
                             view,
                             format!("allowed-block:{host}"),
                             "Block Again",
-                            cmd(format!("{COMMAND}blocker:blockAgain:{host}")),
+                            sub(format_args!("blocker:blockAgain:{host}")),
                         ))
                         .into_any_element()
                 }),
@@ -604,12 +583,12 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
         );
     }
     out.extend(hidden_elements_section(view));
+    out.extend(my_filters_section(view));
     if let Some(blocker) = available {
         out.push(
-            div()
-                .mt(px(20.))
-                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                .line_height(px(crate::primitives::tokens::line_height::caption()))
+            TextRole::Caption
+                .apply(div())
+                .mt(px(space::XXL))
                 .text_color(p.text_tertiary)
                 .child(rules_footnote(blocker))
                 .into_any_element(),
@@ -693,24 +672,14 @@ fn hidden_elements_section(view: &SettingsWindowView) -> Vec<AnyElement> {
         return Vec::new();
     }
     let picker = several.then(|| {
-        let label = view
-            .state
-            .profile(profile.as_str())
-            .map(|found| found.name.clone())
-            .unwrap_or_default();
-        let items = view
-            .state
-            .profile_order
-            .iter()
-            .filter_map(|id| view.state.profile(id.as_str()))
-            .map(|found| panes::PopupItem {
-                value: Some(SharedString::from(found.id.to_string())),
-                label: SharedString::from(found.name.clone()),
-                checked: found.id == profile,
-                msgs: vec![cmd(format!("{COMMAND}hidden:profile:{}", found.id))],
-            })
-            .collect();
-        panes::popup(view, "hiddenElementsProfile", label, 0., false, items)
+        panes::profile_popup(
+            view,
+            "hiddenElementsProfile",
+            "Profile",
+            profile.as_str(),
+            0.,
+            |id| sub(format_args!("hidden:profile:{id}")),
+        )
     });
     let note = if hosts.rows.is_empty() {
         NOTHING_HIDDEN
@@ -720,7 +689,7 @@ fn hidden_elements_section(view: &SettingsWindowView) -> Vec<AnyElement> {
     let mut out = vec![header(
         &p,
         "Hidden elements",
-        Some(SharedString::new_static(note)),
+        Some(crate::settings::rows::shown_keys(note)),
         picker,
     )];
     if !hosts.rows.is_empty() {
@@ -728,7 +697,7 @@ fn hidden_elements_section(view: &SettingsWindowView) -> Vec<AnyElement> {
             &p,
             format!("settings:hidden:{profile}"),
             &view.scroll,
-            hosts.items.clone(),
+            &hosts,
             |ix| {
                 let HiddenHost { host, description } = &hosts.rows[ix];
                 row(format!("hidden:{host}"), &p)
@@ -746,13 +715,291 @@ fn hidden_elements_section(view: &SettingsWindowView) -> Vec<AnyElement> {
                             view,
                             format!("hidden-show:{host}"),
                             "Show Again",
-                            cmd(format!("{COMMAND}hidden:restore:{host}")),
+                            sub(format_args!("hidden:restore:{host}")),
                         ),
                     ))
                     .into_any_element()
             },
         ));
     }
+    out
+}
+
+pub const MY_FILTERS_NOTE: &str = "Your own rules, in uBlock Origin format: example.com##.banner hides an element and ||ads.example^ blocks a server. Lines starting with ! are notes. Elements you hide are saved here too.";
+pub const MY_FILTERS_SAVED: &str = "Saved. Pages use them from their next load.";
+pub const MY_FILTERS_UNREAD: &str =
+    "Ardia couldn't read your filters, so they can't be changed right now. Revert tries again.";
+pub const MY_FILTERS_CHANGED: &str = "Your filters changed since they were loaded, maybe from Hide Element. Revert loads them again; then make your change.";
+pub const MY_FILTERS_LOADING: &str = "Loading your filters…";
+pub const MY_FILTERS_HEIGHT: f32 = 180.;
+
+pub fn user_filters_text(reply: Result<Value, String>) -> Option<String> {
+    match reply {
+        Ok(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+pub fn filters_edited(loaded: Option<&str>, typed: &str) -> bool {
+    loaded.is_some_and(|loaded| loaded.trim() != typed.trim())
+}
+
+pub fn filters_savable(loaded: Option<&str>, typed: &str, busy: bool) -> bool {
+    !busy && typed.len() <= data::USER_FILTERS_LIMIT && filters_edited(loaded, typed)
+}
+
+pub fn my_filters_too_long() -> String {
+    format!(
+        "My filters in Settings hold up to {} KB, so that wasn't added.",
+        data::USER_FILTERS_LIMIT / 1024
+    )
+}
+
+pub fn my_filters_oversized(len: usize) -> String {
+    format!(
+        "Your filters are {} KB, more than the {} KB Settings edits, so they're left as they are and keep working.",
+        len.div_ceil(1024),
+        data::USER_FILTERS_LIMIT / 1024
+    )
+}
+
+pub fn filters_revertable(loaded: Option<&str>, typed: &str, busy: bool, conflict: bool) -> bool {
+    !busy && (loaded.is_none() || conflict || filters_edited(loaded, typed))
+}
+
+pub fn filters_save_problem(problem: &str) -> String {
+    if problem.contains(data::USER_FILTERS_CHANGED) {
+        MY_FILTERS_CHANGED.to_owned()
+    } else {
+        format!("Couldn't save your filters: {problem}")
+    }
+}
+
+pub fn prepare_filters_input(
+    view: &mut SettingsWindowView,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    let style = text_field_style(&view.look);
+    let input: Entity<TextInput> = view
+        .sub
+        .filters_input
+        .get_or_insert_with(|| {
+            cx.new(|cx| {
+                TextInput::new("example.com##.banner", cx)
+                    .labelled("My filters")
+                    .multiline()
+                    .max_len(data::USER_FILTERS_LIMIT)
+            })
+        })
+        .clone();
+    input.update(cx, |input, cx| {
+        input.set_style(style, cx);
+        input.set_substitutions(
+            Substitutions {
+                quotes: false,
+                dashes: false,
+                replacement: false,
+                smart_insert: false,
+                links: false,
+                data: false,
+            },
+            cx,
+        );
+        input.set_text("", false, cx);
+    });
+    view.sub.filters_typed.clear();
+    view.sub.filters_watch =
+        Some(
+            cx.subscribe_in(&input, window, |view, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Changed { .. }) {
+                    view.sub.filters_typed = input.read(cx).text().to_owned();
+                    if input.read(cx).refused_long() {
+                        view.sub.filters_note = Some((my_filters_too_long(), true));
+                    } else if !view.sub.filters_busy {
+                        view.sub.filters_note = None;
+                    }
+                    cx.notify();
+                }
+            }),
+        );
+    load_user_filters(view, cx);
+}
+
+pub fn load_user_filters(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+    let profile = hidden_profile(view);
+    view.sub.filters_ticket += 1;
+    let ticket = view.sub.filters_ticket;
+    view.sub.filters_profile = Some(profile.clone());
+    view.sub.filters_loaded = None;
+    view.sub.filters_conflict = false;
+    view.sub.filters_busy = true;
+    view.sub.filters_note = None;
+    let reply = view
+        .host
+        .settings_call(SettingsCall::ReadUserFilters(profile.clone()));
+    cx.spawn(async move |this, cx| {
+        let text = user_filters_text(reply.await.unwrap_or_else(|_| Err("no answer".to_owned())));
+        let _ = this.update(cx, |view, cx| {
+            if view.sub.filters_ticket != ticket {
+                return;
+            }
+            view.sub.filters_busy = false;
+            match text {
+                Some(text) if text.len() > data::USER_FILTERS_LIMIT => {
+                    view.sub.filters_note = Some((my_filters_oversized(text.len()), true));
+                }
+                Some(text) => {
+                    view.sub.filters_loaded = Some((profile, text.clone()));
+                    view.sub.filters_typed = text.clone();
+                    view.sub.filters_note = None;
+                    if let Some(input) = view.sub.filters_input.clone() {
+                        input.update(cx, |input, cx| input.reset_text(text, cx));
+                    }
+                }
+                None => {
+                    view.sub.filters_note = Some((MY_FILTERS_UNREAD.to_owned(), true));
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn save_user_filters(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+    let Some((profile, loaded)) = view.sub.filters_loaded.clone() else {
+        return;
+    };
+    if profile != hidden_profile(view) {
+        load_user_filters(view, cx);
+        return;
+    }
+    if let Some(input) = &view.sub.filters_input {
+        view.sub.filters_typed = input.read(cx).text().to_owned();
+    }
+    let text = view.sub.filters_typed.clone();
+    if !filters_savable(Some(&loaded), &text, view.sub.filters_busy) {
+        return;
+    }
+    view.sub.filters_busy = true;
+    view.sub.filters_note = None;
+    let ticket = view.sub.filters_ticket;
+    let reply = view.host.settings_call(SettingsCall::SaveUserFilters {
+        profile: profile.clone(),
+        expected: loaded,
+        text: text.clone(),
+    });
+    cx.spawn(async move |this, cx| {
+        let result = reply.await.unwrap_or_else(|_| Err("no answer".to_owned()));
+        let _ = this.update(cx, |view, cx| {
+            if view.sub.filters_ticket != ticket {
+                return;
+            }
+            view.sub.filters_busy = false;
+            view.sub.filters_note = Some(match result {
+                Ok(_) => {
+                    view.sub.filters_conflict = false;
+                    view.sub.filters_loaded = Some((profile, text));
+                    (MY_FILTERS_SAVED.to_owned(), false)
+                }
+                Err(problem) => {
+                    view.sub.filters_conflict = problem.contains(data::USER_FILTERS_CHANGED);
+                    (filters_save_problem(&problem), true)
+                }
+            });
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+pub fn follow_filters_profile(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+    let shown = view.sub.detail == Some(crate::settings::subpages::Detail::FilterLists);
+    if shown
+        && view.sub.filters_input.is_some()
+        && view.sub.filters_profile.as_ref() != Some(&hidden_profile(view))
+    {
+        load_user_filters(view, cx);
+    }
+}
+
+fn my_filters_section(view: &SettingsWindowView) -> Vec<AnyElement> {
+    let Some(input) = view.sub.filters_input.clone() else {
+        return Vec::new();
+    };
+    let p = view.look.p;
+    let loaded = view
+        .sub
+        .filters_loaded
+        .as_ref()
+        .map(|(_, text)| text.as_str());
+    let typed = view.sub.filters_typed.as_str();
+    let busy = view.sub.filters_busy;
+    let note = match (&view.sub.filters_note, loaded, busy) {
+        (Some(note), _, _) => Some(note.clone()),
+        (None, None, true) => Some((MY_FILTERS_LOADING.to_owned(), false)),
+        _ => None,
+    };
+    let detail = if view.state.profile_order.len() > 1 {
+        let name = view
+            .state
+            .profile(hidden_profile(view).as_str())
+            .map(|found| found.name.clone())
+            .unwrap_or_default();
+        SharedString::from(format!("{MY_FILTERS_NOTE} These are {name}'s."))
+    } else {
+        SharedString::new_static(MY_FILTERS_NOTE)
+    };
+    let can_revert = filters_revertable(loaded, typed, busy, view.sub.filters_conflict);
+    let mut out = vec![header(&p, "My filters", Some(detail), None)];
+    if loaded.is_some() {
+        out.push(
+            div()
+                .debug_selector(|| "my-filters-field".into())
+                .child(multiline_text_field(&input, &p, false).h(px(MY_FILTERS_HEIGHT)))
+                .into_any_element(),
+        );
+    }
+    out.push(
+        div()
+            .mt(px(space::M))
+            .flex()
+            .items_center()
+            .gap(px(space::M))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(crate::primitives::tokens::type_size::caption()))
+                    .text_color(match &note {
+                        Some((_, true)) => p.destructive,
+                        _ => p.text_tertiary,
+                    })
+                    .children(note.map(|(text, _)| text)),
+            )
+            .child(tagged(
+                "my-filters-revert".to_owned(),
+                button(
+                    view,
+                    "my-filters-revert".to_owned(),
+                    "Revert",
+                    sub("blocker:revertFilters"),
+                )
+                .disabled(!can_revert),
+            ))
+            .child(tagged(
+                "my-filters-save".to_owned(),
+                button(
+                    view,
+                    "my-filters-save".to_owned(),
+                    "Save",
+                    sub("blocker:saveFilters"),
+                )
+                .disabled(!filters_savable(loaded, typed, busy)),
+            ))
+            .into_any_element(),
+    );
     out
 }
 
@@ -768,6 +1015,9 @@ fn run_hidden(
 ) -> bool {
     if let Some(id) = rest.strip_prefix("hidden:profile:") {
         view.sub.hidden_profile = Some(ProfileId::new(id));
+        if view.sub.filters_input.is_some() {
+            load_user_filters(view, cx);
+        }
         return true;
     }
     let Some(host) = rest.strip_prefix("hidden:restore:") else {
@@ -793,10 +1043,23 @@ fn run_hidden(
             profile,
             filters: restored,
         });
-    cx.spawn(async move |_, _| {
-        if let Ok(Err(problem)) = reply.await {
-            log::warn!("hidden elements weren't restored: {problem}");
+    cx.spawn(async move |this, cx| match reply.await {
+        Ok(Err(problem)) => log::warn!("hidden elements weren't restored: {problem}"),
+        Ok(Ok(_)) => {
+            let _ = this.update(cx, |view, cx| {
+                let loaded = view
+                    .sub
+                    .filters_loaded
+                    .as_ref()
+                    .map(|(_, text)| text.as_str());
+                if view.sub.filters_input.is_some()
+                    && !filters_edited(loaded, &view.sub.filters_typed)
+                {
+                    load_user_filters(view, cx);
+                }
+            });
         }
+        Err(_) => {}
     })
     .detach();
     true
@@ -831,22 +1094,21 @@ pub fn anonymous_avatar(install_id: &str, size: f32) -> AnyElement {
     };
     let angle = identity.angle as f32;
     let (start, end) = arc_base_stops(angle);
+    let overlay = linear_gradient(
+        angle + 45.0,
+        linear_color_stop(third.opacity(0.0), 0.0),
+        linear_color_stop(*third, 1.0),
+    );
     div()
         .flex_none()
         .size(px(size))
         .rounded_full()
-        .overflow_hidden()
-        .relative()
         .bg(linear_gradient(
             angle,
             linear_color_stop(*first, start),
             linear_color_stop(*second, end),
         ))
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            angle + 45.0,
-            linear_color_stop(third.opacity(0.0), 0.0),
-            linear_color_stop(*third, 1.0),
-        )))
+        .child(div().size_full().rounded_full().bg(overlay))
         .into_any_element()
 }
 
@@ -878,7 +1140,7 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
                         view,
                         "identity-reset".into(),
                         data::RESET_ID,
-                        cmd(format!("{COMMAND}crash:resetSheet")),
+                        sub("crash:resetSheet"),
                     ),
                 ))
                 .into_any_element()
@@ -909,7 +1171,7 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
                                 view,
                                 "watch-stop".into(),
                                 data::WATCH_STOP,
-                                cmd(format!("{COMMAND}crash:stopWatch")),
+                                sub("crash:stopWatch"),
                             ),
                         ))
                         .into_any_element()
@@ -940,7 +1202,7 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
                         view,
                         "view-data-button".into(),
                         data::VIEW_DATA,
-                        cmd(format!("{COMMAND}crash:viewData")),
+                        sub("crash:viewData"),
                     )
                     .disabled(view.sub.data_busy),
                 ))
@@ -957,15 +1219,15 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
     let sent = view.sub.memo.whats_sent.get((), |_| whats_sent_pieces());
     out.push(
         virtual_list("settings:whatsSent", &view.scroll)
-            .items(sent.items.clone())
+            .notify_owner()
+            .items_with(sent.revision, sent.items.len(), |ix| sent.items[ix].clone())
             .render(|ix, _| match sent.rows[ix] {
                 SentPiece::Title(title) => wrapped(
-                    div().mt(px(14.)).child(
-                        div()
-                            .mb(px(6.))
-                            .px(px(2.))
-                            .text_size(px(crate::primitives::tokens::type_size::small()))
-                            .font_weight(FontWeight::MEDIUM)
+                    div().mt(px(space::XL)).child(
+                        TextRole::SupportingEmphasis
+                            .apply(div())
+                            .mb(px(space::S))
+                            .px(px(space::XXS))
                             .text_color(p.text_secondary)
                             .child(title),
                     ),
@@ -982,9 +1244,8 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
                     last,
                     row(format!("sent:{title}:{index}"), &p)
                         .title_element(
-                            div()
-                                .text_size(px(crate::primitives::tokens::type_size::small()))
-                                .line_height(px(17.))
+                            TextRole::Supporting
+                                .apply(div())
                                 .child(SharedString::new_static(text.as_str())),
                         )
                         .into_any_element(),
@@ -992,10 +1253,9 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
             }),
     );
     out.push(
-        div()
-            .mt(px(14.))
-            .text_size(px(crate::primitives::tokens::type_size::caption()))
-            .line_height(px(crate::primitives::tokens::line_height::caption()))
+        TextRole::Caption
+            .apply(div())
+            .mt(px(space::XL))
             .text_color(p.text_tertiary)
             .child(data::SHARING_FOOTNOTE)
             .into_any_element(),
@@ -1040,51 +1300,38 @@ fn whats_sent_pieces() -> Listed<SentPiece> {
             ));
         }
     }
-    Listed { rows, items }
+    Listed {
+        rows,
+        items,
+        revision: crate::primitives::virtual_list::next_revision(),
+    }
 }
 
 pub fn reset_sheet(view: &SettingsWindowView, done: Option<String>) -> AnyElement {
     use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title};
     use crate::primitives::tokens::SheetSize;
     let p = view.look.p;
-    let close = view.emit.clone();
     let subtitle = match &done {
         Some(name) => data::reset_done(name),
         None => data::RESET_BODY.to_owned(),
     };
     let buttons = match done {
         Some(_) => vec![
-            button(
-                view,
-                "reset-done".into(),
-                "Done",
-                cmd(format!("{COMMAND}sheetClose")),
-            )
-            .kind(ButtonKind::Primary)
-            .into_any_element(),
+            button(view, "reset-done".into(), "Done", sub("sheetClose"))
+                .kind(ButtonKind::Primary)
+                .into_any_element(),
         ],
         None => vec![
-            button(
-                view,
-                "reset-cancel".into(),
-                "Cancel",
-                cmd(format!("{COMMAND}sheetClose")),
-            )
-            .into_any_element(),
+            button(view, "reset-cancel".into(), "Cancel", sub("sheetClose")).into_any_element(),
             tagged(
                 "reset-confirm".into(),
-                button(
-                    view,
-                    "reset-confirm".into(),
-                    "Reset",
-                    cmd(format!("{COMMAND}crash:reset")),
-                )
-                .kind(ButtonKind::Destructive),
+                button(view, "reset-confirm".into(), "Reset", sub("crash:reset"))
+                    .kind(ButtonKind::Destructive),
             ),
         ],
     };
     Dialog::sheet("reset-id-sheet", SheetSize::S, &p)
-        .on_dismiss(move |window, cx| close.send(cmd(format!("{COMMAND}sheetClose")), window, cx))
+        .on_dismiss(view.emit.dismiss(sub("sheetClose")))
         .child(dialog_title(
             data::RESET_TITLE,
             Some(SharedString::from(subtitle)),
@@ -1104,7 +1351,9 @@ pub fn prepare_list_input(
     let input: Entity<TextInput> = view
         .sub
         .list_input
-        .get_or_insert_with(|| cx.new(|cx| TextInput::new("https://example.com/filters.txt", cx)))
+        .get_or_insert_with(|| {
+            cx.new(|cx| TextInput::new("https://example.com/filters.txt", cx).tab_to_next())
+        })
         .clone();
     input.update(cx, |input, cx| {
         input.set_style(style, cx);
@@ -1152,6 +1401,7 @@ pub fn run(
         if !on && category == "ads" {
             let answer = view.host.confirm_attached(
                 window,
+                cx,
                 crate::host::Confirmation {
                     title: "Turn Off Ad Blocker?".to_owned(),
                     message: "Ardia's Ad Blocker hides ads so pages load faster and feel cleaner."
@@ -1210,9 +1460,15 @@ pub fn run(
         return true;
     }
     match rest {
-        "blocker:retry" => view
-            .host
-            .content_blocker_command(ContentBlockerCommand::Refresh),
+        "blocker:retry" => {
+            view.host
+                .content_blocker_command(ContentBlockerCommand::Refresh);
+            if view.sub.filters_loaded.is_none() && !view.sub.filters_busy {
+                load_user_filters(view, cx);
+            }
+        }
+        "blocker:saveFilters" => save_user_filters(view, cx),
+        "blocker:revertFilters" => load_user_filters(view, cx),
         "blocker:addList" => {
             let Some(blocker) = available else {
                 return true;

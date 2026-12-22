@@ -15,6 +15,8 @@ const LIBRARY_UUID = "11111111-2222-3333-4444-555555555555";
 const APP_UUID = "7a7a7a7a-1111-2222-3333-444444444444";
 const OLD_APP_UUID = "5b5b5b5b-1111-2222-3333-444444444444";
 const SPARKLE_UUID = "6c6c6c6c-1111-2222-3333-444444444444";
+const INTEL_FRAMEWORK_UUID = "8d8d8d8d-1111-2222-3333-444444444444";
+const INTEL_APP_UUID = "9e9e9e9e-1111-2222-3333-444444444444";
 const APP_DWARF = "Ardia.app.dSYM/Contents/Resources/DWARF/Ardia";
 
 const stubs = {
@@ -46,7 +48,8 @@ esac
 [ "$1" = "--uuid" ] || exit 2
 id="$(sed -n 's/^uuid://p' "$2")"
 [ -n "$id" ] || { echo "not a Mach-O file" >&2; exit 1; }
-echo "UUID: $(echo "$id" | tr 'a-f' 'A-F') (arm64) $2"
+arch="$(sed -n 's/^arch://p' "$2")"
+echo "UUID: $(echo "$id" | tr 'a-f' 'A-F') (\${arch:-arm64}) $2"
 `,
   atos: `#!/usr/bin/env bash
 echo "atos $*" >>"$STUB_LOG"
@@ -63,24 +66,24 @@ done
 
 let work, bin, assets, cache, env;
 
-const writeImage = (dir, rel, uuid) => {
+const writeImage = (dir, rel, uuid, arch = "") => {
   const path = join(dir, rel);
   mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, `uuid:${uuid}\nnot a real binary\n`);
+  writeFileSync(path, `uuid:${uuid}\n${arch ? `arch:${arch}\n` : ""}not a real binary\n`);
   chmodSync(path, 0o755);
 };
 
 const dwarfOf = (rel) => `${basename(rel)}.dSYM/Contents/Resources/DWARF/${basename(rel)}`;
 
-const makeBuild = (name, images, dsymUuids = images) => {
+const makeBuild = (name, images, dsymUuids = images, arch = "") => {
   const out = join(work, `out-${name}`);
   const framework = join(out, "Chromium Framework.framework");
-  for (const [rel, uuid] of Object.entries(images)) writeImage(join(framework, "Versions/A"), rel, uuid);
+  for (const [rel, uuid] of Object.entries(images)) writeImage(join(framework, "Versions/A"), rel, uuid, arch);
   writeFileSync(join(framework, "Versions/A/install.sh"), "#!/bin/sh\n");
   chmodSync(join(framework, "Versions/A/install.sh"), 0o755);
   symlinkSync("A", join(framework, "Versions/Current"));
   for (const [rel, uuid] of Object.entries(dsymUuids)) {
-    if (uuid) writeImage(out, dwarfOf(rel), uuid);
+    if (uuid) writeImage(out, dwarfOf(rel), uuid, arch);
   }
   return { framework, dsyms: out };
 };
@@ -88,25 +91,35 @@ const makeBuild = (name, images, dsymUuids = images) => {
 const run = (script, args, extra = {}) =>
   spawnSync(script, args, { encoding: "utf8", env: { ...env, ...extra } });
 
-const makeApp = (name, uuid, dsymUuid = uuid) => {
+const makeApp = (name, uuid, dsymUuid = uuid, arch = "") => {
   const out = join(work, `out-${name}`);
   const app = join(out, "Ardia.app");
-  if (uuid) writeImage(app, "Contents/MacOS/Ardia", uuid);
+  if (uuid) writeImage(app, "Contents/MacOS/Ardia", uuid, arch);
   writeImage(join(app, "Contents/Frameworks/Chromium Framework.framework/Versions/A"), "Chromium Framework", FRAMEWORK_UUID);
   const dsyms = join(out, "dSYMs");
   mkdirSync(dsyms, { recursive: true });
-  if (dsymUuid) writeImage(dsyms, APP_DWARF, dsymUuid);
+  if (dsymUuid) writeImage(dsyms, APP_DWARF, dsymUuid, arch);
   writeImage(dsyms, "Sparkle.framework.dSYM/Contents/Resources/DWARF/Sparkle", SPARKLE_UUID);
   return { app, dsyms };
 };
 
 const packedApps = {};
 
-const publishApp = (version, uuid) => {
-  const { app, dsyms } = makeApp(`app-${version}`, uuid);
+const publishApp = (version, uuid, arch = "") => {
+  const suffix = arch ? `-${arch}` : "";
+  const { app, dsyms } = makeApp(`app-${version}${suffix}`, uuid, uuid, arch);
   const dir = join(assets, `v${version}`);
   mkdirSync(dir, { recursive: true });
-  packedApps[version] = run(packSymbols, ["--app", app, dsyms, join(dir, `Ardia-${version}-symbols.tar.xz`), join(dir, `Ardia-${version}-uuids.txt`)]);
+  packedApps[`${version}${suffix}`] = run(packSymbols, ["--app", app, dsyms, join(dir, `Ardia-${version}${suffix}-symbols.tar.xz`), join(dir, `Ardia-${version}${suffix}-uuids.txt`)]);
+};
+
+const publishIntelEngine = (tag, images) => {
+  const { framework, dsyms } = makeBuild(`${tag}-mac-x64`, images, images, "x86_64");
+  const short = tag.replace(/^engine-/, "");
+  const dir = join(assets, tag);
+  mkdirSync(dir, { recursive: true });
+  const packed = run(packSymbols, [framework, dsyms, join(dir, `ArdiaCore-${short}-mac-x64-symbols.tar.xz`), join(dir, `ArdiaCore-${short}-mac-x64-uuids.txt`)]);
+  assert.equal(packed.status, 0, packed.stderr);
 };
 
 const publish = (tag, images) => {
@@ -153,7 +166,9 @@ before(() => {
   });
   const mismatched = publish("engine-dddddddddddd", { "Chromium Framework": "dddddddd-dddd-dddd-dddd-dddddddddddd" });
   cpSync(join(assets, "engine-aaaaaaaaaaaa/ArdiaCore-aaaaaaaaaaaa-symbols.tar.xz"), join(mismatched, "ArdiaCore-dddddddddddd-symbols.tar.xz"));
+  publishIntelEngine("engine-aaaaaaaaaaaa", { "Chromium Framework": INTEL_FRAMEWORK_UUID });
   publishApp("0.2.47-nightly.5", APP_UUID);
+  publishApp("0.2.47-nightly.5", INTEL_APP_UUID, "x86_64");
   publishApp("0.2.46", OLD_APP_UUID);
   mkdirSync(join(assets, "v0.2.45"), { recursive: true });
   writeFileSync(join(assets, "v0.2.45/Ardia-0.2.45.dmg"), "dmg");
@@ -325,8 +340,8 @@ test("publish-engine.sh copies the dSYMs with the framework, packs them before s
   const strip = source.indexOf('strip-engine.sh" "$work/Ardia.app" "$out/symbols"');
   assert.ok(copy > 0 && locked > copy, "the dSYMs are copied in the same locked command as the framework");
   assert.ok(pack > locked && strip > pack, "pack-symbols.sh runs on the copies, before strip-engine.sh");
-  assert.match(source, /^symbols_archive="\$out\/\$\(engine_symbols_name "\$tag"\)"$/m);
-  assert.match(source, /^uuids_file="\$out\/\$\(engine_uuids_name "\$tag"\)"$/m);
+  assert.match(source, /^symbols_archive="\$out\/\$\(engine_symbols_name "\$tag" "\$cpu"\)"$/m);
+  assert.match(source, /^uuids_file="\$out\/\$\(engine_uuids_name "\$tag" "\$cpu"\)"$/m);
   assert.match(source, /^assets=\("\$archive" "\$archive\.sha256" "\$symbols_archive" "\$uuids_file" "\$source_archive"\)$/m);
   assert.match(source, /^  run gh release upload "\$tag" -R "\$REPO" --clobber "\$\{assets\[@\]\}"$/m);
   assert.match(source, /^  run gh release upload "\$tag" -R "\$REPO" "\$\{assets\[@\]\}"$/m);
@@ -337,6 +352,15 @@ test("the release names the symbolicate script looks for are the ones publish-en
     encoding: "utf8",
   }).trimEnd().split("\n");
   assert.deepEqual(names, ["ArdiaCore-4f3a9c0d1e2b-symbols.tar.xz", "ArdiaCore-4f3a9c0d1e2b-uuids.txt"]);
+  const perCpu = execFileSync("bash", ["-c", `. "${join(scripts, "lib/releases.sh")}"; for cpu in arm64 x64; do engine_symbols_name engine-4f3a9c0d1e2b $cpu; engine_uuids_name engine-4f3a9c0d1e2b $cpu; done`], {
+    encoding: "utf8",
+  }).trimEnd().split("\n");
+  assert.deepEqual(perCpu, [
+    "ArdiaCore-4f3a9c0d1e2b-symbols.tar.xz",
+    "ArdiaCore-4f3a9c0d1e2b-uuids.txt",
+    "ArdiaCore-4f3a9c0d1e2b-mac-x64-symbols.tar.xz",
+    "ArdiaCore-4f3a9c0d1e2b-mac-x64-uuids.txt",
+  ]);
 });
 
 test("pack-symbols --app names the app's own dSYM by UUID and packs only that dSYM", () => {
@@ -421,7 +445,7 @@ test("release.sh packs the archive's dSYM from the exported app after verify.sh 
   const release = readFileSync(join(scripts, "release.sh"), "utf8");
   const verify = release.indexOf('"$stages/verify.sh" "$app" "$archive"');
   const pack = release.indexOf('pack-symbols.sh" --app "$app" "$archive/dSYMs" "$dist/$(app_symbols_name "$version")" "$dist/$(app_uuids_name "$version")"');
-  const packaged = release.indexOf('"$stages/package.sh"');
+  const packaged = release.indexOf('"$stages/package.sh"', verify);
   assert.ok(verify > 0 && pack > verify && packaged > pack, "pack-symbols.sh --app runs after verify.sh and before package.sh");
 });
 
@@ -478,31 +502,27 @@ const artifactPaths = (job, verb, artifact) => {
   return [step.match(/\n\s+path: ([^\n]+)/)[1].trim()];
 };
 
-test("the Release workflow carries the app's dSYM from the build job's archive through sign's release artifact to publish", () => {
+test("the Release workflow carries the app's dSYM from the unsigned build through release-symbols to publish", () => {
   const workflow = readFileSync(join(scripts, "../.github/workflows/release.yml"), "utf8");
   const jobs = workflowJobs(workflow);
   assert.match(jobs.build, /--phase build/);
-  assert.match(jobs.build, /tar --no-mac-metadata -cf "\$RUNNER_TEMP\/build\.tar" -C "\$DIST" Ardia\.xcarchive provenance\.txt/);
-  assert.deepEqual(artifactPaths(jobs.build, "upload", "build"), ["${{ runner.temp }}/build.tar"]);
-
-  assert.deepEqual(artifactPaths(jobs.sign, "download", "build"), ["${{ runner.temp }}/build-download"]);
-  assert.match(jobs.sign, /unpack-build\.py "\$RUNNER_TEMP\/build-download\/build\.tar" "\$RUNNER_TEMP\/build-in"/);
-  assert.match(jobs.sign, /RELEASE_BUILD_INPUT="\$RUNNER_TEMP\/build-in"\n\s+args=\("\$VERSION" --phase sign\)/);
-  const release = artifactPaths(jobs.sign, "upload", "release");
+  const signer = jobs["sign-package"];
+  assert.match(signer, /scripts\/lib\/pack-symbols\.sh --app "\$app" "\$archive\/dSYMs" "\$DIST\/\$\(app_symbols_name "\$VERSION"\)" "\$DIST\/\$\(app_uuids_name "\$VERSION"\)"/);
+  const symbols = artifactPaths(signer, "upload", "release-symbols");
   const dist = "${{ steps.paths.outputs.dist }}";
   for (const name of ["Ardia-${{ inputs.version }}-symbols.tar.xz", "Ardia-${{ inputs.version }}-uuids.txt"]) {
-    assert.ok(release.includes(`${dist}/${name}`), `the release artifact doesn't list ${name}:\n${release.join("\n")}`);
+    assert.ok(symbols.includes(`${dist}/${name}`), `the release-symbols artifact doesn't list ${name}:\n${symbols.join("\n")}`);
   }
-  const signSteps = jobs.sign.split(/\n(?=      - )/);
-  const signGate = signSteps.findIndex((step) => step.includes("name: The app's symbols"));
-  const signUpload = signSteps.findIndex((step) => step.includes("actions/upload-artifact@") && /\n\s+name: release\n/.test(`${step}\n`));
-  assert.ok(signGate > 0 && signGate < signUpload, "sign checks the app's symbols before it uploads the release artifact");
-  assert.match(signSteps[signGate], /for file in "\$DIST\/Ardia-\$VERSION-symbols\.tar\.xz" "\$DIST\/Ardia-\$VERSION-uuids\.txt"; do\n\s+\[ -f "\$file" \] && \[ -s "\$file" \] \|\| \{[^\n]*exit 1; \}/);
-  assert.doesNotMatch(signSteps[signGate], /\n\s+if:/);
+  const buildSteps = signer.split(/\n(?=      - )/);
+  const buildGate = buildSteps.findIndex((step) => step.includes("name: The app's symbols"));
+  const symbolsUpload = buildSteps.findIndex((step) => step.includes("actions/upload-artifact@") && /\n\s+name: release-symbols\n/.test(`${step}\n`));
+  assert.ok(buildGate > 0 && buildGate < symbolsUpload, "sign-package checks the app's symbols before it uploads the release-symbols artifact");
+  assert.match(buildSteps[buildGate], /for file in "\$DIST\/Ardia-\$VERSION-symbols\.tar\.xz" "\$DIST\/Ardia-\$VERSION-uuids\.txt"; do\n\s+\[ -f "\$file" \] && \[ -s "\$file" \] \|\| \{[^\n]*exit 1; \}/);
+  assert.doesNotMatch(buildSteps[buildGate], /\n\s+if:/);
 
-  assert.deepEqual(artifactPaths(jobs.publish, "download", "release"), ["dist/${{ inputs.version }}"]);
+  assert.match(jobs.publish, /fetch release-symbols "dist\/\$VERSION" 1/);
   const publishSteps = jobs.publish.split(/\n(?=      - )/);
-  const download = publishSteps.findIndex((step) => step.includes("actions/download-artifact@") && /\n\s+name: release\n/.test(`${step}\n`));
+  const download = publishSteps.findIndex((step) => step.includes("fetch release-symbols"));
   const publishGate = publishSteps.findIndex((step) => step.includes("name: The app's symbols"));
   const tag = publishSteps.findIndex((step) => step.includes("name: Tag"));
   const publishStep = publishSteps.findIndex((step) => step.includes("name: Publish"));
@@ -602,4 +622,28 @@ test("real atos names an executable's frames (__TEXT at 0x100000000) and a dylib
   assert.match(ardia.line, new RegExp(`^${ardia.offset}\\tsymbolication_probe \\(in Ardia\\) \\(Ardia\\.c:1\\)$`));
   const engine = symbolicateReal("engine-eeeeeeeeeeee", library, "framework_probe");
   assert.match(engine.line, new RegExp(`^${engine.offset}\\tframework_probe \\(in Chromium Framework\\) \\(Chromium Framework\\.c:1\\)$`));
+});
+
+test("an Intel image's UUID resolves through the mac-x64 engine or x86_64 app sidecars, into their own cache folders", () => {
+  const shared = join(work, "cache-intel");
+  const engine = run(symbolicate, ["--cache", shared, INTEL_FRAMEWORK_UUID, "0x10"]);
+  assert.equal(engine.status, 0, engine.stderr);
+  assert.match(engine.stderr, new RegExp(`DWARF/Chromium Framework \\(${INTEL_FRAMEWORK_UUID}, x86_64\\) from engine-aaaaaaaaaaaa`));
+  const log = readFileSync(env.STUB_LOG, "utf8");
+  assert.ok(log.includes(`atos -arch x86_64 -o ${join(shared, "engine-aaaaaaaaaaaa/symbols-mac-x64", FRAMEWORK_DWARF)} -offset 0x10\n`), log);
+  assert.equal(downloads("ArdiaCore-aaaaaaaaaaaa-mac-x64-symbols.tar.xz").length, 1);
+
+  const app = run(symbolicate, ["--cache", shared, INTEL_APP_UUID, "0x20"]);
+  assert.equal(app.status, 0, app.stderr);
+  assert.match(app.stderr, new RegExp(`${APP_DWARF.replaceAll(".", "\\.")} \\(${INTEL_APP_UUID}, x86_64\\) from v0\\.2\\.47-nightly\\.5`));
+  assert.ok(existsSync(join(shared, "v0.2.47-nightly.5/symbols-x86_64", APP_DWARF)));
+
+  const arm = run(symbolicate, ["--tag", "v0.2.47-nightly.5", "--cache", shared, APP_UUID, "0x30"]);
+  assert.equal(arm.status, 0, arm.stderr);
+  assert.ok(existsSync(join(shared, "v0.2.47-nightly.5/symbols", APP_DWARF)), "Apple Silicon's dSYM sits beside Intel's, never over it");
+  assert.notEqual(readFileSync(join(shared, "v0.2.47-nightly.5/symbols", APP_DWARF), "utf8"), readFileSync(join(shared, "v0.2.47-nightly.5/symbols-x86_64", APP_DWARF), "utf8"));
+
+  const tagged = run(symbolicate, ["--tag", "engine-aaaaaaaaaaaa", "--cache", join(work, "cache-intel-tag"), INTEL_FRAMEWORK_UUID, "0x10"]);
+  assert.equal(tagged.status, 0, tagged.stderr);
+  assert.match(tagged.stderr, /from engine-aaaaaaaaaaaa/);
 });

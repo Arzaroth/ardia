@@ -5,17 +5,14 @@ use ardia_state::windows::NewTabTarget;
 use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
-use super::support::Browser;
+use super::support::{Browser, apply_settings as settings};
 use crate::host::DevToolsPanel;
 use crate::mock::HostCall;
 use crate::msg::RenameTarget;
 use crate::window::command_home::{CommandHome, home};
 
 fn run(browser: &Browser, cx: &mut TestAppContext, id: &str) {
-    browser
-        .handle
-        .update(cx, |view, window, cx| view.run_command(id, window, cx))
-        .expect("the window is open");
+    browser.update(cx, |view, window, cx| view.run_command(id, window, cx));
     cx.run_until_parked();
 }
 
@@ -31,20 +28,56 @@ fn app_commands_sent(browser: &Browser) -> Vec<String> {
         .collect()
 }
 
-fn settings(browser: &Browser, cx: &mut TestAppContext, patch: SettingsPatch) {
-    browser.act(
-        cx,
-        Action::UpdateSettings {
-            patch,
-            from_sync: false,
-        },
-    );
+const COMMAND_SHARDS: usize = 8;
+
+fn commands_in_shard(shard: usize) -> impl Iterator<Item = Command> {
+    Command::ALL
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(move |(index, _)| index % COMMAND_SHARDS == shard)
+        .map(|(_, command)| command)
 }
 
-#[gpui::test]
-fn every_command_runs_where_its_home_says(cx: &mut TestAppContext) {
+macro_rules! command_home_shards {
+    ($($test:ident => $shard:literal,)+) => {
+        const SHARDS_TESTED: &[usize] = &[$($shard),+];
+        $(
+            #[gpui::test]
+            fn $test(cx: &mut TestAppContext) {
+                assert_commands_run_where_their_home_says(cx, $shard);
+            }
+        )+
+    };
+}
+
+command_home_shards! {
+    every_command_in_shard_0_runs_where_its_home_says => 0,
+    every_command_in_shard_1_runs_where_its_home_says => 1,
+    every_command_in_shard_2_runs_where_its_home_says => 2,
+    every_command_in_shard_3_runs_where_its_home_says => 3,
+    every_command_in_shard_4_runs_where_its_home_says => 4,
+    every_command_in_shard_5_runs_where_its_home_says => 5,
+    every_command_in_shard_6_runs_where_its_home_says => 6,
+    every_command_in_shard_7_runs_where_its_home_says => 7,
+}
+
+#[test]
+fn the_command_home_shards_cover_every_command_once() {
+    assert_eq!(
+        SHARDS_TESTED,
+        (0..COMMAND_SHARDS).collect::<Vec<_>>().as_slice()
+    );
+    let swept: usize = SHARDS_TESTED
+        .iter()
+        .map(|&shard| commands_in_shard(shard).count())
+        .sum();
+    assert_eq!(swept, Command::ALL.len());
+}
+
+fn assert_commands_run_where_their_home_says(cx: &mut TestAppContext, shard: usize) {
     let mut wrong = Vec::new();
-    for command in Command::ALL.iter().copied() {
+    for command in commands_in_shard(shard) {
         if matches!(
             command,
             Command::CloseWindow
@@ -130,14 +163,7 @@ fn jump_to_selection_asks_the_page(cx: &mut TestAppContext) {
 fn move_to_profile_from_the_menu_moves_the_tab(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.new_tab(cx, "https://routes.example/page");
-    browser.act(
-        cx,
-        Action::CreateProfile {
-            name: "Work".into(),
-            color: None,
-            icon: None,
-        },
-    );
+    browser.create_profile(cx, "Work", None);
     let work = browser
         .state()
         .profile_order
@@ -150,14 +176,11 @@ fn move_to_profile_from_the_menu_moves_the_tab(cx: &mut TestAppContext) {
         })
         .cloned()
         .expect("a work profile");
-    browser.act(
+    browser.set_popover(
         cx,
-        Action::SetPopover {
-            window: browser.window.clone(),
-            popover: Some(ardia_state::windows::Popover::Custom(format!(
-                "command:moveTabToProfile:{work}"
-            ))),
-        },
+        Some(ardia_state::windows::Popover::Custom(format!(
+            "command:moveTabToProfile:{work}"
+        ))),
     );
     let moved = browser
         .state()
@@ -180,22 +203,10 @@ fn move_to_window_runs_in_the_window(cx: &mut TestAppContext) {
 
 fn selected_pair(browser: &Browser, cx: &mut TestAppContext) -> (TabId, TabId, TabId) {
     let tile = browser.new_tab(cx, "https://tile.example/");
-    browser.act(
-        cx,
-        Action::SetPin {
-            tab: tile.clone(),
-            pin: Some(TabPin::TILE),
-        },
-    );
+    browser.set_pin(cx, &tile, Some(TabPin::TILE));
     let a = browser.new_tab(cx, "https://a.example/");
     let b = browser.new_tab(cx, "https://b.example/");
-    browser.act(
-        cx,
-        Action::SelectTabs {
-            window: browser.window.clone(),
-            tabs: vec![tile.clone(), a.clone(), b.clone()],
-        },
-    );
+    browser.select_tabs(cx, vec![tile.clone(), a.clone(), b.clone()]);
     (tile, a, b)
 }
 
@@ -242,14 +253,7 @@ fn a_new_group_with_tabs_in_the_top_strip_skips_the_inline_rename(cx: &mut TestA
 fn new_tab_in_group_opens_the_new_tab_bar_aimed_at_the_group(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let a = browser.new_tab(cx, "https://a.example/");
-    browser.act(
-        cx,
-        Action::GroupTabs {
-            tabs: vec![a.clone()],
-            name: "Reading".into(),
-            pinned: false,
-        },
-    );
+    browser.group_tabs(cx, vec![a.clone()], "Reading", false);
     let group = browser
         .state()
         .group_of(a.as_str())

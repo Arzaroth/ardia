@@ -133,6 +133,10 @@ impl Release {
     }
 
     fn check(&self, command: &str, version: &str, installed: &str, kind: &str) -> Outcome {
+        self.check_cpu(command, version, installed, kind, None)
+    }
+
+    fn check_cpu(&self, command: &str, version: &str, installed: &str, kind: &str, cpu: Option<&str>) -> Outcome {
         let key = self.path("key.pem");
         let manifest = self.path("manifest");
         let signature = self.path("signature");
@@ -152,6 +156,9 @@ impl Release {
             "--kind",
             kind,
         ];
+        if let Some(cpu) = cpu {
+            args.extend(["--cpu", cpu]);
+        }
         if command == "package" {
             args.extend(["--package", &package]);
         }
@@ -169,6 +176,30 @@ impl Release {
 
 fn expect(outcome: Outcome, line: &str, status: i32, label: &str) {
     assert_eq!((outcome.line.as_str(), outcome.status), (line, status), "{label}");
+}
+
+#[test]
+fn only_the_requested_cpu_passes_even_with_a_valid_signature() {
+    let release = Release::new();
+    let arm = |command| release.check_cpu(command, "0.2.48", "0.2.47", "deb", Some("arm64"));
+    expect(arm("manifest"), "failed manifest", 1, "x64 manifest on arm64");
+    let manifest = release.manifest("0.2.48").replace("-linux-x64.", "-linux-arm64.");
+    release.sign(&manifest, &RELEASE_SEED);
+    expect(
+        arm("package"),
+        &release.ok_line().replace("-linux-x64.", "-linux-arm64."),
+        0,
+        "arm64 package",
+    );
+    expect(
+        release.check("manifest", "0.2.48", "0.2.47", "deb"),
+        "failed manifest",
+        1,
+        "arm64 manifest on x64",
+    );
+    let mixed = format!("{manifest}tarball Ardia-0.2.48-linux-x64.tar.xz {} 1\n", "a".repeat(64));
+    release.sign(&mixed, &RELEASE_SEED);
+    expect(arm("manifest"), "failed manifest", 1, "mixed cpu manifest");
 }
 
 #[test]
@@ -255,6 +286,45 @@ fn the_signature_version_and_kind_refusals_come_from_the_core() {
         1,
         "CRLF lines",
     );
+}
+
+#[test]
+fn the_stable_channel_refuses_a_signed_nightly_and_nightly_is_the_default() {
+    let release = Release::new();
+    release.sign(&release.manifest("0.2.48-nightly.3"), &RELEASE_SEED);
+    let key = release.path("key.pem");
+    let manifest = release.path("manifest");
+    let signature = release.path("signature");
+    let check = |channel: Option<&str>| {
+        let mut args = vec![
+            "manifest",
+            "--key",
+            &key,
+            "--manifest",
+            &manifest,
+            "--signature",
+            &signature,
+            "--version",
+            "0.2.48-nightly.3",
+            "--installed",
+            "0.2.47",
+            "--kind",
+            "deb",
+        ];
+        if let Some(channel) = channel {
+            args.extend(["--channel", channel]);
+        }
+        run(&args)
+    };
+    let ok = format!(
+        "ok Ardia-0.2.48-nightly.3-linux-x64.deb {} {}",
+        hex(&Sha256::digest(&release.package)),
+        release.package.len()
+    );
+    expect(check(None), &ok, 0, "default");
+    expect(check(Some("nightly")), &ok, 0, "nightly");
+    expect(check(Some("stable")), "failed manifest", 1, "stable");
+    expect(check(Some("beta")), "failed usage", 2, "unknown channel");
 }
 
 #[test]

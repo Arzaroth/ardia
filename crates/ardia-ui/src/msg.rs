@@ -1,15 +1,17 @@
 use std::rc::Rc;
 
-use ardia_engine::{DownloadCommand, PermissionResult};
+use ardia_engine::{AutofillPromptAction, DownloadCommand, PasswordPromptAction, PermissionResult};
 use ardia_state::windows::Popover;
 use ardia_state::{Action, GroupId, ProfileId, SplitId, TabId, WindowId};
 use gpui::{App, ClickEvent, Context, Pixels, Point, SharedString, WeakEntity, Window};
 
-use crate::host::{UiHost, UtilityWindowKind};
+use crate::host::{CastCommand, HostCommand, UiHost, UtilityWindowKind};
 use crate::settings::rows::Pane;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
+    Page(TabId),
+    App,
     SidebarOverflow,
     StripOverflow,
     Tab(TabId),
@@ -32,6 +34,7 @@ pub enum MenuTarget {
     },
     Reload(TabId),
     SplitPane(TabId),
+    PaneToolbar(crate::content::toolbar_menus::PaneMenu),
     UrlBar(TabId, Option<ardia_state::omnibox::PasteAction>),
     Site(crate::site::menus::SiteMenu),
     LittleProfile,
@@ -78,19 +81,16 @@ pub enum Msg {
         tab: TabId,
         step: i32,
     },
+    DevToolsTool(TabId, crate::host::DevToolsTool),
     DevTools(TabId, Option<crate::host::DevToolsPanel>),
     Pip(TabId),
     ExitPip(TabId),
     EditPinnedUrl(TabId),
     NewTileFolder(TabId),
     RenameTileFolder(String),
-    PluginMenu {
-        plugin: String,
-        command: String,
-        context: serde_json::Map<String, serde_json::Value>,
-    },
-    Cast(TabId),
+    Cast(CastCommand),
     Share(TabId),
+    CopyScreenshot(TabId),
     Download {
         id: String,
         command: DownloadCommand,
@@ -121,13 +121,13 @@ pub enum Msg {
     Password {
         tab: TabId,
         generation: u64,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
     },
     Autofill {
         tab: TabId,
         prompt: i64,
-        action: String,
+        action: AutofillPromptAction,
     },
     Extension {
         tab: TabId,
@@ -152,19 +152,6 @@ pub enum Msg {
     PinDialog(bool),
     DropFiles(Vec<String>),
     CloseSidePanel,
-    StopCastRoute(String),
-    StartCasting {
-        tab: TabId,
-        device: String,
-    },
-    StopCasting {
-        tab: TabId,
-        device: String,
-    },
-    CastSource {
-        tab: TabId,
-        screen: bool,
-    },
     Utility(UtilityWindowKind),
     SettingsAt(Pane),
     SettingsTo(crate::settings::SettingsDestination),
@@ -180,12 +167,24 @@ pub enum Msg {
         toggle: bool,
         range: bool,
     },
+    PopOutTopApp(TabId),
     PickTabIntoGroup(TabId),
+    OfferHoverFieldFocus(gpui::FocusHandle),
+    ReturnHoverFieldFocus(gpui::FocusHandle),
     CloseTab(TabId),
     PressTabClose(TabId),
+    MiddlePressTab(TabId),
+    MiddleReleaseTab {
+        tab: TabId,
+        direct_close: bool,
+    },
+    MiddleCancelTab(TabId),
     ClearUnpinned,
     UndoClear,
     DismissToast(u64),
+    RestoreMenuFocus,
+    FocusPanePage,
+    EditPaneAddress,
     OpenCommandPanel {
         new_tab: bool,
         text: Option<String>,
@@ -194,6 +193,7 @@ pub enum Msg {
     PickSuggestion(usize),
     Panel(crate::omnibox::PanelMsg),
     NewTabInGroup(GroupId),
+    NewGroupWithTabs(Vec<TabId>),
     ConfirmClose(bool),
     ToastAction {
         id: u64,
@@ -208,12 +208,21 @@ pub enum Msg {
         alternate: bool,
     },
     UrlHover(bool),
+    UrlButtonsHover(bool),
     CloseOverlays,
     Menu(Option<(MenuTarget, Point<Pixels>)>),
+    RefineMenu {
+        open: (MenuTarget, Point<Pixels>),
+        into: (MenuTarget, Point<Pixels>),
+    },
+    NativeMenuClosed,
+    NativePopoverClosed(u64),
     Rename(Option<RenameTarget>),
     TileLetters(Option<TabId>),
     HoverTab(Option<TabId>),
     EdgeHover(bool),
+    EdgeLeftOuterEdge,
+    PaneHover(Option<TabId>),
     PeekHover(bool),
     SidebarWidth(f32),
     SidebarResized,
@@ -230,6 +239,7 @@ pub enum Msg {
     },
     Find(FindMsg),
     FindIn(TabId, FindMsg),
+    Capture(crate::window::capture::CaptureMsg),
     SettingsPane(usize),
     OpenSettingsUrl {
         url: String,
@@ -237,6 +247,7 @@ pub enum Msg {
     },
     Recording(Option<SharedString>),
     PaneOverlay(crate::window::page_overlays::PaneOverlayMsg),
+    DropInBar(TabId, Vec<String>),
     People(crate::profiles::layer::PeopleMsg),
     Site(crate::site::SiteMsg),
     Live(ardia_state::live::LiveCommand),
@@ -257,6 +268,11 @@ pub enum FindMsg {
 }
 
 impl Msg {
+    pub const OPEN_COMMAND_BAR: Msg = Msg::OpenCommandPanel {
+        new_tab: false,
+        text: None,
+    };
+
     pub fn command(id: &'static str) -> Msg {
         Msg::Command(SharedString::new_static(id))
     }
@@ -281,50 +297,36 @@ impl Msg {
                     host.dispatch(action);
                 }
             }
-            Msg::SleepFromMenu(tabs) => host.sleep_tabs_from_menu(tabs),
+            Msg::SleepFromMenu(tabs) => host.send(HostCommand::SleepTabsFromMenu(tabs)),
             Msg::SwitchToTab(tab) => crate::switch_tab::switch_to_tab(host, tab),
             Msg::Navigate { tab, input } => match window {
-                Some(window) => host.navigate(window.clone(), tab, input),
+                Some(window) => host.send(HostCommand::Navigate(window.clone(), tab, input)),
                 None => return Some(Msg::Navigate { tab, input }),
             },
-            Msg::Back(tab) => host.go_back(tab),
-            Msg::Forward(tab) => host.go_forward(tab),
-            Msg::Reload { tab, hard } => host.reload(tab, hard),
-            Msg::Stop(tab) => host.stop_loading(tab),
-            Msg::Mute { tab, muted } => host.set_muted(tab, muted),
-            Msg::Zoom { tab, step: 0 } => host.set_zoom(tab, 1.0),
-            Msg::Zoom { tab, step } => host.zoom_step(tab, step.signum()),
-            Msg::DevTools(tab, None) => host.toggle_devtools(tab),
-            Msg::DevTools(tab, Some(panel)) => host.show_devtools_panel(tab, panel),
-            Msg::Pip(tab) => host.toggle_media_pip(tab),
+            Msg::Back(tab) => host.send(HostCommand::GoBack(tab)),
+            Msg::Forward(tab) => host.send(HostCommand::GoForward(tab)),
+            Msg::Reload { tab, hard } => host.send(HostCommand::Reload(tab, hard)),
+            Msg::Stop(tab) => host.send(HostCommand::StopLoading(tab)),
+            Msg::Mute { tab, muted } => host.send(HostCommand::SetMuted(tab, muted)),
+            Msg::Zoom { tab, step } => host.send(HostCommand::ZoomStep(tab, step.signum())),
+            Msg::DevToolsTool(tab, tool) => host.send(HostCommand::DevToolsTool(tab, tool)),
+            Msg::DevTools(tab, None) => host.send(HostCommand::ToggleDevTools(tab)),
+            Msg::DevTools(tab, Some(panel)) => {
+                host.send(HostCommand::ShowDevToolsPanel(tab, panel))
+            }
+            Msg::Pip(tab) => host.send(HostCommand::ToggleMediaPip(tab)),
             Msg::ExitPip(tab) => {
                 if host.media_pip_open(&tab) {
-                    host.toggle_media_pip(tab);
+                    host.send(HostCommand::ToggleMediaPip(tab));
                 }
             }
-            Msg::PluginMenu {
-                plugin,
-                command,
-                context,
-            } => match (window, host.plugins()) {
-                (Some(window), Some(plugins)) => {
-                    plugins.run_menu_command(window, &plugin, &command, context);
-                }
-                (None, _) => {
-                    return Some(Msg::PluginMenu {
-                        plugin,
-                        command,
-                        context,
-                    });
-                }
-                _ => {}
-            },
-            Msg::Cast(tab) => host.show_cast(tab),
-            Msg::Share(tab) => host.share_tab(tab),
-            Msg::Download { id, command } => host.download_command(id, command),
-            Msg::Reveal(path) => host.reveal_path(path),
-            Msg::OpenDownload(path) => host.open_download(path),
-            Msg::ToggleOpenWhenDone(id) => host.toggle_open_when_done(id),
+            Msg::Cast(command) => host.cast_command(command),
+            Msg::Share(tab) => host.send(HostCommand::ShareTab(tab)),
+            Msg::CopyScreenshot(tab) => host.send(HostCommand::CopyScreenshot(tab)),
+            Msg::Download { id, command } => host.send(HostCommand::Download(id, command)),
+            Msg::Reveal(path) => host.send(HostCommand::RevealPath(path)),
+            Msg::OpenDownload(path) => host.send(HostCommand::OpenDownload(path)),
+            Msg::ToggleOpenWhenDone(id) => host.send(HostCommand::ToggleOpenWhenDone(id)),
             Msg::TrashDownload(request) => {
                 crate::pages::downloads::trash_download(host, *request, cx);
             }
@@ -332,62 +334,118 @@ impl Msg {
                 request,
                 result,
                 remember,
-            } => host.resolve_permission(request, result, remember),
+            } => host.send(HostCommand::ResolvePermission {
+                request,
+                result,
+                remember,
+            }),
             Msg::Password {
                 tab,
                 generation,
                 action,
                 username,
-            } => host.resolve_shown_password_prompt(tab, generation, action, username, None),
+            } => host.send(HostCommand::ResolvePasswordPrompt {
+                tab,
+                generation: Some(generation),
+                action,
+                username,
+                password: None,
+            }),
             Msg::Autofill {
                 tab,
                 prompt,
                 action,
-            } => host.resolve_autofill_prompt(tab, prompt, action),
-            Msg::Extension { tab, extension } => host.execute_extension_action(tab, extension),
+            } => host.send(HostCommand::ResolveAutofillPrompt {
+                tab,
+                prompt,
+                action,
+            }),
+            Msg::Extension { tab, extension } => {
+                host.extension_command(crate::host::ExtensionCommand::ExecuteAction {
+                    tab,
+                    extension_id: extension,
+                });
+            }
             Msg::PinExtension { extension, pinned } => match window {
-                Some(window) => host.set_extension_pinned(window.clone(), extension, pinned),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::SetPinned {
+                        window: window.clone(),
+                        extension_id: extension,
+                        pinned,
+                    });
+                }
                 None => return Some(Msg::PinExtension { extension, pinned }),
             },
-            Msg::StopCastRoute(route) => host.stop_cast_route(route),
             Msg::ResolveInstall { request, accepted } => {
-                host.resolve_extension_install(request, accepted)
+                host.extension_command(crate::host::ExtensionCommand::ResolveInstall {
+                    request_id: request,
+                    accepted,
+                });
             }
             Msg::DropFiles(paths) => match window {
                 Some(window) => {
-                    for path in crate::host_data::crx_paths(&paths) {
-                        host.install_crx(window.clone(), path);
+                    for path in crate::host_data::looks_like_crx_paths(&paths) {
+                        host.extension_command(crate::host::ExtensionCommand::InstallCrx {
+                            window: window.clone(),
+                            path,
+                        });
                     }
                 }
                 None => return Some(Msg::DropFiles(paths)),
             },
             Msg::PinDialog(open) => match window {
-                Some(window) => host.set_pin_dialog(window.clone(), open),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::SetPinDialog {
+                        window: window.clone(),
+                        open,
+                    });
+                }
                 None => return Some(Msg::PinDialog(open)),
             },
             Msg::MoveExtension { extension, to } => match window {
-                Some(window) => host.move_extension(window.clone(), extension, to),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::Move {
+                        window: window.clone(),
+                        extension_id: extension,
+                        to,
+                    });
+                }
                 None => return Some(Msg::MoveExtension { extension, to }),
             },
             Msg::ToggleSidePanel(extension) => match window {
-                Some(window) => host.toggle_side_panel(window.clone(), extension),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::ToggleSidePanel {
+                        window: window.clone(),
+                        extension_id: extension,
+                    });
+                }
                 None => return Some(Msg::ToggleSidePanel(extension)),
             },
             Msg::CloseSidePanel => match window {
-                Some(window) => host.close_side_panel(window.clone()),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::CloseSidePanel(
+                        window.clone(),
+                    ));
+                }
                 None => return Some(Msg::CloseSidePanel),
             },
             Msg::RemoveExtension(extension) => match window {
-                Some(window) => host.remove_extension(window.clone(), extension),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::Remove {
+                        window: window.clone(),
+                        extension_id: extension,
+                    });
+                }
                 None => return Some(Msg::RemoveExtension(extension)),
             },
             Msg::CloseExtensionPopup => match window {
-                Some(window) => host.close_extension_popup(window.clone()),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::ClosePopup(
+                        window.clone(),
+                    ));
+                }
                 None => return Some(Msg::CloseExtensionPopup),
             },
-            Msg::StartCasting { tab, device } => host.start_casting(tab, device),
-            Msg::StopCasting { tab, device } => host.stop_casting(tab, device),
-            Msg::CastSource { tab, screen } => host.set_cast_source(tab, screen),
             Msg::Utility(kind) => host.open_utility_window(kind),
             Msg::SettingsAt(pane) => {
                 crate::settings::request_pane(pane, cx);
@@ -402,12 +460,14 @@ impl Msg {
                 crate::settings::request_profile_settings(profile, cx);
                 host.open_utility_window(UtilityWindowKind::Settings);
             }
-            Msg::Import { source, profile } => host.start_import(source, profile),
+            Msg::Import { source, profile } => {
+                host.import_command(crate::host::ImportCommand::Start { source, profile });
+            }
             Msg::Live(command) => host.live_command(command),
             Msg::Calendar(command) => host.calendar_command(command),
             Msg::Report(command) => host.report_command(command),
             Msg::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
-            Msg::ClearSiteData(tab) => host.clear_site_data(tab),
+            Msg::ClearSiteData(tab) => host.send(HostCommand::ClearSiteData(tab)),
             Msg::Noop => {}
             Msg::TileLetters(tab) => match window {
                 Some(window) => crate::sidebar::tile_letters::open(window.as_str(), tab),
@@ -423,6 +483,12 @@ type Sink = Rc<dyn Fn(Msg, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub struct Emit(Sink);
+
+impl PartialEq for Emit {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 impl Emit {
     pub fn new<V: 'static>(
@@ -444,13 +510,58 @@ impl Emit {
         Emit(Rc::new(|_, _, _| {}))
     }
 
+    #[cfg(test)]
+    pub fn recording() -> (Self, Rc<std::cell::RefCell<Vec<Msg>>>) {
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        (
+            Emit(Rc::new(move |msg, _, _| sink.borrow_mut().push(msg))),
+            sent,
+        )
+    }
+
     pub fn send(&self, msg: Msg, window: &mut Window, cx: &mut App) {
         (self.0)(msg, window, cx);
+    }
+
+    pub fn open_url_bar_menu(
+        &self,
+        tab: TabId,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let sink = Rc::clone(&self.0);
+        let opened = (MenuTarget::UrlBar(tab.clone(), None), position);
+        let answered = Rc::new(std::cell::Cell::new(false));
+        let opened_without_paste = Rc::new(std::cell::Cell::new(false));
+        let (answer, refine) = (Rc::clone(&answered), Rc::clone(&opened_without_paste));
+        let open = opened.clone();
+        crate::primitives::text_input::with_clipboard_text(window, cx, move |text, window, cx| {
+            answer.set(true);
+            let paste = text.and_then(|text| ardia_state::omnibox::classify_paste(&text));
+            let into = (MenuTarget::UrlBar(tab, paste), position);
+            let msg = if refine.get() {
+                Msg::RefineMenu { open, into }
+            } else {
+                Msg::Menu(Some(into))
+            };
+            sink(msg, window, cx);
+        });
+        if !answered.get() {
+            opened_without_paste.set(true);
+            (self.0)(Msg::Menu(Some(opened)), window, cx);
+        }
     }
 
     pub fn defer(&self, msg: Msg, window: &mut Window, cx: &mut App) {
         let sink = Rc::clone(&self.0);
         window.defer(cx, move |window, cx| sink(msg, window, cx));
+    }
+
+    pub fn dismiss(&self, msg: Msg) -> impl Fn(&mut Window, &mut App) + 'static {
+        let sink = Rc::clone(&self.0);
+        move |window, cx| sink(msg.clone(), window, cx)
     }
 
     pub fn click(&self, msg: Msg) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {

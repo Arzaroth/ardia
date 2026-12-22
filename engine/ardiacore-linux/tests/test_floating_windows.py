@@ -5,12 +5,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from support import ROOT, REPO, SOURCE, LINUX
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-LINUX = SOURCE / 'ardia' / 'linux'
 PATCHES = ROOT.parent / 'patches'
-REPO = ROOT.parents[1]
 PATCH = PATCHES / 'chromium-linux-floating-windows.patch'
 WIDGET = 'chrome/browser/ui/views/frame/browser_native_widget_aura_linux.cc'
 WIDGET_HEADER = 'chrome/browser/ui/views/frame/browser_widget.h'
@@ -149,7 +146,7 @@ class FloatingWindowHostTests(unittest.TestCase):
 
     def test_the_pin_is_read_from_the_request_until_the_host_attaches(self):
         self.assertIn('extern bool (*g_ardia_linux_pins_window_size)(const BrowserWindowInterface*);', self.host)
-        hook = self.section('g_ardia_linux_pins_window_size = [](', 'g_ardia_linux_unhandled_key = [](')
+        hook = self.section('g_ardia_linux_pins_window_size = [](', 'g_ardia_linux_renderer_unresponsive = [](')
         self.assertIn('return host->second->ReadPinnedSize();', hook)
         self.assertIn('requested->second.browser.get() != browser || !requested->second.pinned) return false;', hook)
         self.assertLess(hook.index('requested->second.pin_read = true;'), hook.index('return true;'))

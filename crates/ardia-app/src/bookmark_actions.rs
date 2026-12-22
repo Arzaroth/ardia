@@ -153,64 +153,65 @@ impl AppCoordinator {
         let Some(html) = html else {
             return;
         };
-        #[cfg(target_os = "macos")]
-        {
-            use ardia_engine::macos::dialogs::FilePanel;
-            let consent = crate::counted::token();
-            let chosen = FilePanel::save(EXPORT_FILE_NAME, &["html"]).show(None);
-            let me = self.weak();
-            let window = window.clone();
-            self.spawn(async move {
-                let Ok(paths) = chosen.await else {
+        let consent = crate::counted::token();
+        let chosen = self.choose_path(crate::path_picker::PathRequest::save(EXPORT_FILE_NAME));
+        let me = self.weak();
+        let window = window.clone();
+        self.spawn(async move {
+            let path = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(problem)) => {
+                    if let Some(me) = me.upgrade() {
+                        me.notify_toast(
+                            &window,
+                            ToastKind::Error,
+                            format!("Couldn't export bookmarks\n{problem}"),
+                            None,
+                            None,
+                        );
+                    }
                     return;
-                };
-                let Some(path) = paths.into_iter().next() else {
-                    return;
-                };
-                let written = std::fs::write(&path, html.as_bytes());
-                ardia_telemetry::counts::add_for(
-                    consent.as_ref(),
-                    if written.is_ok() {
-                        "bookmark_html_exports"
-                    } else {
-                        "bookmark_html_export_failures"
-                    },
-                    1,
-                );
-                let Some(me) = me.upgrade() else {
-                    return;
-                };
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let reveal = format!(
-                    "{}{}",
-                    ardia_ui::popovers::toast::REVEAL_ACTION,
-                    path.to_string_lossy()
-                );
-                let (kind, message, action, icon) = match written {
-                    Ok(()) => (
-                        ToastKind::Info,
-                        format!("Bookmarks exported\n{name}"),
-                        Some(reveal),
-                        Some("book"),
-                    ),
-                    Err(problem) => (
-                        ToastKind::Error,
-                        format!("Couldn't export bookmarks\n{problem}"),
-                        None,
-                        None,
-                    ),
-                };
-                me.notify_toast(&window, kind, message, action, icon);
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (window, html);
-            log::info!("exporting bookmarks isn't supported here yet");
-        }
+                }
+                Ok(Ok(None)) | Err(_) => return,
+            };
+            let written = std::fs::write(&path, html.as_bytes());
+            ardia_telemetry::counts::add_for(
+                consent.as_ref(),
+                if written.is_ok() {
+                    "bookmark_html_exports"
+                } else {
+                    "bookmark_html_export_failures"
+                },
+                1,
+            );
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let reveal = format!(
+                "{}{}",
+                ardia_ui::popovers::toast::REVEAL_ACTION,
+                path.to_string_lossy()
+            );
+            let (kind, message, action, icon) = match written {
+                Ok(()) => (
+                    ToastKind::Info,
+                    format!("Bookmarks exported\n{name}"),
+                    Some(reveal),
+                    Some("book"),
+                ),
+                Err(problem) => (
+                    ToastKind::Error,
+                    format!("Couldn't export bookmarks\n{problem}"),
+                    None,
+                    None,
+                ),
+            };
+            me.notify_toast(&window, kind, message, action, icon);
+        });
     }
 
     fn notify_toast(
@@ -260,6 +261,29 @@ mod tests {
         assert!(
             html.contains("HREF=\"https://a.example/?x=1&amp;y=2\" ADD_DATE=\"3\">A &lt;b&gt;</A>")
         );
+    }
+
+    #[test]
+    fn untitled_bookmarks_stay_untitled_through_an_html_round_trip() {
+        let ids = IdGen::with_launch("x");
+        let mut tree = BookmarkTree::new("p", 0);
+        let bar = tree.bar();
+        tree.add_url(&ids, &bar, None, "", "https://solo.example/", 1_000)
+            .unwrap();
+        tree.add_url(&ids, &bar, None, "Named", "https://named.example/", 1_000)
+            .unwrap();
+        let html = bookmarks_html(&tree);
+        assert!(html.contains("HREF=\"https://solo.example/\" ADD_DATE=\"1\"></A>"));
+        let parsed = ardia_import_core::netscape_bookmarks(ardia_import_core::ProfileFile::Bytes(
+            html.as_bytes(),
+        ))
+        .unwrap();
+        let mut fresh = BookmarkTree::new("q", 0);
+        let mut made = crate::bookmark_merge::ImportedFolders::new();
+        crate::bookmark_merge::import_into_tree(&mut fresh, &ids, &mut made, &parsed, "Chrome", 2);
+        let title = |url: &str| fresh.find_url(url).map(|node| node.title().to_owned());
+        assert_eq!(title("https://solo.example/").as_deref(), Some(""));
+        assert_eq!(title("https://named.example/").as_deref(), Some("Named"));
     }
 
     #[test]

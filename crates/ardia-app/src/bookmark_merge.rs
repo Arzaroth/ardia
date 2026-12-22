@@ -1,3 +1,5 @@
+mod fragment;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -134,8 +136,7 @@ pub fn page_key(url: &str) -> String {
     } else {
         format!("/{rest}")
     };
-    let rest = rest.strip_suffix('#').unwrap_or(&rest);
-    format!("{scheme}{host}{rest}")
+    format!("{scheme}{host}{}", fragment::without_empty_fragment(&rest))
 }
 
 pub fn counted_pages(
@@ -621,14 +622,9 @@ impl Merging<'_> {
             Some(id)
         } else {
             let url = node.url.as_deref().filter(|url| bookmarkable(url))?;
-            let title = if node.title.is_empty() {
-                url
-            } else {
-                &node.title
-            };
             let id = self
                 .tree
-                .add_url(self.ids, parent, None, title, url, added)
+                .add_url(self.ids, parent, None, &node.title, url, added)
                 .ok()?;
             self.out.links += 1;
             Some(id)

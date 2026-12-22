@@ -17,6 +17,8 @@ pub struct PaintVisualEffect {
     pub bounds: Bounds<Pixels>,
     /// The radius of each corner.
     pub corner_radii: Corners<Pixels>,
+    /// Whether the corners follow the platform's continuous curve.
+    pub continuous: bool,
     /// The material shown.
     pub material: VisualEffectMaterial,
     /// What the material blurs.
@@ -29,6 +31,9 @@ pub struct PaintVisualEffect {
     pub appearance: BackdropAppearance,
     /// Layers drawn over the material, or `None` for the material alone.
     pub layers: Option<Arc<VisualEffectLayers>>,
+    /// The corners of a triangle, in the unit space of the bounds, outside
+    /// which the material is hidden. Corner radii are ignored when it is set.
+    pub triangle: Option<[[f32; 2]; 3]>,
 }
 
 impl Default for PaintVisualEffect {
@@ -37,12 +42,14 @@ impl Default for PaintVisualEffect {
             id: None,
             bounds: Bounds::default(),
             corner_radii: Corners::default(),
+            continuous: false,
             material: VisualEffectMaterial::default(),
             blending: VisualEffectBlending::default(),
             state: VisualEffectState::default(),
             emphasized: false,
             appearance: BackdropAppearance::System,
             layers: None,
+            triangle: None,
         }
     }
 }
@@ -79,6 +86,10 @@ impl Window {
                 IMPLICIT_ID | (scope ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15))
             }
         };
+        let triangle = effect.triangle.and_then(crate::unit_triangle);
+        if effect.triangle.is_some() && triangle.is_none() {
+            return;
+        }
         let (bounds, content_mask, length_scale) = self.native_region_frame(effect.bounds);
         let corners = Corners {
             top_left: effect.corner_radii.top_left.max(Pixels::ZERO),
@@ -95,6 +106,7 @@ impl Window {
             bounds,
             content_mask,
             corner_radii,
+            continuous: effect.continuous,
             material: effect.material,
             blending: effect.blending,
             state: effect.state,
@@ -102,6 +114,7 @@ impl Window {
             appearance: effect.appearance,
             layers: layers.clone(),
             alpha: opacity.min(1.),
+            triangle,
         };
         self.next_frame.scene.insert_visual_effect(region);
     }

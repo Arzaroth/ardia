@@ -5,9 +5,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from support import ROOT, LINUX
 
-ROOT = Path(__file__).resolve().parents[1]
-LINUX = ROOT / 'src/ardia/linux'
 PATCHES = ROOT.parent / 'patches'
 PATCH = PATCHES / 'chromium-linux-borderless-frame.patch'
 FRAMELESS = PATCHES / 'chromium-linux-frameless-utility-windows.patch'
@@ -184,7 +183,7 @@ class BorderlessFrameTests(unittest.TestCase):
         self.contains('frame->SchedulePaint();\n  HideCaptionButtons();', refresh)
 
     def test_the_docs_say_what_the_frame_does(self):
-        docs = (ROOT.parents[1] / 'docs/linux-port.md').read_text()
+        docs = (ROOT.parents[1] / 'scripts/linux/linux-port.md').read_text()
         outer = docs[docs.index('- **Outer frame.**'):]
         outer = outer[:outer.index('- **Menu button.**')]
         self.contains('chromium-linux-borderless-frame.patch', outer)

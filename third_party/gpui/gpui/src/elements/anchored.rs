@@ -17,15 +17,15 @@ pub struct AnchoredState {
 /// will avoid overflowing the window bounds.
 pub struct Anchored {
     children: SmallVec<[AnyElement; 2]>,
-    anchor: Anchor,
-    fit_mode: AnchoredFitMode,
-    placement: Placement,
-    position_mode: AnchoredPositionMode,
-    offset: Option<Point<Pixels>>,
+    pub(crate) anchor: Anchor,
+    pub(crate) fit_mode: AnchoredFitMode,
+    pub(crate) placement: Placement,
+    pub(crate) position_mode: AnchoredPositionMode,
+    pub(crate) offset: Option<Point<Pixels>>,
 }
 
 #[derive(Clone, Copy)]
-enum Placement {
+pub(crate) enum Placement {
     InPlace,
     At(Point<Pixels>),
     Attached {
@@ -134,13 +134,16 @@ impl Element for Anchored {
             .map(|child| child.request_layout(window, cx))
             .collect::<SmallVec<_>>();
 
-        let anchored_style = Style {
-            position: Position::Absolute,
-            display: Display::Flex,
-            ..Style::default()
-        };
+        thread_local! {
+            static ANCHORED_STYLE: Style = Style {
+                position: Position::Absolute,
+                display: Display::Flex,
+                ..Style::default()
+            };
+        }
 
-        let layout_id = window.request_layout(anchored_style, child_layout_ids.iter().copied(), cx);
+        let layout_id = ANCHORED_STYLE
+            .with(|style| crate::fast::layout::request_layout(window, style, &child_layout_ids));
 
         (layout_id, AnchoredState { child_layout_ids })
     }
@@ -157,6 +160,7 @@ impl Element for Anchored {
         if request_layout.child_layout_ids.is_empty() {
             return;
         }
+        crate::fast::layers::invalidate::note_anchored(window);
 
         let children_bounds = request_layout
             .child_layout_ids
@@ -182,6 +186,7 @@ impl Element for Anchored {
             origin: Point::default(),
             size: window.viewport_size(),
         };
+        let limits = crate::fast::beyond_window::fit_anchored(self, window, bounds, limits);
 
         if let Placement::Attached { target, mut corner } = self.placement {
             // Compare against the window edges, not the snap margin, so an element that
@@ -281,6 +286,7 @@ impl Element for Anchored {
             desired.origin.y = limits.origin.y + edges.top;
         }
 
+        crate::fast::beyond_window::placed(window, &mut desired, children_bounds, bounds);
         let scale_factor = window.scale_factor();
         let origin = desired
             .origin

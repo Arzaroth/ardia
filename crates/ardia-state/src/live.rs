@@ -1,10 +1,12 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod documents;
 pub mod github;
+pub mod github_session;
+pub mod query;
 
 pub const MAX_KNOWN: usize = 600;
 pub const MAX_COMPLETED: usize = 20;
@@ -143,6 +145,8 @@ pub struct LiveFolder {
     pub sources: Vec<LiveSourceId>,
     #[serde(default)]
     pub filters: LiveFilters,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
     #[serde(default = "yes")]
     pub group_stacks: bool,
     #[serde(default = "yes")]
@@ -245,6 +249,13 @@ pub struct StackInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PullRequestLabel {
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PullRequestInfo {
     pub number: u64,
     pub repo: String,
@@ -265,6 +276,8 @@ pub struct PullRequestInfo {
     pub checks: Vec<PullRequestCheck>,
     #[serde(default)]
     pub comments: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comments_unknown: bool,
     #[serde(default)]
     pub unresolved_threads: u64,
     #[serde(default)]
@@ -273,6 +286,8 @@ pub struct PullRequestInfo {
     pub deletions: u64,
     #[serde(default)]
     pub changed_files: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<PullRequestLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<StackInfo>,
 }
@@ -470,6 +485,13 @@ pub struct MeetingGroup {
     pub ended_at: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GithubSessionStatus {
+    SignedIn { login: String },
+    SignedOut,
+    CheckFailed { message: String },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LiveState {
@@ -488,12 +510,16 @@ pub struct LiveState {
     pub meeting_groups: BTreeMap<String, MeetingGroup>,
     pub dismissed_alerts: Vec<String>,
     pub dismissed_now: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub github_session_off: bool,
+    #[serde(skip)]
+    pub github_sessions: BTreeMap<String, GithubSessionStatus>,
     #[serde(skip)]
     pub completing: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     pub status: BTreeMap<String, FolderStatus>,
     #[serde(skip)]
-    pub show_all: BTreeMap<String, bool>,
+    pub show_all: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub fn show_all_key(folder: &str, section: &str) -> String {
@@ -541,12 +567,51 @@ pub enum FolderRow {
     },
 }
 
+fn stack_home_sections(items: &[LiveItem]) -> HashMap<&str, PullRequestSection> {
+    let mut bottoms: HashMap<&str, (u32, PullRequestSection)> = HashMap::new();
+    for it in items {
+        let Some(stack) = it.pr.as_ref().and_then(|p| p.stack.as_ref()) else {
+            continue;
+        };
+        let section = it.section_or_authored();
+        bottoms
+            .entry(stack.id.as_str())
+            .and_modify(|bottom| {
+                if stack.position < bottom.0 {
+                    *bottom = (stack.position, section);
+                }
+            })
+            .or_insert((stack.position, section));
+    }
+    bottoms
+        .into_iter()
+        .map(|(id, (_, section))| (id, section))
+        .collect()
+}
+
+fn listed_section(
+    it: &LiveItem,
+    stack_homes: &HashMap<&str, PullRequestSection>,
+) -> PullRequestSection {
+    it.pr
+        .as_ref()
+        .and_then(|p| p.stack.as_ref())
+        .and_then(|stack| stack_homes.get(stack.id.as_str()).copied())
+        .unwrap_or_else(|| it.section_or_authored())
+}
+
 pub fn folder_rows(
     folder: &LiveFolder,
     items: &[LiveItem],
-    show_all: &BTreeMap<String, bool>,
+    window: &str,
+    show_all: &BTreeMap<String, BTreeSet<String>>,
     page: usize,
 ) -> Vec<FolderRow> {
+    let stack_homes = if folder.group_stacks && folder.kind == LiveFolderKind::PullRequests {
+        stack_home_sections(items)
+    } else {
+        HashMap::new()
+    };
     let sections: Vec<(&str, Option<&str>, Vec<&LiveItem>)> = match folder.kind {
         LiveFolderKind::PullRequests => [
             PullRequestSection::Authored,
@@ -560,7 +625,7 @@ pub fn folder_rows(
                 s.title(),
                 items
                     .iter()
-                    .filter(|it| it.section_or_authored() == s)
+                    .filter(|it| listed_section(it, &stack_homes) == s)
                     .collect(),
             )
         })
@@ -617,10 +682,8 @@ pub fn folder_rows(
                 items: in_stack,
             });
         }
-        let all = show_all
-            .get(&show_all_key(&folder.id, section))
-            .copied()
-            .unwrap_or(false);
+        let windows = show_all.get(&show_all_key(&folder.id, section));
+        let all = windows.is_some_and(|windows| windows.contains(window));
         let total = entries.len();
         if all {
             rows.extend(entries);
@@ -699,6 +762,7 @@ impl LiveState {
             collapsed: false,
             sources: sources.unwrap_or_else(|| vec![kind.default_source()]),
             filters: LiveFilters::default(),
+            query: String::new(),
             group_stacks: true,
             show_completed: true,
             hidden_repos: Vec::new(),
@@ -773,17 +837,14 @@ impl LiveState {
         self.expanded_stacks.retain(|s, _| !stacks.contains(s));
     }
 
-    pub fn show_all_in(&mut self, folder: &str, section: &str) {
-        self.show_all.insert(show_all_key(folder, section), true);
+    pub fn show_all_in(&mut self, key: String, window: &str) {
+        let windows = self.show_all.entry(key).or_default();
+        windows.insert(window.to_owned());
     }
 
     pub fn toggle_stack(&mut self, stack: &str) {
         let expanded = self.expanded_stacks.get(stack).copied() == Some(false);
         self.expanded_stacks.insert(stack.to_owned(), expanded);
-    }
-
-    pub fn stack_expanded(&self, stack: &str) -> bool {
-        self.expanded_stacks.get(stack).copied() != Some(false)
     }
 
     pub fn mark_unread(&mut self, folder: &str, item: &str) {
@@ -845,7 +906,6 @@ impl LiveState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn apply_fetch(
         &mut self,
         folder: &str,
@@ -1035,18 +1095,7 @@ impl LiveState {
         let hidden = self.hidden.entry(folder.to_owned()).or_default();
         hidden.retain(|it| !ids.contains(&it.id));
         hidden.extend(hiding);
-        if let Some(items) = self.items.get_mut(folder) {
-            items.retain(|it| !ids.contains(&it.id));
-        }
-        if let Some(unread) = self.unread.get_mut(folder) {
-            unread.retain(|id| !ids.contains(id));
-        }
-        if let Some(completing) = self.completing.get_mut(folder) {
-            completing.retain(|id| !ids.contains(id));
-        }
-        if let Some(completed) = self.completed.get_mut(folder) {
-            completed.retain(|c| !ids.contains(&c.item.id));
-        }
+        self.unlist(folder, &ids);
     }
 
     pub fn hide_stack(&mut self, folder: &str, stack: &str) {
@@ -1140,8 +1189,11 @@ impl LiveState {
             .unwrap_or_default();
         let in_hidden_repo =
             |it: &LiveItem| hidden_repos.contains(&repo_key(it).unwrap_or_default());
-        let (repo, back): (Vec<LiveItem>, Vec<LiveItem>) =
+        let (repo, mut back): (Vec<LiveItem>, Vec<LiveItem>) =
             hidden.into_iter().partition(|it| in_hidden_repo(it));
+        if let Some(shown) = self.folders.get(folder).map(LiveFolder::shown) {
+            back.retain(shown);
+        }
         self.items
             .entry(folder.to_owned())
             .or_default()
@@ -1240,6 +1292,17 @@ impl LiveState {
         }
     }
 
+    pub fn record_github_session(&mut self, profile: &str, status: Option<GithubSessionStatus>) {
+        match status {
+            Some(status) => {
+                self.github_sessions.insert(profile.to_owned(), status);
+            }
+            None => {
+                self.github_sessions.remove(profile);
+            }
+        }
+    }
+
     pub fn connected_sources(&self, kind: LiveFolderKind) -> Vec<LiveSourceId> {
         let wanted: &[LiveSourceId] = match kind {
             LiveFolderKind::PullRequests => &[LiveSourceId::Github, LiveSourceId::Bitbucket],
@@ -1252,7 +1315,12 @@ impl LiveState {
         wanted
             .iter()
             .copied()
-            .filter(|s| self.accounts.contains_key(s))
+            .filter(|s| {
+                self.accounts.contains_key(s)
+                    || (*s == LiveSourceId::Github
+                        && !self.github_session_off
+                        && !self.accounts.contains_key(&LiveSourceId::Github))
+            })
             .collect()
     }
 
@@ -1458,9 +1526,13 @@ pub enum LiveCommand {
         folder: String,
         show: bool,
     },
-    ShowAllIn {
+    SetQuery {
         folder: String,
-        section: String,
+        query: String,
+    },
+    ShowAllIn {
+        key: String,
+        window: crate::WindowId,
     },
     ToggleStack {
         stack: String,
@@ -1482,6 +1554,12 @@ pub enum LiveCommand {
     },
     Disconnect {
         source: LiveSourceId,
+    },
+    SetGithubSession {
+        on: bool,
+    },
+    CheckGithubSession {
+        profile: String,
     },
     UpdateCalendar {
         patch: CalendarPatch,
@@ -1586,12 +1664,16 @@ impl LiveState {
             } => self.set_repo_hidden(&folder, &repo, hidden),
             LiveCommand::ShowAllRepos { folder } => self.show_all_repos(&folder),
             LiveCommand::SetShowNewRepos { folder, show } => self.set_show_new_repos(&folder, show),
-            LiveCommand::ShowAllIn { folder, section } => self.show_all_in(&folder, &section),
+            LiveCommand::SetQuery { folder, query } => self.set_query(&folder, &query),
+            LiveCommand::ShowAllIn { key, window } => self.show_all_in(key, window.as_str()),
             LiveCommand::ToggleStack { stack } => self.toggle_stack(&stack),
             LiveCommand::Arrange { placed } => {
                 self.arrange_folders(&placed);
             }
             LiveCommand::UpdateCalendar { patch } => self.calendar.apply(patch),
+            LiveCommand::SetGithubSession { on } => {
+                self.github_session_off = !on;
+            }
             LiveCommand::DismissAlert { occurrence } => self.dismiss_alert(&occurrence),
             LiveCommand::DismissNowBadge { occurrence, end } => {
                 self.dismiss_now_badge(&occurrence, end, now)
@@ -1601,20 +1683,6 @@ impl LiveState {
         }
         true
     }
-}
-
-pub fn folder_icon(folder: &LiveFolder) -> (&'static str, Option<String>) {
-    let site = folder
-        .sources
-        .first()
-        .copied()
-        .unwrap_or(LiveSourceId::Github)
-        .site();
-    let icon = folder.icon.clone().or_else(|| {
-        (folder.sources.len() > 1 && folder.kind == LiveFolderKind::Documents)
-            .then(|| "symbol:doc.text".to_owned())
-    });
-    (site, icon)
 }
 
 #[cfg(test)]

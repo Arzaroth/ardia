@@ -1,10 +1,13 @@
+mod autoplay;
+mod pip;
+
+pub use autoplay::autoplay_blocked;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_engine::{
-    BrowserEngine, EngineEvent, EngineTabId, PageMessage, PipKind, Services, TabCommand,
-};
+use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId, PageMessage, PipKind, TabCommand};
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::PageKind;
 use ardia_state::tabs::Tab;
@@ -16,39 +19,13 @@ use ardia_ui::media::session::{
     can_report_media, resume_commands,
 };
 
+use ardia_ui::{HostCommand, UiHost};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
 
 pub(crate) fn can_resume_discarded_page(tab: &Tab) -> bool {
     tab.live.discarded && !matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
-}
-
-fn url_origin(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .map(|u| u.origin().ascii_serialization())
-        .filter(|o| o != "null")
-        .unwrap_or_default()
-}
-
-pub fn autoplay_blocked(settings: &Value, everywhere: bool) -> bool {
-    let settings = settings
-        .get("settings")
-        .filter(|inner| inner.is_object())
-        .unwrap_or(settings);
-    let autoplay = settings.get("autoplay").filter(|entry| entry.is_object());
-    let blocked = autoplay
-        .and_then(|entry| entry.get("value"))
-        .and_then(Value::as_str)
-        == Some("block");
-    let default = autoplay.is_none_or(|entry| {
-        entry
-            .get("isDefault")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    });
-    blocked || (everywhere && default)
 }
 
 const WAKE_TO_PLAY: Duration = Duration::from_secs(20);
@@ -70,6 +47,10 @@ pub struct MediaState {
     pub waiting_for_wake: HashSet<TabId>,
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
+    pub pip_close_pauses_video_applied: Option<bool>,
+    pub pip_glass_applied: Option<bool>,
+    pub(crate) autoplay: autoplay::AutoplayCache,
+    pip_caption_style: Option<pip::CaptionStyle>,
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_pip_hold: FullScreenPipHold,
@@ -114,16 +95,10 @@ impl FullScreenPipHold {
             .iter()
             .any(|window| !windows.contains(window));
         self.full_screen_windows = windows;
-        if entered || left {
-            let move_for = if entered {
-                AUTO_PIP_FULL_SCREEN_ENTRY
-            } else {
-                AUTO_PIP_FULL_SCREEN_TAIL
-            };
-            let still_moving = self.moving_for(now).unwrap_or_default();
-            self.window_moves_since = Some(now);
-            self.window_moves_for = move_for.max(still_moving);
-            self.recheck_asked = false;
+        if entered {
+            self.hold_for(now, AUTO_PIP_FULL_SCREEN_ENTRY);
+        } else if left {
+            self.hold_for(now, AUTO_PIP_FULL_SCREEN_TAIL);
         }
         match self.moving_for(now) {
             Some(rest) => {
@@ -144,6 +119,12 @@ impl FullScreenPipHold {
                 }
             }
         }
+    }
+
+    pub(crate) fn hold_for(&mut self, now: std::time::Instant, duration: std::time::Duration) {
+        self.window_moves_for = duration.max(self.moving_for(now).unwrap_or_default());
+        self.window_moves_since = Some(now);
+        self.recheck_asked = false;
     }
 
     fn moving_for(&self, now: std::time::Instant) -> Option<std::time::Duration> {
@@ -192,12 +173,7 @@ impl AppCoordinator {
         let tab = {
             let bridge = self.bridge.lock();
             let tab = bridge.tabs.by_right(&engine_tab)?;
-            if bridge
-                .applied
-                .get(tab)
-                .is_some_and(|applied| applied.asleep)
-                || bridge.media.waiting_for_wake.contains(tab)
-            {
+            if bridge.runtime(tab).asleep() || bridge.media.waiting_for_wake.contains(tab) {
                 return None;
             }
             tab.clone()
@@ -222,21 +198,11 @@ impl AppCoordinator {
                     self.clear_page_media(&tab);
                 }
             }
-            EngineEvent::PipChanged { tab, state } => {
-                if let Some(tab) = self.engine_media_tab(*tab) {
-                    let changed = {
-                        let mut bridge = self.bridge.lock();
-                        if state.active {
-                            bridge.media.pip_kinds.insert(tab.clone(), state.kind);
-                        } else {
-                            bridge.media.pip_kinds.remove(&tab);
-                        }
-                        bridge.media.book.set_pip(&tab, state.active)
-                    };
-                    if changed {
-                        self.signal.emit(HostTopics::PAGE);
-                    }
-                }
+            EngineEvent::PipChanged { tab, state } => self.note_pip_changed(*tab, state),
+            EngineEvent::PipActivity { tab, name, payload }
+                if name == "pictureInPictureCaptionMenu" =>
+            {
+                self.pip_caption_menu(*tab, payload);
             }
             EngineEvent::LoadingChanged { tab, loading } => {
                 if let Some(tab) = self.state_tab(*tab) {
@@ -326,48 +292,6 @@ impl AppCoordinator {
         }
     }
 
-    fn answer_autoplay(&self, tab: &TabId, message: &PageMessage) {
-        let state = self.store.snapshot();
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return;
-        };
-        let origin = message
-            .origin
-            .clone()
-            .filter(|origin| message.main_frame && !origin.is_empty())
-            .unwrap_or_else(|| url_origin(&listed.url));
-        if !origin.starts_with("http") {
-            return;
-        }
-        let (Some(engine), Some(dir)) =
-            (self.engine(), self.service_profile_dir(&listed.profile_id))
-        else {
-            return;
-        };
-        let everywhere = state.settings.block_autoplay_everywhere;
-        let reply = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(&origin);
-        let me = self.weak();
-        let tab = tab.clone();
-        let frame = message.frame_id.clone();
-        self.spawn(async move {
-            let settings = match reply.await {
-                Ok(value) => value,
-                Err(problem) => {
-                    log::debug!("autoplay settings didn't load: {problem}");
-                    Value::Null
-                }
-            };
-            if !autoplay_blocked(&settings, everywhere) {
-                return;
-            }
-            if let Some(me) = me.upgrade() {
-                me.send_page_config(&tab, &frame);
-            }
-        });
-    }
-
     fn send_page_config(&self, tab: &TabId, frame: &str) {
         let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
             return;
@@ -425,7 +349,15 @@ impl AppCoordinator {
             media.pip_kinds.remove(tab);
             let pip = media.book.pip_open.contains(tab);
             let card = media.book.forget(tab);
-            (card, pip, bridge.media_access.remove(tab).is_some())
+            let capture = bridge
+                .tab_runtime
+                .get_mut(tab)
+                .and_then(|runtime| runtime.media_access.take())
+                .is_some();
+            if capture {
+                self.note_capture_activity(&bridge, false);
+            }
+            (card, pip, capture)
         };
         if self
             .store
@@ -441,6 +373,9 @@ impl AppCoordinator {
                 },
             });
         }
+        if card || pip {
+            self.wake_lifecycle();
+        }
         if !self.is_shutting_down() {
             if card {
                 ardia_telemetry::counts::count("media_cards_cleared");
@@ -450,7 +385,7 @@ impl AppCoordinator {
             }
         }
         if card || pip || capture {
-            self.signal.emit(HostTopics::PAGE);
+            self.show_tab_uses();
         }
     }
 
@@ -469,7 +404,11 @@ impl AppCoordinator {
             if !bridge.media.waiting_for_wake.remove(tab) {
                 return false;
             }
-            if let Some(applied) = bridge.applied.get_mut(tab) {
+            if let Some(applied) = bridge
+                .tab_runtime
+                .get_mut(tab)
+                .and_then(|runtime| runtime.engine.applied.as_mut())
+            {
                 applied.asleep = false;
             }
         }
@@ -505,7 +444,8 @@ impl AppCoordinator {
             self.send_media_command(tab, command);
         }
         if changed {
-            self.signal.emit(HostTopics::PAGE);
+            self.show_tab_uses();
+            self.wake_lifecycle();
         }
     }
 
@@ -568,6 +508,7 @@ impl AppCoordinator {
             return;
         };
         self.signal.emit(HostTopics::PAGE);
+        self.wake_lifecycle();
         if !asleep {
             self.send_media_command(&tab, command);
         } else if command.starts_playback() {
@@ -594,7 +535,7 @@ impl AppCoordinator {
             );
             generation
         };
-        ardia_ui::UiHost::reload(self, tab.clone(), false);
+        self.send(HostCommand::Reload(tab.clone(), false));
         self.media_after(WAKE_TO_PLAY, move |me| {
             let mut bridge = me.bridge.lock();
             if bridge
@@ -657,6 +598,7 @@ impl AppCoordinator {
     pub(crate) fn dismiss_media_player(&self, tab: &TabId) {
         if self.bridge.lock().media.book.dismiss(tab) {
             self.signal.emit(HostTopics::PAGE);
+            self.wake_lifecycle();
         }
     }
 
@@ -691,13 +633,46 @@ impl AppCoordinator {
             .sidebar_player_tab(&state, window, profile)
     }
 
+    pub(crate) fn sidebar_players_for(&self, window: &WindowId, profile: &ProfileId) -> Vec<TabId> {
+        let state = self.store.snapshot();
+        let mut bridge = self.bridge.lock();
+        if bridge.media.book.sessions.is_empty() {
+            return Vec::new();
+        }
+        bridge.media.book.prune(&state);
+        bridge
+            .media
+            .book
+            .sidebar_player_tabs(&state, window, profile)
+    }
+
+    pub(crate) fn choose_sidebar_player_for(
+        &self,
+        window: &WindowId,
+        profile: &ProfileId,
+        tab: &TabId,
+    ) {
+        let state = self.store.snapshot();
+        let changed = self
+            .bridge
+            .lock()
+            .media
+            .book
+            .choose_sidebar_player(&state, window, profile, tab);
+        if changed {
+            self.signal.emit(HostTopics::PAGE);
+            self.touch(window.clone());
+            self.wake();
+        }
+    }
+
     pub(crate) fn media_pip_open_for(&self, tab: &TabId) -> bool {
         self.bridge.lock().media.book.pip_open.contains(tab)
     }
 
     pub(crate) fn toggle_pip_for(&self, tab: TabId) {
         if !self.media_pip_open_for(&tab) {
-            ardia_ui::UiHost::enter_pip(self, tab);
+            self.send(HostCommand::EnterPip(tab));
             return;
         }
         if self.webkit_set_pip(&tab, false, false) {
@@ -720,7 +695,8 @@ impl AppCoordinator {
             bridge.media.book.set_pip(&tab, false)
         };
         if changed {
-            self.signal.emit(HostTopics::PAGE);
+            self.show_tab_uses();
+            self.wake_lifecycle();
         }
     }
 
@@ -735,12 +711,13 @@ impl AppCoordinator {
             .filter(|window| state.fullscreen_tab(window.as_str()).is_some())
             .cloned()
             .collect();
+        let now = self.clock_now();
         let step = self
             .bridge
             .lock()
             .media
             .full_screen_pip_hold
-            .note(full_screen_windows, std::time::Instant::now());
+            .note(full_screen_windows, now);
         if step.began && state.settings.auto_picture_in_picture {
             ardia_telemetry::counts::count("auto_pip_held_for_page_full_screen");
         }
@@ -769,6 +746,32 @@ impl AppCoordinator {
         match engine.set_auto_pip(enabled) {
             Ok(()) => self.bridge.lock().media.auto_pip_applied = Some(enabled),
             Err(problem) => log::debug!("the engine didn't take the auto PiP setting: {problem}"),
+        }
+    }
+
+    pub(crate) fn apply_pip_close_pauses_video(
+        &self,
+        pauses: bool,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        if self.bridge.lock().media.pip_close_pauses_video_applied == Some(pauses) {
+            return;
+        }
+        match engine.set_pip_close_pauses_video(pauses) {
+            Ok(()) => self.bridge.lock().media.pip_close_pauses_video_applied = Some(pauses),
+            Err(problem) => {
+                log::debug!("the engine didn't take the PiP close setting: {problem}")
+            }
+        }
+    }
+
+    pub(crate) fn apply_pip_glass(&self, glass: bool, engine: &Arc<dyn BrowserEngine>) {
+        if !Self::SUPPORTS_PIP_GLASS || self.bridge.lock().media.pip_glass_applied == Some(glass) {
+            return;
+        }
+        match engine.set_pip_glass(glass) {
+            Ok(()) => self.bridge.lock().media.pip_glass_applied = Some(glass),
+            Err(problem) => log::debug!("the engine didn't take the PiP glass setting: {problem}"),
         }
     }
 
@@ -860,6 +863,23 @@ mod full_screen_pip_hold_tests {
         );
         let done = hold.note(windows(&[]), left + AUTO_PIP_FULL_SCREEN_TAIL);
         assert!(!done.held && done.recheck_after.is_none());
+    }
+
+    #[test]
+    fn a_delayed_native_exit_gets_a_fresh_hold_after_the_page_left() {
+        let start = Instant::now();
+        let mut hold = FullScreenPipHold::default();
+        hold.note(windows(&["video"]), start);
+        let left = start + AUTO_PIP_FULL_SCREEN_ENTRY;
+        hold.note(Vec::new(), left);
+        let back = left + AUTO_PIP_FULL_SCREEN_TAIL * 2;
+        assert!(!hold.note(Vec::new(), back).held);
+        hold.hold_for(back, AUTO_PIP_FULL_SCREEN_TAIL);
+        let exiting = hold.note(Vec::new(), back);
+        assert!(exiting.held && !exiting.began);
+        assert_eq!(exiting.recheck_after, Some(AUTO_PIP_FULL_SCREEN_TAIL));
+        assert_eq!(hold.note(Vec::new(), back).recheck_after, None);
+        assert!(!hold.note(Vec::new(), back + AUTO_PIP_FULL_SCREEN_TAIL).held);
     }
 
     #[test]

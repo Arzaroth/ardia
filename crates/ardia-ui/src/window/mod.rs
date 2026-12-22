@@ -1,27 +1,56 @@
+pub(crate) mod active_switch;
+mod agent_mark;
 pub mod backdrop;
+pub mod backdrop_fallback;
 pub mod browser_window;
+pub mod caption_buttons;
+pub mod caption_fit;
+pub mod capture;
+mod card_change;
 pub mod chrome;
+pub mod chrome_look;
+pub mod client_frame;
 pub mod command_home;
 pub mod commands;
+mod control_pill_hide;
+pub mod dock_motion;
+pub mod dock_rails;
+pub mod extension_new_tab_keys;
+pub mod file_drop;
 pub mod forget;
+pub mod fresh_tab;
 pub mod frozen_page;
 pub mod full_screen_restore;
 pub mod hover_hold;
+pub(crate) mod keyboard_claim;
 pub mod layout;
+pub mod leaving_key;
 pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
+pub mod ntp_reveal;
+pub mod overlay_layers;
+pub mod overlay_stage;
 pub mod page_full_screen;
 pub mod page_overlays;
 pub mod panes;
 pub mod parts;
 pub mod peek_stage;
+pub mod place_at;
+pub mod preview_hooks;
 pub mod profile_pager;
 pub mod retiring_page;
+pub(crate) mod root_wake;
+pub mod saved_frame;
 pub mod sidebar_peek;
+pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
 pub mod switch_hold;
+pub mod viewport_devtools;
+pub mod viewport_focus;
+pub mod viewport_release;
+pub mod viewports;
 
 use std::collections::HashMap;
 
@@ -75,8 +104,62 @@ pub fn frame_bounds(frame: Option<&Frame>, fallback: [f32; 2], cx: &App) -> Boun
     }
 }
 
+pub const FLATPAK_ID_ENV: &str = "FLATPAK_ID";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowClass {
+    Main,
+    Little,
+    Settings,
+    Import,
+}
+
+impl WindowClass {
+    pub const ALL: [WindowClass; 4] = [
+        WindowClass::Main,
+        WindowClass::Little,
+        WindowClass::Settings,
+        WindowClass::Import,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            WindowClass::Main => "ardia",
+            WindowClass::Little => "ardia-little",
+            WindowClass::Settings => "ardia-settings",
+            WindowClass::Import => "ardia-import",
+        }
+    }
+
+    pub fn app_id_in(self, flatpak_id: Option<&str>) -> String {
+        match (self, sandbox_app_id(flatpak_id)) {
+            (WindowClass::Main, Some(id)) => id.to_owned(),
+            _ => self.name().to_owned(),
+        }
+    }
+
+    pub fn app_id(self) -> String {
+        self.app_id_in(std::env::var(FLATPAK_ID_ENV).ok().as_deref())
+    }
+}
+
+pub fn sandbox_app_id(flatpak_id: Option<&str>) -> Option<&str> {
+    flatpak_id.filter(|id| {
+        !id.is_empty()
+            && id.len() <= 255
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    })
+}
+
+pub fn main_app_id(flatpak_id: Option<&str>) -> String {
+    WindowClass::Main.app_id_in(flatpak_id)
+}
+
 pub struct WindowSpec {
     pub bounds: Bounds<Pixels>,
+    pub class: WindowClass,
     pub title: &'static str,
     pub lights: Point<Pixels>,
     pub min: Size<Pixels>,
@@ -130,6 +213,58 @@ pub fn looks_active_in(window: &gpui::Window, cx: &App) -> bool {
     looks_active(window) || holding_theme_key_look(cx)
 }
 
+pub const fn chrome_background() -> WindowBackgroundAppearance {
+    crate::platform::chrome_background_for(ardia_state::platform::Platform::current())
+}
+
+pub const fn floating_kind() -> gpui::WindowKind {
+    floating_kind_on(ardia_state::shortcuts::Platform::current())
+}
+
+pub const fn floating_kind_on(platform: ardia_state::shortcuts::Platform) -> gpui::WindowKind {
+    crate::platform::floating_kind_for(platform)
+}
+
+pub const WAYLAND_COMPOSITOR: &str = "Wayland";
+
+pub fn little_ardia_kind(child_popup: bool, cx: &App) -> gpui::WindowKind {
+    little_ardia_kind_on(
+        crate::platform::current(cx),
+        cx.compositor_name() == WAYLAND_COMPOSITOR,
+        child_popup,
+    )
+}
+
+pub const fn little_ardia_kind_on(
+    platform: ardia_state::shortcuts::Platform,
+    wayland: bool,
+    child_popup: bool,
+) -> gpui::WindowKind {
+    match platform {
+        ardia_state::shortcuts::Platform::Linux if wayland || child_popup => {
+            gpui::WindowKind::Floating
+        }
+        _ => gpui::WindowKind::Normal,
+    }
+}
+
+pub fn offers_keep_on_top_button(cx: &App) -> bool {
+    offers_keep_on_top_button_on(
+        ardia_state::shortcuts::Platform::current(),
+        cx.compositor_name() == WAYLAND_COMPOSITOR,
+    )
+}
+
+pub const fn offers_keep_on_top_button_on(
+    platform: ardia_state::shortcuts::Platform,
+    wayland: bool,
+) -> bool {
+    match platform {
+        ardia_state::shortcuts::Platform::Mac | ardia_state::shortcuts::Platform::Windows => true,
+        ardia_state::shortcuts::Platform::Linux => !wayland,
+    }
+}
+
 pub fn window_options(spec: WindowSpec) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(spec.bounds)),
@@ -138,7 +273,7 @@ pub fn window_options(spec: WindowSpec) -> WindowOptions {
             appears_transparent: true,
             traffic_light_position: Some(spec.lights),
         }),
-        window_background: WindowBackgroundAppearance::LiquidGlass,
+        window_background: chrome_background(),
         focus: !spec.background,
         show: true,
         is_resizable: spec.resizable,
@@ -146,7 +281,7 @@ pub fn window_options(spec: WindowSpec) -> WindowOptions {
         use_display_p3: false,
         deep_color: spec.deep_color,
         keeps_key_appearance: keeps_key_look(),
-        app_id: Some("dev.ardia.browser".into()),
+        app_id: Some(spec.class.app_id()),
         host_window: spec.host_window,
         ..WindowOptions::default()
     }
@@ -156,14 +291,150 @@ pub fn window_options(spec: WindowSpec) -> WindowOptions {
 mod tests {
     use super::*;
 
+    fn spec(class: WindowClass) -> WindowSpec {
+        WindowSpec {
+            bounds: Bounds::default(),
+            class,
+            title: "Ardia",
+            lights: point(px(18.), px(23.)),
+            min: size(px(500.), px(400.)),
+            background: false,
+            host_window: None,
+            resizable: true,
+            deep_color: false,
+        }
+    }
+
+    #[test]
+    fn windows_advertise_the_desktop_entry_their_package_installs() {
+        assert_eq!(
+            WindowClass::ALL.map(|class| class.app_id_in(None)),
+            ["ardia", "ardia-little", "ardia-settings", "ardia-import"],
+        );
+        assert_eq!(
+            WindowClass::ALL.map(|class| class.app_id_in(Some("dev.ardia.Ardia"))),
+            [
+                "dev.ardia.Ardia",
+                "ardia-little",
+                "ardia-settings",
+                "ardia-import"
+            ],
+        );
+        for unsafe_id in [Some(""), Some("a b;rm"), Some("../x"), None] {
+            assert_eq!(main_app_id(unsafe_id), "ardia");
+        }
+        assert_eq!(main_app_id(Some(&"a".repeat(256))), "ardia");
+    }
+
+    #[test]
+    fn floating_windows_use_each_desktops_own_way_to_stay_in_front() {
+        use ardia_state::shortcuts::Platform;
+        assert_eq!(
+            floating_kind_on(Platform::Linux),
+            gpui::WindowKind::Floating
+        );
+        assert_eq!(floating_kind_on(Platform::Mac), gpui::WindowKind::Normal);
+        assert_eq!(
+            floating_kind_on(Platform::Windows),
+            gpui::WindowKind::Normal
+        );
+        assert_eq!(floating_kind(), floating_kind_on(Platform::current()));
+    }
+
+    #[test]
+    fn little_ardia_is_a_regular_window_that_keep_on_top_can_pin_and_its_popups_are_its_dialogs() {
+        use Platform::{Linux, Mac, Windows};
+        use ardia_state::shortcuts::Platform;
+        use gpui::WindowKind::{Floating, Normal};
+        assert_eq!(little_ardia_kind_on(Linux, false, false), Normal);
+        assert_eq!(
+            little_ardia_kind_on(Linux, false, true),
+            Floating,
+            "an extension or page popup opened from Little Ardia on X11 is a dialog of the window in front, so it never opens behind Little Ardia"
+        );
+        assert_eq!(little_ardia_kind_on(Linux, true, false), Floating);
+        assert_eq!(little_ardia_kind_on(Linux, true, true), Floating);
+        for platform in [Mac, Windows] {
+            for wayland in [false, true] {
+                for child_popup in [false, true] {
+                    assert_eq!(
+                        little_ardia_kind_on(platform, wayland, child_popup),
+                        Normal,
+                        "{platform:?}"
+                    );
+                }
+            }
+        }
+        assert!(offers_keep_on_top_button_on(Windows, false));
+        assert!(offers_keep_on_top_button_on(Linux, false));
+        assert!(
+            !offers_keep_on_top_button_on(Linux, true),
+            "Wayland has no protocol to keep a window above other apps"
+        );
+        assert!(offers_keep_on_top_button_on(Mac, false));
+    }
+
+    #[test]
+    fn window_options_carry_their_window_class_as_the_app_id() {
+        for class in WindowClass::ALL {
+            let app_id = window_options(spec(class)).app_id;
+            assert_eq!(app_id, Some(class.app_id()), "{class:?}");
+            assert_ne!(app_id.as_deref(), Some("dev.ardia.browser"), "{class:?}");
+        }
+    }
+
     #[gpui::test]
     #[cfg(target_os = "macos")]
-    fn browser_windows_draw_in_deep_color_and_settings_windows_do_not(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn browser_windows_enable_deep_color_only_for_the_new_tab_glow(cx: &mut gpui::TestAppContext) {
+        use crate::host::UiHost;
         let browser = crate::tests::support::Browser::open(cx);
         let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
-        assert!(visual.window_deep_color(), "a browser window");
+        visual.run_until_parked();
+        assert!(
+            !visual.window_deep_color(),
+            "a browser window on a normal page stays eight-bit"
+        );
+        let first_tab = browser.active();
+        browser.host.dispatch(ardia_state::Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::NewTab {
+                url: None,
+                ..ardia_state::NewTab::default()
+            },
+        });
+        visual.run_until_parked();
+        assert!(
+            visual.window_deep_color(),
+            "a fresh new tab page switches the window to deep color for its glow"
+        );
+        browser
+            .host
+            .dispatch(ardia_state::Action::ActivateTab { tab: first_tab });
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(crate::window::new_tab_linger::LINGER * 2);
+        visual.run_until_parked();
+        assert!(
+            !visual.window_deep_color(),
+            "leaving the glowing new tab page drops back to eight-bit once nothing glows"
+        );
+        browser.host.dispatch(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+            from_sync: false,
+        });
+        browser.host.dispatch(ardia_state::Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::NewTab {
+                url: None,
+                ..ardia_state::NewTab::default()
+            },
+        });
+        visual.run_until_parked();
+        assert!(
+            !visual.window_deep_color(),
+            "an empty tab under the Command Bar paints no glow, so it stays eight-bit"
+        );
         let little = browser
             .host
             .open_window(ardia_state::windows::WindowKind::LittleArdia, None)
@@ -182,12 +453,18 @@ mod tests {
             })
             .expect("Little Ardia opens");
         let mut visual = gpui::VisualTestContext::from_window(little, cx);
-        assert!(visual.window_deep_color(), "a Little Ardia window");
+        assert!(
+            !visual.window_deep_color(),
+            "a Little Ardia window stays eight-bit"
+        );
         let settings = cx
             .update(|cx| crate::open_settings_window(shared, cx))
             .expect("settings open");
         let mut visual = gpui::VisualTestContext::from_window(settings, cx);
-        assert!(!visual.window_deep_color(), "the settings window");
+        assert!(
+            !visual.window_deep_color(),
+            "the settings window stays eight-bit"
+        );
     }
 
     #[test]

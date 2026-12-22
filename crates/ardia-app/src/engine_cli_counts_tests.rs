@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
+#[cfg(unix)]
 use ardia_state::actions::Action;
+#[cfg(unix)]
 use ardia_state::settings::SettingsPatch;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -11,13 +13,7 @@ use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 use crate::ipc::ControlError;
 
 fn coordinator(setup: impl FnOnce(&MockBrowserEngine)) -> Arc<AppCoordinator> {
-    let store = Arc::new(ardia_state::BrowserStore::in_memory(
-        ardia_state::BrowserState::from_session(
-            ardia_state::persistence::session::SessionData::fresh(
-                ardia_state::persistence::session::LoadOptions::default(),
-            ),
-            1_795_000_000_000,
-        ),
+    let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("clicounts"),
     ));
     let engine = Arc::new(MockBrowserEngine::started());
@@ -59,8 +55,31 @@ fn engine_status(clicks: u64, dom: u64, hit_tests: u64, missed: u64) -> Value {
         "generation": 1,
         "windowlessPages": { "given": 1, "missed": missed },
         "tokenCommands": { "dom": dom, "other": dom / 2 },
-        "pageSignals": { "hitTests": hit_tests, "occluded": hit_tests / 2 },
-        "engineCli": { "clicks": clicks, "settleMs": clicks * 40, "liveSessions": 3 },
+        "pageSignals": {
+            "hitTests": hit_tests,
+            "occluded": hit_tests / 2,
+            "networkReads": clicks,
+            "pageDeltaReads": clicks
+        },
+        "networkRing": {
+            "captured": clicks * 2,
+            "evicted": 0,
+            "reads": clicks,
+            "rings": 1,
+            "slow": clicks / 2,
+            "failed": clicks
+        },
+        "engineCli": {
+            "clicks": clicks,
+            "settleMs": clicks * 40,
+            "liveSessions": 3,
+            "pageDeltas": clicks,
+            "pageDeltasUnchanged": clicks / 2,
+            "screenshotsSom": clicks,
+            "screenshotsUnchanged": clicks / 2,
+            "acts": clicks,
+            "actsNotDelivered": 1
+        },
     })
 }
 
@@ -84,6 +103,14 @@ fn engine_cli_totals_count_their_growth_between_reads_and_restart_from_the_next_
     assert_eq!(count(&grown, "cli_cdp_commands_other"), 4);
     assert_eq!(count(&grown, "cli_page_signal_hit_tests"), 4);
     assert_eq!(count(&grown, "cli_page_signal_occluded"), 2);
+    assert_eq!(count(&grown, "cli_page_signal_network_reads"), 5);
+    assert_eq!(count(&grown, "cli_page_signal_page_delta_reads"), 5);
+    assert_eq!(count(&grown, "cli_network_ring_captured"), 10);
+    assert_eq!(count(&grown, "cli_network_ring_reads"), 5);
+    assert_eq!(count(&grown, "cli_network_ring_failed"), 5);
+    assert_eq!(count(&grown, "cli_engine_page_deltas"), 5);
+    assert_eq!(count(&grown, "cli_engine_screenshots_som"), 5);
+    assert_eq!(count(&grown, "cli_engine_acts"), 5);
     assert_eq!(count(&grown, "windowless_pages_missing_geometry"), 3);
     assert_eq!(count(&grown, "windowless_pages_given_geometry"), 0);
     assert!(!grown.contains_key("cli_engine_live_sessions"));
@@ -161,6 +188,8 @@ fn each_devtools_endpoint_answer_counts_its_old_outcome_once() {
             })
         });
     });
+    app.stop_program_control_now();
+    pump(&app);
     taken();
 
     let refused = ask_for_the_endpoint(&app);

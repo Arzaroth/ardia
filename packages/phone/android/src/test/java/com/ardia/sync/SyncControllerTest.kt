@@ -1,5 +1,10 @@
 package com.ardia.sync
 
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -139,6 +144,29 @@ class SyncControllerTest {
     }
 
     @Test
+    fun aLocalChangeAfterGoingToTheBackgroundFlushesImmediatelyWithoutWaitingForDebounce() {
+        val h = launched()
+        h.controller.appBackgrounded()
+        val before = h.device.syncs
+        h.controller.localDidChange()
+        assertEquals(before + 1, h.device.syncs)
+        assertEquals(1, h.background.flushes)
+        assertEquals(1, h.background.flushesDone)
+        assertEquals(0, h.timers.waiting)
+    }
+
+    @Test
+    fun aFailedLocalChangeAfterGoingToTheBackgroundKeepsTheBackupWorkQueued() {
+        val h = launched()
+        h.controller.appBackgrounded()
+        h.device.nextPhase = SyncPhase.Offline
+        h.controller.localDidChange()
+        assertEquals(1, h.background.flushes)
+        assertEquals(0, h.background.flushesDone)
+        assertEquals(0, h.timers.waiting)
+    }
+
+    @Test
     fun aSlowCycleShowsUpdatingAfterOneSecondAndAFastOneNever() {
         val h = launched()
         val seen = ArrayList<SyncState>()
@@ -167,6 +195,7 @@ class SyncControllerTest {
     fun connectingStartsTheLoopAndAFailedConnectStartsNothing() {
         val h = Harness(enabled = false)
         h.controller.start()
+        h.controller.appForegrounded()
         h.device.connectResult = ConnectResult.Mismatch
         val failed = runBlocking { h.controller.connect("words", SyncFolderPick.Tree("content://tree")) }
         assertEquals(ConnectResult.Mismatch, failed)
@@ -222,6 +251,16 @@ class SyncControllerTest {
         assertEquals(2, h.device.syncs)
         h.timers.advance(15_000)
         assertEquals(3, h.device.syncs)
+    }
+
+    @Test
+    fun aFolderChangeThatFailsWhileSyncRunsStillSyncsTheOldFolderOnce() {
+        val h = Harness()
+        h.controller.start()
+        val before = h.device.syncs
+        h.device.connectResult = ConnectResult.FolderUnavailable
+        assertEquals(ConnectResult.FolderUnavailable, runBlocking { h.controller.changeFolder(SyncFolderPick.Tree("content://gone")) })
+        assertEquals(before + 1, h.device.syncs)
     }
 
     @Test
@@ -335,23 +374,73 @@ class SyncControllerTest {
     }
 
     @Test
+    fun cancellingAQueuedBackgroundRunLeavesTheForegroundReadAlone() {
+        val timers = ManualTimers()
+        val device = FakeDevice()
+        val queue = ArrayDeque<Runnable>()
+        val controller = SyncController(device, timers, RecordingScheduler(), Executor { queue.addLast(it) })
+        controller.start()
+        controller.appForegrounded()
+        while (queue.isNotEmpty()) queue.removeFirst().run()
+
+        device.duringSync = {
+            runBlocking {
+                val waiting = async(start = CoroutineStart.UNDISPATCHED) { controller.backgroundCycle() }
+                waiting.cancel()
+            }
+        }
+        timers.advance(SyncController.CYCLE_INTERVAL_MS)
+        queue.removeFirst().run()
+        assertEquals(0, device.cancelledCoordination)
+        assertEquals(1, timers.waiting)
+
+        device.duringSync = {}
+        while (queue.isNotEmpty()) queue.removeFirst().run()
+        assertFalse("background" in device.calls)
+    }
+
+    @Test
+    fun aCancelledForegroundCycleRearmsTheLoopOnlyWhileItIsWanted() {
+        val h = launched()
+        val afterLaunch = h.device.syncs
+        h.device.duringSync = { throw CancellationException() }
+        h.timers.advance(SyncController.CYCLE_INTERVAL_MS)
+        assertEquals(afterLaunch + 1, h.device.syncs)
+        assertEquals(1, h.timers.waiting)
+
+        h.device.duringSync = {
+            h.controller.close()
+            throw CancellationException()
+        }
+        h.timers.advance(SyncController.CYCLE_INTERVAL_MS)
+        assertEquals(afterLaunch + 2, h.device.syncs)
+        assertEquals(0, h.timers.waiting)
+    }
+
+    @Test
     fun aStoppedBackgroundRunCancelsTheFolderReads() {
         val timers = ManualTimers()
         val device = FakeDevice()
-        val gate = java.util.concurrent.CountDownLatch(1)
-        device.duringSync = { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
         val controller = SyncController(device, timers, RecordingScheduler())
         try {
             controller.start()
+            withTimeoutBlocking { controller.syncNow() }
+            device.duringBackgroundCycle = {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
             runBlocking {
                 val run = async(Dispatchers.Default) { controller.backgroundCycle() }
-                Thread.sleep(100)
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
                 run.cancel()
-                gate.countDown()
+                release.countDown()
             }
             withTimeoutBlocking { controller.syncNow() }
-            assertTrue(device.cancelledCoordination >= 1)
+            assertEquals(1, device.cancelledCoordination)
         } finally {
+            release.countDown()
             controller.close()
         }
     }
@@ -438,5 +527,43 @@ class SyncControllerTest {
         runBlocking { h.controller.syncNow() }
         assertTrue(seen.isEmpty())
         assertFalse(h.controller.isCycleRunning)
+    }
+
+    @Test
+    fun connectingWhileBackgroundedDoesNotStartForegroundPollingUntilResumed() {
+        val h = Harness(enabled = false)
+        h.controller.start()
+        h.controller.appForegrounded()
+        h.controller.appBackgrounded()
+        val result = runBlocking { h.controller.connect("phrase", SyncFolderPick.Tree("content://x")) }
+        assertEquals(ConnectResult.Connected, result)
+        val afterConnect = h.device.syncs
+        h.timers.advance(60_000)
+        assertEquals(afterConnect, h.device.syncs)
+
+        h.controller.appForegrounded()
+        val afterForeground = h.device.syncs
+        assertEquals(afterConnect + 1, afterForeground)
+        h.timers.advance(15_000)
+        assertEquals(afterForeground + 1, h.device.syncs)
+    }
+
+    @Test
+    fun backgroundingDuringConnectDoesNotStartForegroundPolling() {
+        val h = Harness(enabled = false)
+        h.controller.start()
+        h.controller.appForegrounded()
+        h.device.duringConnect = { h.controller.appBackgrounded() }
+        val result = runBlocking { h.controller.connect("phrase", SyncFolderPick.Tree("content://x")) }
+        assertEquals(ConnectResult.Connected, result)
+        val afterConnect = h.device.syncs
+        h.timers.advance(60_000)
+        assertEquals(afterConnect, h.device.syncs)
+
+        h.controller.appForegrounded()
+        val afterForeground = h.device.syncs
+        assertEquals(afterConnect + 1, afterForeground)
+        h.timers.advance(15_000)
+        assertEquals(afterForeground + 1, h.device.syncs)
     }
 }

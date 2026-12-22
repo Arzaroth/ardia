@@ -41,7 +41,9 @@ function relink(root, name, target) {
 }
 
 function fatTable(bytes) {
+  assert.equal(bytes.readUInt32BE(0), 0xcafebabe);
   const count = bytes.readUInt32BE(4);
+  assert.ok(count >= 2, "the fixture must be a universal Mach-O");
   return Array.from({ length: count }, (_, n) => {
     const at = 8 + n * 20;
     return { at, cputype: bytes.readInt32BE(at), cpusubtype: bytes.readUInt32BE(at + 4), offset: bytes.readUInt32BE(at + 8), size: bytes.readUInt32BE(at + 12) };
@@ -127,23 +129,69 @@ test("a universal file's arch table must match its slices", { skip: !onMac && "n
   const good = digest(universal);
   assert.equal(good.status, 0, good.stderr);
   assert.equal(good.stdout.trim().split("\n").length, fatTable(readFileSync(universal)).length);
-  refused(digest(mutated("overlap", (b, t) => b.writeUInt32BE(t[0].offset, t[1].at + 8))), /overlap/);
+  refused(digest(mutated("overlap", (b, t) => {
+    const [first, next] = t.sort((a, b) => a.offset - b.offset);
+    b.writeUInt32BE(next.offset - first.offset + 1, first.at + 12);
+  })), /overlap/);
   refused(digest(mutated("past-end", (b, t) => b.writeUInt32BE(b.length, t[1].at + 12))), /runs past the file/);
-  refused(digest(mutated("cputype", (b, t) => b.writeInt32BE(t[1].cputype, t[0].at))), /cputype|duplicate/);
+  refused(digest(mutated("cputype", (b, t) => b.writeInt32BE(t[0].cputype ^ 1, t[0].at))), /cputype/);
   refused(digest(mutated("subtype", (b, t) => b.writeUInt32BE((t[1].cpusubtype ^ 0x01000000) >>> 0, t[1].at + 4))), /CPU subtype/);
-  refused(digest(mutated("in-table", (b, t) => b.writeUInt32BE(0, t[0].at + 8))), /inside the arch table|overlap/);
-  refused(digest(mutated("misaligned", (b, t) => b.writeUInt32BE(t[2].offset + 4, t[2].at + 8))), /aligned/);
+  refused(digest(mutated("in-table", (b, t) => b.writeUInt32BE(0, t[0].at + 8))), /inside the arch table/);
+  refused(digest(mutated("misaligned", (b, t) => b.writeUInt32BE(t[0].offset + 1, t[0].at + 8))), /aligned/);
   refused(digest(mutated("empty", (b) => b.writeUInt32BE(0, 4))), /no architectures/);
-  refused(digest(mutated("duplicate", (b, t) => b.copy(b, t[2].at, t[1].at, t[1].at + 8))), /twice|CPU subtype/);
+  refused(digest(mutated("duplicate", (b, t) => b.copy(b, t[1].at, t[0].at, t[0].at + 8))), /twice/);
 });
 
 test("signing a universal file again leaves every slice's digest as it was", { skip: !onMac && "needs codesign" }, () => {
   const copy = join(dir, "resigned-true");
   copyFileSync(universal, copy);
   const before = digest(copy);
+  assert.equal(before.status, 0, before.stderr);
   assert.equal(spawnSync("codesign", ["--force", "--sign", "-", "--identifier", "com.ardia.digest-test", copy]).status, 0);
   const after = digest(copy);
   assert.equal(after.status, 0, after.stderr);
   assert.equal(after.stdout, before.stdout);
-  assert.equal(after.stdout.trim().split("\n").length, 3);
+  assert.equal(after.stdout.trim().split("\n").length, fatTable(readFileSync(universal)).length);
+});
+
+function linkeditEnd(path) {
+  const listing = spawnSync("otool", ["-l", path], { encoding: "utf8" }).stdout;
+  const segment = listing.split("Load command").find((command) => /segname __LINKEDIT/.test(command));
+  return Number(segment.match(/fileoff (\d+)/)[1]) + Number(segment.match(/filesize (\d+)/)[1]);
+}
+
+test("signing an unsigned x86_64 binary whose __LINKEDIT ends off a 16-byte boundary keeps its digest", { skip: !onMac && "needs clang and codesign" }, (t) => {
+  const source = join(dir, "unaligned.c");
+  writeFileSync(source, "int f(void) { return 1; }\nint main(void) { return f(); }\n");
+  const unsigned = join(dir, "unaligned-x86_64");
+  const built = spawnSync("xcrun", ["clang", "-arch", "x86_64", "-o", unsigned, source], { encoding: "utf8" });
+  if (built.status !== 0) return t.skip(`clang can't build x86_64: ${built.stderr}`);
+  assert.doesNotMatch(spawnSync("otool", ["-l", unsigned], { encoding: "utf8" }).stdout, /LC_CODE_SIGNATURE/);
+  assert.notEqual(linkeditEnd(unsigned) % 16, 0, "the fixture's __LINKEDIT must end off a 16-byte boundary");
+  const signed = join(dir, "unaligned-x86_64-signed");
+  copyFileSync(unsigned, signed);
+  assert.equal(spawnSync("codesign", ["--force", "--sign", "-", signed]).status, 0);
+  const before = digest(unsigned);
+  const after = digest(signed);
+  assert.equal(before.status, 0, before.stderr);
+  assert.equal(after.status, 0, after.stderr);
+  assert.equal(after.stdout, before.stdout);
+});
+
+test("a different __LINKEDIT still changes the digest once its trailing zeros are set aside", { skip: !onMac && "needs clang" }, (t) => {
+  const source = join(dir, "linkedit-byte.c");
+  writeFileSync(source, "int f(void) { return 1; }\nint main(void) { return f(); }\n");
+  const original = join(dir, "linkedit-byte");
+  const built = spawnSync("xcrun", ["clang", "-arch", "x86_64", "-o", original, source], { encoding: "utf8" });
+  if (built.status !== 0) return t.skip(`clang can't build x86_64: ${built.stderr}`);
+  const segment = spawnSync("otool", ["-l", original], { encoding: "utf8" }).stdout.split("Load command").find((command) => /segname __LINKEDIT/.test(command));
+  const bytes = Buffer.from(readFileSync(original));
+  bytes[Number(segment.match(/fileoff (\d+)/)[1])] ^= 0xff;
+  const flipped = join(dir, "linkedit-byte-flipped");
+  writeFileSync(flipped, bytes);
+  const before = digest(original);
+  const after = digest(flipped);
+  assert.equal(before.status, 0, before.stderr);
+  assert.equal(after.status, 0, after.stderr);
+  assert.notEqual(after.stdout, before.stdout);
 });

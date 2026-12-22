@@ -135,6 +135,17 @@ impl AppCoordinator {
         });
     }
 
+    pub(crate) fn ardia_offers_password_saving(&self, tab: &ardia_state::TabId) -> bool {
+        let state = self.store().snapshot();
+        state.tab(tab.as_str()).is_some_and(|listed| {
+            ardia_ui::settings::extras::ardia_offers_password_saving(
+                self,
+                &state,
+                &listed.profile_id,
+            )
+        })
+    }
+
     pub(crate) fn engine_profile_flags(
         &self,
         profile: &ProfileId,
@@ -188,6 +199,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_profile_loaded(&self, profile: &ProfileId) {
+        if !profile.is_incognito()
+            && let Some(plugins) = self.plugins_v3()
+        {
+            plugins.profiles_changed();
+        }
         let (waited, waiting_new_tab) = {
             let mut bridge = self.bridge.lock();
             let waited = bridge.settings_data.waiting.remove(profile);

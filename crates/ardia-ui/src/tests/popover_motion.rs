@@ -1,16 +1,14 @@
 use std::time::{Duration, Instant};
 
 use ardia_state::windows::Popover;
-use gpui::AppContext as _;
 use gpui::{Quad, TestAppContext};
 
-use super::support::Browser;
+use super::support::{Browser, FRAME, InWindow, send_msg as send};
 use crate::msg::Msg;
 use crate::primitives::appear::SHRUNK;
 use crate::primitives::tokens::{Curve, duration};
 use crate::site::parts::{SITE_PANEL_WIDTH, ZOOM_WIDTH};
 
-const FRAME: Duration = Duration::from_micros(16_667);
 const OPACITY_SLACK: f32 = 0.12;
 const SCALE_SLACK: f32 = 0.008;
 
@@ -42,13 +40,6 @@ pub struct GlassFilm {
     pub name: &'static str,
     pub open: Vec<Shot>,
     pub close: Vec<Shot>,
-}
-
-fn send(browser: &Browser, cx: &mut TestAppContext, msg: Msg) {
-    browser
-        .handle
-        .update(cx, |view, window, cx| view.handle(msg, window, cx))
-        .expect("the window is open");
 }
 
 fn toggle_site_controls(browser: &Browser, cx: &mut TestAppContext) {
@@ -114,7 +105,7 @@ fn sample(quads: &[Quad], width: f32, scale: f32) -> Option<Sample> {
 }
 
 fn capture(browser: &Browser, cx: &mut TestAppContext, width: f32, start: Instant) -> Shot {
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         let at = cx
             .background_executor()
@@ -127,7 +118,6 @@ fn capture(browser: &Browser, cx: &mut TestAppContext, width: f32, start: Instan
             sample: sample(&window.painted_quads(), width, scale),
         }
     })
-    .expect("the window is open")
 }
 
 fn step(cx: &mut TestAppContext) {

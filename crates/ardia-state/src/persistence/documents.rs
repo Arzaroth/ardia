@@ -1,10 +1,8 @@
 use crate::air_traffic::{self, AirTrafficConfig, SourceApp};
 use crate::bookmarks::{BookmarkNode, BookmarkTree};
 use crate::closed::ParkedPins;
-use crate::downloads::{Download, DownloadList};
 use crate::json::{self, Fields};
 use crate::model::Millis;
-use crate::omnibox::bangs::Bangs;
 use crate::omnibox::typed_redirects::{self, TypedRedirects};
 use crate::persistence::{DataDir, Limits, PersistError, version_field, versioned};
 use crate::settings::SettingsPatch;
@@ -13,6 +11,10 @@ use crate::sync::{self, SyncDoc};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod download_history;
+
+pub use download_history::{load_downloads, save_downloads};
 
 pub const DOWNLOADS: &str = "downloads.json";
 pub const DOWNLOADS_VERSION: u64 = 3;
@@ -28,7 +30,6 @@ pub const SHARED_FOLDERS_VERSION: u64 = 1;
 pub const PINS_BACKUP: &str = "pins-backup.json";
 pub const PINS_BACKUP_VERSION: u64 = 1;
 pub const MAX_PIN_BACKUPS: usize = 20;
-pub const BANGS: &str = "bangs.txt";
 pub const CONFIG: &str = "config.json";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +64,133 @@ fn usable(read: DocRead) -> Option<Fields> {
     }
 }
 
+enum VersionCheck {
+    Missing,
+    Usable,
+    Newer,
+    Unusable,
+}
+
+enum VersionProbe {
+    Object(Option<Value>),
+    NotObject,
+}
+
+struct FieldMatch<'a>(&'a str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for FieldMatch<'_> {
+    type Value = bool;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+        struct KeyVisitor<'a>(&'a str);
+
+        impl serde::de::Visitor<'_> for KeyVisitor<'_> {
+            type Value = bool;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object key")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<bool, E> {
+                Ok(value == self.0)
+            }
+        }
+
+        deserializer.deserialize_str(KeyVisitor(self.0))
+    }
+}
+
+struct VersionSeed<'a>(&'a str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for VersionSeed<'_> {
+    type Value = VersionProbe;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<VersionProbe, D::Error> {
+        struct ProbeVisitor<'a>(&'a str);
+
+        impl<'de> serde::de::Visitor<'de> for ProbeVisitor<'_> {
+            type Value = VersionProbe;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON document")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<VersionProbe, E> {
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<VersionProbe, E> {
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<VersionProbe, E> {
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<VersionProbe, E> {
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<VersionProbe, E> {
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<VersionProbe, E> {
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<VersionProbe, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(VersionProbe::NotObject)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<VersionProbe, A::Error> {
+                let mut found = None;
+                while let Some(matched) = map.next_key_seed(FieldMatch(self.0))? {
+                    if matched {
+                        found = Some(map.next_value::<Value>()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(VersionProbe::Object(found))
+            }
+        }
+
+        deserializer.deserialize_any(ProbeVisitor(self.0))
+    }
+}
+
+fn check_versioned(dir: &DataDir, name: &str, field: &str, version: u64) -> VersionCheck {
+    let bytes = match dir.read(name, Limits::DOCUMENT.max_bytes) {
+        Ok(None) => return VersionCheck::Missing,
+        Ok(Some(bytes)) => bytes,
+        Err(_) => return VersionCheck::Unusable,
+    };
+    let probe =
+        match crate::persistence::guard::parse_with(&bytes, Limits::DOCUMENT, VersionSeed(field)) {
+            Ok(probe) => probe,
+            Err(_) => return VersionCheck::Unusable,
+        };
+    let VersionProbe::Object(found) = probe else {
+        return VersionCheck::Unusable;
+    };
+    match version_field(found.as_ref()) {
+        Some(from) if from > version => VersionCheck::Newer,
+        Some(_) => VersionCheck::Usable,
+        None => VersionCheck::Unusable,
+    }
+}
+
 pub fn write_versioned(
     dir: &DataDir,
     name: &str,
@@ -80,47 +208,26 @@ fn write_versioned_sized(
     version: u64,
     value: Value,
 ) -> Result<Option<usize>, PersistError> {
-    match read_versioned(dir, name, field, version) {
-        DocRead::Newer => return Ok(None),
-        DocRead::Unusable(_) => {
+    write_versioned_serializable(dir, name, field, version, &versioned(value, field, version))
+}
+
+fn write_versioned_serializable<T: Serialize>(
+    dir: &DataDir,
+    name: &str,
+    field: &str,
+    version: u64,
+    body: &T,
+) -> Result<Option<usize>, PersistError> {
+    match check_versioned(dir, name, field, version) {
+        VersionCheck::Newer => return Ok(None),
+        VersionCheck::Unusable => {
             dir.keep_aside(name, crate::store::now_ms())?;
         }
-        DocRead::Missing | DocRead::Usable { .. } => {}
+        VersionCheck::Missing | VersionCheck::Usable => {}
     }
-    let bytes =
-        serde_json::to_vec(&versioned(value, field, version)).map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec(body).map_err(std::io::Error::other)?;
     dir.write_atomic(name, &bytes)?;
     Ok(Some(bytes.len()))
-}
-
-pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
-    let found = usable(read_versioned(dir, DOWNLOADS, "version", DOWNLOADS_VERSION));
-    let whole = found
-        .as_ref()
-        .is_none_or(|doc| doc.get("downloads").is_some_and(Value::is_array));
-    let rows = found
-        .and_then(|mut doc| doc.shift_remove("downloads"))
-        .map(|rows| json::take_rows(Some(rows)))
-        .unwrap_or_default();
-    let listed = rows.len();
-    let parsed: Vec<Download> = rows
-        .into_iter()
-        .filter(Download::row_is_valid)
-        .filter_map(|row| serde_json::from_value::<Download>(row).ok())
-        .map(|d| d.saved())
-        .collect();
-    let refused = !whole || parsed.len() < listed;
-    (DownloadList::from_saved(parsed), refused)
-}
-
-pub fn save_downloads(dir: &DataDir, list: &DownloadList) -> Result<Option<usize>, PersistError> {
-    write_versioned_sized(
-        dir,
-        DOWNLOADS,
-        "version",
-        DOWNLOADS_VERSION,
-        serde_json::json!({ "downloads": list.saved() }),
-    )
 }
 
 pub fn load_typed_redirects(dir: &DataDir) -> TypedRedirects {
@@ -253,44 +360,96 @@ pub fn load_bookmarks(dir: &DataDir, now: Millis) -> IndexMap<String, BookmarkTr
         .collect()
 }
 
+struct BookmarkNodes<'a>(&'a BookmarkTree);
+
+impl Serialize for BookmarkNodes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for node in self.0.nodes() {
+            seq.serialize_element(node)?;
+        }
+        seq.end()
+    }
+}
+
+struct BookmarkTreesMap<'a>(&'a IndexMap<&'a str, &'a BookmarkTree>);
+
+impl Serialize for BookmarkTreesMap<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (profile, tree) in self.0 {
+            map.serialize_entry(profile, &BookmarkNodes(tree))?;
+        }
+        map.end()
+    }
+}
+
+struct BookmarksDocument<'a> {
+    trees: &'a IndexMap<&'a str, &'a BookmarkTree>,
+    pending: &'a IndexMap<&'a str, Vec<&'a str>>,
+    pending_keys: &'a IndexMap<&'a str, Vec<&'a str>>,
+    version: u64,
+}
+
+impl Serialize for BookmarksDocument<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len =
+            2 + usize::from(!self.pending.is_empty()) + usize::from(!self.pending_keys.is_empty());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("trees", &BookmarkTreesMap(self.trees))?;
+        if !self.pending.is_empty() {
+            map.serialize_entry("pending", self.pending)?;
+        }
+        if !self.pending_keys.is_empty() {
+            map.serialize_entry("pendingKeys", self.pending_keys)?;
+        }
+        map.serialize_entry("version", &self.version)?;
+        map.end()
+    }
+}
+
 pub fn save_bookmarks<'a>(
     dir: &DataDir,
     trees: impl IntoIterator<Item = (&'a String, &'a BookmarkTree)>,
 ) -> Result<bool, PersistError> {
-    let mut tree_fields: Fields = Fields::new();
-    let mut pending_fields: Fields = Fields::new();
-    let mut key_fields: Fields = Fields::new();
+    let mut tree_fields: IndexMap<&'a str, &'a BookmarkTree> = IndexMap::new();
+    let mut pending_fields: IndexMap<&'a str, Vec<&'a str>> = IndexMap::new();
+    let mut key_fields: IndexMap<&'a str, Vec<&'a str>> = IndexMap::new();
     for (k, t) in trees {
-        tree_fields.insert(k.clone(), t.to_value());
+        let key = k.as_str();
+        tree_fields.insert(key, t);
         if !t.pending_engine().is_empty() {
-            let mut ids: Vec<&str> = t.pending_engine().iter().map(|id| id.as_str()).collect();
+            let mut ids: Vec<&'a str> = t.pending_engine().iter().map(|id| id.as_str()).collect();
             ids.sort_unstable();
-            pending_fields.insert(k.clone(), serde_json::json!(ids));
+            pending_fields.insert(key, ids);
         }
         if !t.pending_engine_keys().is_empty() {
-            let mut ids: Vec<_> = t
+            let mut ids: Vec<&'a str> = t
                 .pending_engine_keys()
                 .iter()
                 .map(|id| id.as_str())
                 .collect();
             ids.sort_unstable();
-            key_fields.insert(k.clone(), serde_json::json!(ids));
+            key_fields.insert(key, ids);
         }
     }
-    let mut body = serde_json::json!({ "trees": tree_fields });
-    if !pending_fields.is_empty() {
-        body["pending"] = Value::Object(pending_fields);
-    }
-    if !key_fields.is_empty() {
-        body["pendingKeys"] = Value::Object(key_fields);
-    }
-    write_versioned(
+    let body = BookmarksDocument {
+        trees: &tree_fields,
+        pending: &pending_fields,
+        pending_keys: &key_fields,
+        version: BOOKMARKS_CACHE_VERSION,
+    };
+    write_versioned_serializable(
         dir,
         BOOKMARKS_CACHE,
         "version",
         BOOKMARKS_CACHE_VERSION,
-        body,
+        &body,
     )
+    .map(|written| written.is_some())
 }
 
 pub fn load_sync(dir: &DataDir) -> SyncDoc {
@@ -476,13 +635,6 @@ pub fn append_pin_backup(dir: &DataDir, backup: PinBackup) -> Result<bool, Persi
     )
 }
 
-pub fn load_bangs(dir: &DataDir) -> Option<Bangs> {
-    let bytes = dir
-        .read(BANGS, crate::omnibox::bangs::MAX_BANG_LIST_BYTES + 1024)
-        .ok()??;
-    Bangs::from_document(std::str::from_utf8(&bytes).ok()?).map(|(_, bangs)| bangs)
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConfigFile {
     pub theme: Option<String>,
@@ -589,6 +741,49 @@ mod tests {
             .unwrap();
         assert_eq!(saved["version"], json!(3));
         assert_eq!(load_downloads(&data).0.len(), 1);
+    }
+
+    #[test]
+    fn engine_history_marks_round_trip_and_older_lists_count_as_legacy() {
+        let (_t, data) = dir();
+        assert!(
+            !load_downloads(&data).0.engine_history_legacy(),
+            "no list: the whole history comes"
+        );
+        data.write_atomic(DOWNLOADS, br#"{"version": 3, "downloads": []}"#)
+            .unwrap();
+        let (mut list, _) = load_downloads(&data);
+        assert!(
+            list.engine_history_legacy(),
+            "a list saved before marks existed"
+        );
+        list.note_engine_listed("/p/Chromium/Default", 12.5);
+        save_downloads(&data, &list).unwrap();
+        let saved = data
+            .read_json(DOWNLOADS, Limits::DOCUMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (&saved["engineListed"], &saved["engineHistoryLegacy"]),
+            (&json!({ "Default": 12.5 }), &json!(true))
+        );
+        save_downloads(&data, &crate::downloads::DownloadList::default()).unwrap();
+        let (fresh, _) = load_downloads(&data);
+        assert!(!fresh.engine_history_legacy() && fresh.engine_listed().is_empty());
+        let mut pending = crate::downloads::DownloadList::default();
+        pending
+            .engine_removals
+            .insert("g".into(), "/p/Chromium/Work".into());
+        save_downloads(&data, &pending).unwrap();
+        let saved = data
+            .read_json(DOWNLOADS, Limits::DOCUMENT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["engineRemovals"], json!({ "g": "/p/Chromium/Work" }));
+        assert_eq!(
+            load_downloads(&data).0.engine_removals(),
+            &pending.engine_removals
+        );
     }
 
     #[test]
@@ -706,5 +901,75 @@ mod tests {
         }
         let backups = load_pin_backups(&data);
         assert_eq!((backups.len(), backups[0].at), (MAX_PIN_BACKUPS, 5));
+    }
+
+    #[test]
+    fn streaming_version_probe_handles_edge_cases() {
+        let (_t, data) = dir();
+        assert!(matches!(
+            check_versioned(&data, BOOKMARKS_CACHE, "version", BOOKMARKS_CACHE_VERSION),
+            VersionCheck::Missing
+        ));
+
+        data.write_atomic(
+            BOOKMARKS_CACHE,
+            br#"{"trees":{},"version":1,"\u0076ersion":99}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            check_versioned(&data, BOOKMARKS_CACHE, "version", BOOKMARKS_CACHE_VERSION),
+            VersionCheck::Newer
+        ));
+        assert!(
+            !write_versioned(
+                &data,
+                BOOKMARKS_CACHE,
+                "version",
+                BOOKMARKS_CACHE_VERSION,
+                json!({"trees": {}}),
+            )
+            .unwrap()
+        );
+
+        data.write_atomic(BOOKMARKS_CACHE, br#"{"version":99,"version":1,"trees":{}}"#)
+            .unwrap();
+        assert!(matches!(
+            check_versioned(&data, BOOKMARKS_CACHE, "version", BOOKMARKS_CACHE_VERSION),
+            VersionCheck::Usable
+        ));
+
+        data.write_atomic(BOOKMARKS_CACHE, br#"{"trees":{}}"#)
+            .unwrap();
+        assert!(matches!(
+            check_versioned(&data, BOOKMARKS_CACHE, "version", BOOKMARKS_CACHE_VERSION),
+            VersionCheck::Usable
+        ));
+
+        for bad in [
+            b"[1, 2, 3]".as_slice(),
+            br#"{"version":1,"trees":{}} trailing"#.as_slice(),
+            br#"{"version":1,"trees":{"#.as_slice(),
+            br#"{"version":"bad","trees":{}}"#.as_slice(),
+        ] {
+            data.write_atomic(BOOKMARKS_CACHE, bad).unwrap();
+            assert!(matches!(
+                check_versioned(&data, BOOKMARKS_CACHE, "version", BOOKMARKS_CACHE_VERSION),
+                VersionCheck::Unusable
+            ));
+        }
+
+        data.write_atomic(BOOKMARKS_CACHE, br#"{"version": 1, "trees": {"#)
+            .unwrap();
+        assert!(
+            write_versioned(
+                &data,
+                BOOKMARKS_CACHE,
+                "version",
+                BOOKMARKS_CACHE_VERSION,
+                json!({"trees": {}}),
+            )
+            .unwrap()
+        );
+        assert_eq!(data.list("bookmarks-cache-unreadable-").len(), 1);
     }
 }

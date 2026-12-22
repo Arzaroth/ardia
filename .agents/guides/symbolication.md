@@ -1,0 +1,121 @@
+# Naming crash and freeze frames
+
+Mac crashes (`$exception` from `native_crash` / `helper_crash`) and `app_freeze` events send their native frames as
+offsets: `Chromium Framework + 0x318e860`, `Ardia + 0x327180`. Each event also lists the UUID of every image it names
+(`crash_images`, `freeze_images`). The dashboard shows a function name instead of the offset wherever that build's
+symbols are published.
+
+## Where a freeze's frames come from
+
+`ardia-profile` samples `app_freeze` stacks on the Mac. `freeze/watch.rs` schedules samples, `freeze/macos.rs` reads
+the main thread and dyld images, and `freeze/walk.rs` follows the frame pointers. `freeze/mod.rs` resolves
+the saved addresses and builds the event signature.
+
+- A watchdog thread wakes when the main run loop goes busy (`runloop.rs` → `freeze::busy_began`) and sleeps until the
+  busy stretch reaches 300 ms, 100 ms before the event floor, because the system may fire its timer late. It then suspends the main thread up to 3 times, 100 ms apart, reads its
+  registers and walks the frame-pointer chain (32 frames at most). It never allocates or locks while the thread is
+  suspended, and it takes no sample with a debugger attached.
+- The stretch's first sample taken after the stretch began is the one the event keeps, on the `Hang` (`stack`),
+  with `samples` (how many of the 3 landed) and `app_active` (`NSApp.isActive` at the 300 ms mark, from
+  `DidBecomeActive`/`DidResignActive`). Those notifications are delivered by the main thread, so a switch made while
+  it is frozen is only seen once it runs again: `app_active` is the state the freeze began in (the last change the
+  main thread handled), not a live read. A freeze the watchdog could not sample (a debugger was attached, every
+  attempt failed, or it only began watching after the freeze did) says `samples: 0` and has no frames, rather than
+  borrowing another freeze's stack.
+- Addresses are turned into `image + offset` when the `Hang` is built, from the image ranges the sampler read from dyld
+  (the `Ardia` executable, `Chromium Framework`, and the dyld shared cache's start address and length). Only `Ardia`
+  and `Chromium Framework` get a UUID in `freeze_images`; a frame in the shared cache is `system + offset` and the
+  cache's UUID goes in `freeze_system_cache`, because the cache's symbols are not ours to publish.
+- `freeze_frames` is one short word per frame, innermost first: `s547c20 C2d442c A327180` is `system + 0x547c20`, then
+  `Chromium Framework + 0x2d442c`, then `Ardia + 0x327180`. Builds up to 0.2.53-nightly.3 sent the outermost first, as
+  objects in the crash reports' shape; every reader takes both. `freeze_late_frames` is the newest sample of a longer
+  freeze, sent when it differs from the first.
+- `wait` says what the main thread was doing at the newest sample and `cause` says which kind of work held it. Both are
+  closed lists in `freeze/cause.rs`, worked out on the reporter thread from the names of the macOS functions between the
+  leaf and our own first frame (`dladdr`). The names stay on the Mac. Linux reads `wait` from
+  `/proc/self/task/<tid>/syscall` and Windows from the system call stub the main thread is stopped in; neither takes a
+  stack, so `cause` is empty there.
+- `main_cpu_pct`, `machine_cpu_pct` and `page_ins` cover the time from the first sample to the freeze's end
+  (`freeze/load.rs`), and are empty when that is under 50 ms. They split a `cpu` leaf whose thread barely ran into
+  `page_in` (reading memory back from disk) and `starved` (every processor busy elsewhere).
+- `signature` is `sig_<hash>` of the thread and the top 3 frames in our own images (UUID and offset, so a rebuild
+  makes a new signature). With no own frame, or no sample, it stays `none_main`.
+
+## How it works
+
+1. **Symbols ship with each build.** Engine CI (via `scripts/publish-engine.sh`) uploads `ArdiaCore-<key:12>-symbols.tar.xz` and
+   `-uuids.txt` to each `engine-<key:12>` release. Since #2396, `scripts/release.sh` does the same for the app
+   (`Ardia-<version>-symbols.tar.xz` and `-uuids.txt` on `v<version>`). See `.agents/guides/releasing-reference.md` › Engines.
+2. **A job names the frames.** `scripts/symbolicate-frames.mjs` runs every hour (`.github/workflows/symbolicate.yml`):
+   - it reads the distinct crash and freeze stacks of the last 14 days (the `reader` ClickHouse user);
+   - for each image UUID it hasn't named, it finds the release whose `-uuids.txt` lists it, downloads that release's
+     symbols archive and unpacks only that image's DWARF file;
+   - it reads the file's Mach-O symbol table and demangles the names (`swift-demangle`, `c++filt`). There is no
+     `atos`, so it runs on Linux;
+   - it writes one row per frame to `sandbox.ardia_frame_symbols`: UUID, offset, image, function, offset inside the
+     function, and source.
+   Maps are cached per UUID (`dist/frame-symbols/maps`, gzipped, with the Actions cache keyed by their content), so a
+   UUID is downloaded once and later offsets only cost a lookup. A frame named from a dSYM is named once. One with no
+   symbols (`none`), outside every named function (`outside`) or named from a match map (`match`) is tried again after a
+   day, so a dSYM published later replaces it.
+3. **The dashboard reads the names.** Errors and Performance › Freezes look up the frames they show in
+   `ardia_frame_symbols` (`apps/dashboard/src/server/frame-symbols.ts`). A named frame reads
+   `MenuTarget.undoOrReopenClosedTab(_:) + 400`. An unnamed one keeps its raw offset. Hover a freeze place to see both.
+   If the table is missing or ClickHouse is down, everything stays raw.
+
+The engine's dSYMs carry function names only (`symbol_level=0`, no line tables), so names have no file and line.
+For file and line in the app's own code, use `scripts/symbolicate-crash.sh` (atos) on a Mac.
+
+## Builds without a dSYM
+
+0.2.47 and 0.2.48 were built and published on a Mac before #2396 landed, and the build artifacts that held their
+archives have expired. No dSYM exists for their `Ardia` binary (`6c57f7df…`, `723e5f9d…`).
+`scripts/symbols/name-stripped-build.mjs` names such a build from the shipped binary, best evidence first:
+
+- **`objc`**: the binary's own Objective-C class tables (`dyld_info -objc`), which give exact names;
+- **`code`**: a function whose code is byte-identical (PC-relative fields masked) to exactly one function in a nearby
+  build that has a dSYM, for example a CI release candidate's `build` artifact (kept 3 days);
+- **`(by position)`**: changed code, named by its slot between two identical neighbours.
+
+On 0.2.47, code matches agreed with the Objective-C names on 3,426 of the 3,427 methods both covered, ignoring category
+labels (`+[ArdiaEarlyWindow pageMoved:]` vs `+[ArdiaEarlyWindow(Pages) pageMoved:]`). The one miss is a method two
+classes implement with byte-identical code, and there the Objective-C name wins. The tool writes a symbol map (source
+`match`); upload it to that version's release as `Ardia-<version>-symbol-map.tsv.gz` and the job picks it up:
+
+```sh
+node scripts/symbols/name-stripped-build.mjs --target <shipped Ardia.app>/Contents/MacOS/Ardia \
+  --sibling <nearby Ardia.xcarchive>/Products/Applications/Ardia.app/Contents/MacOS/Ardia \
+  --dsym <nearby Ardia.xcarchive>/dSYMs/Ardia.app.dSYM/Contents/Resources/DWARF/Ardia \
+  --out Ardia-<version>-symbol-map.tsv.gz
+gh release upload v<version> -R ardia-browser/ardia Ardia-<version>-symbol-map.tsv.gz
+```
+
+Hermes frames stay raw: no Hermes dSYM is published. Older engines (0.2.44 to 0.2.46 and early 0.2.47 nightlies)
+were published without symbols, so their frames stay raw too. `.agents/guides/releasing-reference.md` › Engines explains how to backfill one.
+
+## Running it
+
+```sh
+set -a; . ~/.config/ardia/telemetry.env; set +a
+node scripts/symbolicate-frames.mjs --dry-run              # print what it would store, write nothing
+node scripts/symbolicate-frames.mjs --maps <dir of maps>   # with TRIAGE_CLICKHOUSE_PASSWORD set: write the names
+node scripts/symbolicate-frames.mjs --help
+```
+
+The workflow needs three repository secrets: `TELEMETRY_CLICKHOUSE_URL` (the public ClickHouse HTTPS endpoint, as in
+`~/.config/ardia/telemetry.env`), `TELEMETRY_CLICKHOUSE_READER_PASSWORD` (the `reader` user) and
+`TELEMETRY_CLICKHOUSE_SANDBOX_PASSWORD` (the `sandbox` user, which can only write `sandbox.*`). Until all three are
+set, it logs a notice and does nothing.
+
+The `sandbox` user doesn't have its own password yet. `infra/telemetry/hexclave.deploy.ts` sets
+`CLICKHOUSE_SANDBOX_PASSWORD`, and `infra/dashboard/hexclave.deploy.ts` sets `TRIAGE_CLICKHOUSE_PASSWORD`, both from
+`TELEMETRY_CLICKHOUSE_ADMIN_PASSWORD`. So putting that value into GitHub would hand Actions the admin password. Before
+enabling the workflow:
+1. Create a new Hexclave secret, for example `TELEMETRY_CLICKHOUSE_SANDBOX_PASSWORD`.
+2. Point both of those deploy entries at it (`SECRETS` in `infra/shared.ts`) and deploy telemetry and the dashboard.
+3. Store that same value as the repository secret. The job creates the table itself. Each run's summary lists how many frames it
+named by source and image, and which builds had no symbols.
+
+Tests: `node --test scripts/symbols/symbols.test.mjs`. It covers Mach-O parsing and offset math on generated
+binaries, an end-to-end run against a generated release served by a fake GitHub, and, on macOS, a real clang +
+dsymutil dSYM checked against atos.

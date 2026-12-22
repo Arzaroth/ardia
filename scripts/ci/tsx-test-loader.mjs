@@ -1,14 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createRequire, registerHooks } from "node:module";
+import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
+import { requirePackage } from "../lib/packages.cjs";
 
 globalThis.__DEV__ ??= false;
-
-const fakes = new Map([
-  ["expo-modules-core", new URL("../../apps/browser/src/test-native/expo.ts", import.meta.url).href],
-  ["react-native", new URL("../../apps/browser/src/test-native/reactNative.ts", import.meta.url).href],
-]);
 
 const tsxCache = new URL("../../node_modules/.cache/ardia-test-tsx/", import.meta.url);
 let typescript;
@@ -17,7 +13,7 @@ function transpiledTsx(url) {
   const source = readFileSync(new URL(url), "utf8");
   const cached = new URL(`${createHash("sha1").update(url).update("\0").update(source).digest("hex")}.mjs`, tsxCache);
   if (existsSync(cached)) return readFileSync(cached, "utf8");
-  typescript ??= createRequire(import.meta.url)("typescript");
+  typescript ??= requirePackage("typescript");
   const { outputText } = typescript.transpileModule(source, {
     fileName: fileURLToPath(url),
     compilerOptions: {
@@ -35,7 +31,6 @@ function transpiledTsx(url) {
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (fakes.has(specifier)) return { url: fakes.get(specifier), shortCircuit: true };
     try {
       return next(specifier, context);
     } catch (error) {

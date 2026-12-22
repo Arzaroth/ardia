@@ -81,6 +81,7 @@ unsafe extern "C" {
     pub fn ardia_bridge_check_classes(image: *const c_char) -> *mut c_char;
     pub fn ardia_bridge_engine_started() -> bool;
     pub fn ardia_bridge_reports_profile_acquisition() -> bool;
+    pub fn ardia_bridge_supports_native_display_picker() -> bool;
     pub fn ardia_bridge_set_profile_acquired(
         acquired: Option<unsafe extern "C" fn(user_data_dir: *const c_char) -> i32>,
     );
@@ -91,6 +92,7 @@ unsafe extern "C" {
         shutdown_will_begin: Option<unsafe extern "C" fn(session_ending: bool)>,
     );
     pub fn ardia_bridge_release_confirms(close_anyway: bool, released: *mut u64) -> Status;
+    pub fn ardia_bridge_set_occlusion_preview_delay(seconds: u32);
     pub fn ardia_bridge_run(argc: i32, argv: *const *const c_char, exit_code: *mut i32) -> Status;
     pub fn ardia_bridge_engine_call(json: *const c_char, out_json: *mut *mut c_char) -> Status;
     pub fn ardia_bridge_engine_async(json: *const c_char, request: u64) -> Status;
@@ -123,6 +125,19 @@ unsafe extern "C" {
         out_json: *mut *mut c_char,
     ) -> Status;
     pub fn ardia_bridge_tab_async(tab: u64, json: *const c_char, request: u64) -> Status;
+    pub fn ardia_bridge_capture_copy(frame: u64, json: *const c_char, request: u64) -> Status;
+    pub fn ardia_bridge_capture_copy_image(
+        bytes: *const u8,
+        length: usize,
+        points_width: f64,
+        points_height: f64,
+        job: u64,
+        request: u64,
+    ) -> Status;
+    pub fn ardia_bridge_capture_begin_copy(tab: u64, job: u64) -> Status;
+    pub fn ardia_bridge_capture_cancel_copy(job: u64) -> Status;
+    pub fn ardia_bridge_capture_copy_is_live(job: u64) -> Status;
+    pub fn ardia_bridge_capture_release(frame: u64) -> Status;
     pub fn ardia_bridge_tab_view(tab: u64, which: u32, out_view: *mut *mut c_void) -> Status;
     pub fn ardia_bridge_tab_password(
         tab: u64,
@@ -173,6 +188,7 @@ unsafe extern "C" {
     pub fn ardia_bridge_alert(json: *const c_char, window: *mut c_void, request: u64) -> Status;
     pub fn ardia_bridge_alert_take_away(request: u64) -> Status;
     pub fn ardia_bridge_alert_describe(json: *const c_char, out_json: *mut *mut c_char) -> Status;
+    pub fn ardia_bridge_alert_dismiss(tag: *const c_char) -> Status;
     pub fn ardia_bridge_file_panel(
         json: *const c_char,
         window: *mut c_void,
@@ -187,6 +203,7 @@ unsafe extern "C" {
         height: f64,
     ) -> Status;
     pub fn ardia_bridge_workspace(json: *const c_char, out_json: *mut *mut c_char) -> Status;
+    pub fn ardia_bridge_workspace_open(json: *const c_char, request: u64) -> Status;
     pub fn ardia_bridge_install_app_events(urls: bool, reopen: bool) -> Status;
     pub fn ardia_bridge_ask_before_terminating() -> Status;
     pub fn ardia_bridge_set_terminate_check_seconds(seconds: f64) -> Status;
@@ -197,6 +214,7 @@ unsafe extern "C" {
         title: *const c_char,
     ) -> Status;
     pub fn ardia_bridge_style_browser_window(window: *mut c_void) -> Status;
+    pub fn ardia_bridge_prepare_little_link_window(window: *mut c_void);
     pub fn ardia_bridge_close_foreign_window(window: *mut c_void) -> bool;
     pub fn ardia_bridge_hosted_hooks_install(hooks: *const HostedHookTable) -> Status;
     pub fn ardia_bridge_hosted_hooks_remove(restored: *mut u64) -> Status;

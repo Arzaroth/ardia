@@ -12,16 +12,40 @@ pub const APP_MENU_COMMANDS: &[&str] = &[
     "checkForUpdates",
     "toggleKeepOnTop",
     "undo",
+    "redo",
     "quit",
     "closeWindow",
 ];
 
 pub fn home(command: Command) -> CommandHome {
+    home_on(ardia_state::platform::Platform::current(), command)
+}
+
+pub fn home_on(platform: ardia_state::platform::Platform, command: Command) -> CommandHome {
     use Command::*;
     match command {
-        Quit | ReopenClosedWindow | RestoreClosed | CopyDiagnostics | CopyLastFreeze
-        | VideoTour | ReleaseNotes | TaskManager | CaretBrowsing | EmailPageLocation
-        | MinimizeAll | ArrangeInFront => CommandHome::App,
+        Quit
+        | ReopenClosedWindow
+        | RestoreClosed
+        | CopyDiagnostics
+        | CopyLastFreeze
+        | VideoTour
+        | ReleaseNotes
+        | TaskManager
+        | CaretBrowsing
+        | EmailPageLocation
+        | MinimizeAll
+        | ArrangeInFront
+        | CaptureVisiblePage
+        | CaptureFullPage
+        | SearchWithLittleArdia => CommandHome::App,
+        Undo | Redo
+            if ardia_state::platform::PlatformProfile::for_os(platform)
+                .capabilities
+                .app_handles_undo_redo() =>
+        {
+            CommandHome::App
+        }
         Undo | Redo | Cut | Copy | Paste | PasteAndMatchStyle | SelectAll => CommandHome::Platform,
         NewTab
         | NewWindow
@@ -42,6 +66,7 @@ pub fn home(command: Command) -> CommandHome {
         | FindPrevious
         | HideElement
         | ShowHiddenElements
+        | Capture
         | SetAppearance
         | Reload
         | ForceReload
@@ -94,6 +119,8 @@ pub fn home(command: Command) -> CommandHome {
         | ToggleMute
         | TogglePageEngine
         | ToggleReader
+        | ToggleAdaptiveDarkMode
+        | ToggleAdaptiveDarkModeForSite
         | Downloads
         | MergeAllWindows
         | SwitchProfile
@@ -129,9 +156,12 @@ pub fn home(command: Command) -> CommandHome {
         | ManageExtensions
         | PinExtensions
         | ManagePlugins
+        | PluginInspector
         | Autofill
         | OpenFile
         | SavePage
+        | InstallPageAsApp
+        | OpenInApp
         | PrintWithSystemDialog
         | Stop
         | MoveTabDown
@@ -152,5 +182,9 @@ pub fn home(command: Command) -> CommandHome {
 }
 
 pub fn home_of(id: &str) -> Option<CommandHome> {
-    Command::parse_id(id).map(|(command, _)| home(command))
+    home_of_on(ardia_state::platform::Platform::current(), id)
+}
+
+pub fn home_of_on(platform: ardia_state::platform::Platform, id: &str) -> Option<CommandHome> {
+    Command::parse_id(id).map(|(command, _)| home_on(platform, command))
 }

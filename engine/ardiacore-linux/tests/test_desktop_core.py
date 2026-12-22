@@ -5,12 +5,7 @@ import re
 import subprocess
 import tempfile
 import unittest
-
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
-LINUX = SOURCE / 'ardia/linux'
-REPO = ROOT.parents[1]
+from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE
 
 
 class DesktopCoreTests(unittest.TestCase):
@@ -75,6 +70,15 @@ class DesktopCoreTests(unittest.TestCase):
         self.assertNotIn('getenv', glue)
         self.assertNotIn('base/environment.h', glue)
         self.assertNotIn('getenv', (LINUX / 'ac_linux_desktop_core.cc').read_text())
+
+    def test_the_engine_and_the_gpui_app_agree_on_xdg_settings_desktops_and_link_routers(self):
+        core = (LINUX / 'ac_linux_desktop_core.h').read_text()
+        rust = (REPO / 'crates/ardia-app/src/system_setup/mod.rs').read_text()
+        for cpp_name, rust_name in (('kXdgSettingsDesktops', 'XDG_SETTINGS_DESKTOPS'), ('kLinkRouters', 'LINK_ROUTERS')):
+            cpp_list = re.search(cpp_name + r'\[\] = \{(.*?)\};', core, re.S).group(1)
+            rust_list = re.search(rust_name + r': \[[^=]*\] =\s*\[(.*?)\];', rust, re.S).group(1)
+            self.assertEqual(re.findall(r'"([^"]+)"', cpp_list), re.findall(r'"([^"]+)"', rust_list))
+            self.assertTrue(re.findall(r'"([^"]+)"', cpp_list))
 
     def test_the_packaged_desktop_entry_is_the_one_the_engine_looks_for(self):
         desktop_id = re.search(r'kDesktopId\[\] = "([^"]+)"', (LINUX / 'ac_linux_desktop_core.h').read_text()).group(1)

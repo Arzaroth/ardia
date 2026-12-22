@@ -58,8 +58,8 @@ class LivePageRosterTest {
         val keeper = PageMediaKeeper()
         val roster = LivePageRoster<FakePage>(2) { keeper.kept(now) }
         val pages = List(3) { FakePage().also { page -> roster.register(page, "t$it") } }
-        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 0), now)
-        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 10), now)
+        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = false, startedAt = 0, pausedAt = 0), now)
+        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = false, startedAt = 0, pausedAt = 10), now)
         for (index in 0 until 3) roster.activate("t$index")
         assertEquals(listOf("t0", "t1", "t2"), roster.liveIds)
         now = keeper.nextCheckAt(now)!!
@@ -75,6 +75,19 @@ class LivePageRosterTest {
         val (roster, pages) = roster(limit = 2, count = 3)
         assertTrue(pages.none { it.isLive })
         assertTrue(roster.liveIds.isEmpty())
+    }
+
+    @Test
+    fun primingMakesAPageLiveWithoutReplacingTheMostRecentPage() {
+        val (roster, pages) = roster(limit = 2, count = 3)
+        roster.activate("t0")
+        roster.activate("t1")
+        roster.prime("t2")
+        assertEquals(listOf("t2", "t1"), roster.liveIds)
+        assertEquals("t1", roster.mostRecent)
+        roster.activate("t2")
+        assertEquals("t2", roster.mostRecent)
+        assertEquals(1, pages[2].madeLive)
     }
 
     @Test

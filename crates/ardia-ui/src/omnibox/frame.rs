@@ -4,7 +4,7 @@ pub const PANEL_TEXT_LEFT: f32 = 48.0;
 pub const RIGHT_OF_URL: f32 = 40.0;
 pub const ABOVE_PANE: f32 = 5.5;
 pub const MIN_WIDTH: f32 = 420.0;
-pub const WINDOW_MARGIN: f32 = 12.0;
+pub const WINDOW_MARGIN: f32 = ardia_theme::tokens::space::L;
 pub const DROPDOWN_MIN_WIDTH: f32 = 350.0;
 pub const DROPDOWN_PAST_FIELD: f32 = 137.0;
 pub const CENTRED_TOP_SHARE: f32 = 0.22;
@@ -38,10 +38,11 @@ pub struct Frame {
     pub width: f32,
 }
 
-pub fn url_text_left(insecure: bool) -> f32 {
+pub fn url_text_left_for(insecure: bool, incognito_badge: bool) -> f32 {
     use crate::content::toolbar::{FIELD_TEXT_LEFT, LOCK_GAP, LOCK_LEFT, LOCK_WIDTH};
-    if insecure {
-        LOCK_LEFT + LOCK_WIDTH + LOCK_GAP
+    let icons = usize::from(insecure) + usize::from(incognito_badge);
+    if icons > 0 {
+        LOCK_LEFT + LOCK_WIDTH * (icons as f32) + LOCK_GAP
     } else {
         FIELD_TEXT_LEFT
     }
@@ -56,7 +57,17 @@ fn room(window_width: f32, left: f32, fallback: f32) -> f32 {
 }
 
 pub fn field_frame(anchor: UrlAnchor, insecure: bool, window_width: f32) -> Frame {
-    let left = (anchor.left + url_text_left(insecure) - PANEL_TEXT_LEFT).max(WINDOW_MARGIN);
+    field_frame_for(anchor, insecure, false, window_width)
+}
+
+pub fn field_frame_for(
+    anchor: UrlAnchor,
+    insecure: bool,
+    incognito_badge: bool,
+    window_width: f32,
+) -> Frame {
+    let left = (anchor.left + url_text_left_for(insecure, incognito_badge) - PANEL_TEXT_LEFT)
+        .max(WINDOW_MARGIN);
     let top = (anchor.top - ABOVE_PANE).max(MIN_TOP);
     let covering = anchor.left + anchor.width + RIGHT_OF_URL - left;
     let width = covering
@@ -141,6 +152,10 @@ mod tests {
         assert_eq!(frame.width, 445.0 + 800.0 + 40.0 - 405.0);
         let insecure = field_frame(anchor, true, 1512.0);
         assert_eq!(insecure.left, 445.0 + 29.0 - 48.0);
+        let private_secure = field_frame_for(anchor, false, true, 1512.0);
+        assert_eq!(private_secure.left, 445.0 + 29.0 - 48.0);
+        let private_insecure = field_frame_for(anchor, true, true, 1512.0);
+        assert_eq!(private_insecure.left, 445.0 + 47.0 - 48.0);
         let low = field_frame(
             UrlAnchor {
                 top: 50.0,

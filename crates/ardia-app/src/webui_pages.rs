@@ -52,6 +52,9 @@ pub fn webui_page(url: &str) -> Option<String> {
     let rest = &url[scheme_end + 3..];
     let host_end = segment_end(rest);
     let host = page_name(&rest[..host_end])?;
+    if host.eq_ignore_ascii_case("plugin") {
+        return Some("plugin".into());
+    }
     let second = rest[host_end..]
         .strip_prefix('/')
         .and_then(|after| page_name(&after[..segment_end(after)]));
@@ -67,6 +70,7 @@ fn valid_page_value(page: &str) -> bool {
     let first = parts.next().and_then(page_name);
     let second = parts.next();
     first.is_some()
+        && !(first == Some("plugin") && second.is_some())
         && parts.next().is_none()
         && second.is_none_or(|second| page_name(second).is_some())
         && page.bytes().all(|b| !b.is_ascii_uppercase())
@@ -188,6 +192,26 @@ pub fn keep_recent(samples: &mut Vec<Sample>, now: i64) {
     samples.drain(..drop);
 }
 
+static SETTINGS_PANE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+pub fn settings_shown(pane: Option<&'static str>) {
+    if std::mem::replace(&mut *SETTINGS_PANE.lock(), pane) == pane {
+        return;
+    }
+    let store = SAMPLER
+        .lock()
+        .as_ref()
+        .and_then(|sampler| sampler.store.clone())
+        .and_then(|store| store.upgrade());
+    if let Some(store) = store {
+        page_maybe_changed(&store.snapshot());
+    }
+}
+
+fn settings_page() -> Option<String> {
+    SETTINGS_PANE.lock().map(|pane| format!("settings/{pane}"))
+}
+
 pub fn active_page(state: &BrowserState) -> Option<String> {
     let window = state
         .focus_order
@@ -257,7 +281,7 @@ pub fn start(store: &Arc<BrowserStore>, session_start: i64) {
         .and_then(|value| read_saved(&value))
         .filter(|sample| sample.session_start < session_start);
     let state = store.snapshot();
-    let shown = active_page(&state);
+    let shown = settings_page().or_else(|| active_page(&state));
     let weak = Arc::downgrade(store);
     let watch = store.subscribe(
         Interest::Topics(Topics::TABS | Topics::WINDOWS | Topics::FOCUS | Topics::PROFILES),
@@ -292,13 +316,14 @@ fn state_changed(state: &BrowserState) {
 }
 
 fn page_maybe_changed(state: &BrowserState) {
-    let page = active_page(state);
+    let tab_page = active_page(state);
     let sharing = sharing();
     let wait = {
         let mut guard = SAMPLER.lock();
         let Some(sampler) = guard.as_mut() else {
             return;
         };
+        let page = settings_page().or(tab_page);
         if sampler.shown == page {
             return;
         }
@@ -341,7 +366,7 @@ pub fn record() {
     else {
         return;
     };
-    let page = store
+    let tab_page = store
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
         .and_then(|store| active_page(&store.snapshot()));
@@ -353,6 +378,7 @@ pub fn record() {
         if !ardia_telemetry::still_valid(consent.as_ref()) {
             return;
         }
+        let page = settings_page().or(tab_page);
         let Some(sample) = sampler.take_sample(began, page.as_deref(), now_ms()) else {
             return;
         };
@@ -418,6 +444,11 @@ mod tests {
             Some("settings")
         );
         assert_eq!(webui_page("ardia://history").as_deref(), Some("history"));
+        assert_eq!(
+            webui_page("ardia://PLUGIN/reading/progress").as_deref(),
+            Some("plugin")
+        );
+        assert!(read_pages("plugin/reading@100").is_empty());
         assert_eq!(webui_page("ardia://newtab/").as_deref(), Some("newtab"));
         assert_eq!(
             webui_page("chrome://net-internals#dns").as_deref(),

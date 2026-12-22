@@ -2,14 +2,17 @@ use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageUpdate {
+    pub new_tab_home: Option<Option<crate::new_tab_home::NewTabHome>>,
     pub url: Option<String>,
     pub title: Option<String>,
     pub favicon: Option<Option<String>>,
+    pub favicon_navigation: Option<u64>,
     pub loading: Option<bool>,
     pub progress: Option<f32>,
     pub can_go_back: Option<bool>,
     pub can_go_forward: Option<bool>,
     pub audible: Option<bool>,
+    pub in_use: Option<crate::tab_use::TabUse>,
     pub discarded: Option<bool>,
     pub theme_color: Option<Option<RgbaColor>>,
     pub icon_theme: Option<Option<IconTheme>>,
@@ -21,27 +24,11 @@ pub struct PageUpdate {
     pub requested: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GroupPatch {
-    pub name: Option<String>,
-    pub icon: Option<Option<String>>,
-    pub color: Option<Option<GroupColor>>,
-    pub collapsed: Option<bool>,
-    pub pinned: Option<bool>,
-    pub shown_tab_ids: Option<Vec<TabId>>,
-}
+mod group_patch;
+pub use group_patch::GroupPatch;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ProfilePatch {
-    pub name: Option<String>,
-    pub color: Option<ProfileColor>,
-    pub icon: Option<Option<String>>,
-    pub theme: Option<Option<Arc<ProfileTheme>>>,
-    pub pinned_collapsed: Option<bool>,
-    pub share_top_apps: Option<bool>,
-    pub sync_tabs: Option<bool>,
-    pub password_manager: Option<Option<String>>,
-}
+mod profile_patch;
+pub use profile_patch::ProfilePatch;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewTab {
@@ -52,20 +39,13 @@ pub struct NewTab {
     pub index: Option<usize>,
     pub after: Option<TabId>,
     pub pin: Option<TabPin>,
+    pub group: Option<GroupId>,
+    pub pinned_url: Option<String>,
     pub snapshot: Option<Box<TabSnapshot>>,
     pub require_profile: Option<ProfileId>,
-}
-
-impl NewTab {
-    pub const PROFILE_MOVED: &'static str = "the window shows another profile now";
-
-    pub fn restoring(snapshot: TabSnapshot) -> Self {
-        NewTab {
-            profile: Some(snapshot.profile_id.clone()),
-            snapshot: Some(Box::new(snapshot)),
-            ..NewTab::default()
-        }
-    }
+    pub opens_split: bool,
+    pub container: Option<ContainerId>,
+    pub by_page: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +55,13 @@ pub enum ProfileLane {
     Tile,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupPlace {
+    pub before: Option<TabId>,
+    pub pinned: bool,
+    pub parent: Option<GroupId>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     OpenWindow {
@@ -82,6 +69,11 @@ pub enum Action {
         profile: Option<ProfileId>,
         url: Option<String>,
         frame: Option<Frame>,
+    },
+    OpenBackgroundWindow {
+        kind: WindowKind,
+        profile: ProfileId,
+        url: String,
     },
     CloseWindow {
         window: WindowId,
@@ -112,9 +104,16 @@ pub enum Action {
         window: WindowId,
         peeking: bool,
     },
+    SetLastTabKeepsWindow {
+        keeps: bool,
+    },
     SetTabLayout {
         window: Option<WindowId>,
         layout: TabLayout,
+    },
+    Dock {
+        window: WindowId,
+        op: crate::docks::DockOp,
     },
     SwitchProfile {
         window: WindowId,
@@ -145,8 +144,15 @@ pub enum Action {
     CloseSyncedTabs {
         tabs: Vec<TabId>,
     },
+    CloseTabsClosedElsewhere {
+        tabs: Vec<TabId>,
+    },
     ForgetTabs {
         tabs: Vec<TabId>,
+    },
+    CancelFreshTab {
+        tab: TabId,
+        previous: TabId,
     },
     ReopenClosed {
         window: Option<WindowId>,
@@ -154,6 +160,11 @@ pub enum Action {
     RestoreClosed {
         id: EntryId,
         window: Option<WindowId>,
+    },
+    RestoreLayout {
+        window: WindowId,
+        layout: Box<crate::saved_layout::SavedLayout>,
+        close_others: bool,
     },
     ClearRecentlyClosed {
         window: Option<WindowId>,
@@ -254,6 +265,9 @@ pub enum Action {
     UnloadTopApp {
         tab: TabId,
     },
+    PopOutTopApp {
+        tab: TabId,
+    },
     ForgetPages {
         tabs: Vec<TabId>,
     },
@@ -298,6 +312,10 @@ pub enum Action {
     },
     UntidyTabs {
         tidied: crate::tidy::Tidied,
+    },
+    Rearrange {
+        from: Box<crate::arrangement::Arrangement>,
+        to: Box<crate::arrangement::Arrangement>,
     },
     UndoClear {
         window: WindowId,
@@ -352,6 +370,7 @@ pub enum Action {
         group: GroupId,
         profile: ProfileId,
         background: bool,
+        place: Option<GroupPlace>,
     },
     SplitTabs {
         tabs: Vec<TabId>,
@@ -399,6 +418,10 @@ pub enum Action {
         anchor: TabId,
         side: SplitSide,
     },
+    SplitLinkTab {
+        tab: TabId,
+        page: TabId,
+    },
     MoveGroup {
         group: GroupId,
         before: Option<TabId>,
@@ -422,6 +445,10 @@ pub enum Action {
         pane: TabId,
         tab: TabId,
     },
+    PutTabInPane {
+        pane: TabId,
+        tab: TabId,
+    },
     RemoveEmptySplitPane {
         tab: TabId,
     },
@@ -439,6 +466,13 @@ pub enum Action {
     SetSyncMark {
         mark: String,
     },
+    RememberFolderLooks {
+        looks: Vec<(BookmarkId, FolderLook)>,
+    },
+    ForgetFolderLooks {
+        engine: String,
+        folders: Vec<BookmarkId>,
+    },
     ForgetSyncRetired {
         profiles: Vec<String>,
     },
@@ -453,12 +487,44 @@ pub enum Action {
     DeleteProfile {
         profile: ProfileId,
     },
+    CreateContainer {
+        profile: ProfileId,
+        name: String,
+        color: ColorChoice,
+        icon: Option<String>,
+    },
+    UpdateContainer {
+        profile: ProfileId,
+        container: ContainerId,
+        name: String,
+        color: ColorChoice,
+        icon: Option<String>,
+    },
+    DeleteContainer {
+        profile: ProfileId,
+        container: ContainerId,
+    },
+    OpenInContainer {
+        profile: ProfileId,
+        container: Option<ContainerId>,
+        window: Option<WindowId>,
+        url: Option<String>,
+        new_window: bool,
+    },
+    MoveTabToContainer {
+        tab: TabId,
+        container: Option<ContainerId>,
+    },
     ReorderProfiles {
         order: Vec<ProfileId>,
     },
     UpdateSettings {
         patch: SettingsPatch,
         from_sync: bool,
+    },
+    ApplySyncedSettings {
+        patch: SettingsPatch,
+        choice_revisions: Vec<(String, u64)>,
     },
     InferSettings {
         patch: SettingsPatch,
@@ -499,6 +565,9 @@ pub enum Action {
     PromotePeek {
         window: WindowId,
     },
+    PromotePeekBehind {
+        window: WindowId,
+    },
     PushToast {
         window: WindowId,
         toast: Toast,
@@ -513,10 +582,23 @@ pub enum Action {
     RemoveDownload {
         id: String,
     },
+    NoteEngineDownloadsListed {
+        profile: String,
+        through: f64,
+    },
+    ForgetEngineRemovals {
+        ids: Vec<String>,
+    },
     ClearDownloads {
         window: Option<WindowId>,
     },
     RecordVisit {
+        profile: ProfileId,
+        url: String,
+        title: String,
+        favicon: Option<String>,
+    },
+    UpdateVisit {
         profile: ProfileId,
         url: String,
         title: String,

@@ -28,20 +28,7 @@ pub fn can_move_group(
             return false;
         }
     }
-    let staying: HashSet<GroupId> = parent
-        .map(|p| {
-            let mut chain = groups::ancestors(groups, p.as_str());
-            chain.push(p.clone());
-            chain.into_iter().collect()
-        })
-        .unwrap_or_default();
-    let moving: HashSet<&TabId> = g.tab_ids.iter().collect();
-    groups::ancestors(groups, group.as_str()).iter().all(|a| {
-        staying.contains(a)
-            || groups
-                .get(a)
-                .is_some_and(|ag| ag.tab_ids.iter().any(|t| !moving.contains(t)))
-    })
+    true
 }
 
 impl Tx<'_> {
@@ -55,6 +42,12 @@ impl Tx<'_> {
         let prev = self.s.clone();
         self.move_group_here(group, before, pinned, parent)?;
         self.with_mirrors_unpinned(&prev, group);
+        if self.s.groups.get(group).is_some_and(|g| !g.pinned) {
+            let tree: Vec<GroupId> = std::iter::once(group.clone())
+                .chain(groups::descendants(&self.s.groups, group.as_str()))
+                .collect();
+            self.dissolve_lone_groups(&tree);
+        }
         Ok(())
     }
 
@@ -76,6 +69,9 @@ impl Tx<'_> {
         }
         let parent_group = parent.and_then(|p| was.get(p)).cloned();
         let pinned = parent_group.as_ref().map_or(pinned, |p| p.pinned);
+        if pinned && g.profile_id.is_incognito() {
+            return Err(ActionError::Invalid("incognito groups can't be pinned"));
+        }
         let moving: HashSet<TabId> = g.tab_ids.iter().cloned().collect();
         self.sidebar_moves.extend(g.tab_ids.iter().cloned());
         let staying: HashSet<GroupId> = parent_group
@@ -87,13 +83,22 @@ impl Tx<'_> {
             })
             .unwrap_or_default();
         let mut next = (*was).clone();
-        for a in groups::ancestors(&was, group.as_str()) {
-            if staying.contains(&a) {
+        let ancestors = groups::ancestors(&was, group.as_str());
+        for a in &ancestors {
+            if staying.contains(a) {
                 continue;
             }
-            if let Some(ag) = next.get_mut(&a) {
+            if let Some(ag) = next.get_mut(a) {
                 Arc::make_mut(ag).tab_ids.retain(|t| !moving.contains(t));
             }
+        }
+        let emptied: Vec<GroupId> = ancestors
+            .into_iter()
+            .filter(|a| !staying.contains(a))
+            .filter(|a| next.get(a).is_some_and(|group| group.tab_ids.is_empty()))
+            .collect();
+        for ancestor in emptied {
+            next.shift_remove(&ancestor);
         }
         let moved_ids: Vec<GroupId> = std::iter::once(group.clone())
             .chain(groups::descendants(&was, group.as_str()))

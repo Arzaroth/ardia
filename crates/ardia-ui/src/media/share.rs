@@ -14,21 +14,26 @@ use gpui::{
 
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
-use crate::popovers::panel::{header, pill, pill_with, surface};
-use crate::primitives::a11y::Accessible;
-use crate::primitives::controls::{BadgeTone, Checkbox, Segmented, badge};
+use crate::popovers::panel::{header, pill, primary_pill, surface};
+use crate::primitives::controls::{BadgeTone, ButtonKind, Checkbox, PushButton, Segmented, badge};
 use crate::primitives::favicon::render_favicon;
+use crate::primitives::presence::Presence;
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use crate::window::chrome::Chrome;
+
+mod keys;
+
+pub use keys::picker_key;
 
 pub const WIDTH: f32 = 600.0;
 pub const THUMB_WIDTH: f64 = 320.0;
 pub const ASPECT: f32 = 10.0 / 16.0;
-pub const SELECTED_RING: f32 = 2.0;
 pub const LIST_MAX_HEIGHT: f32 = 360.0;
 pub const SHARE_BAR_HEIGHT: f32 = 38.0;
-pub const SHARE_BAR_SLIDE_MS: f32 = 150.0;
 pub const TAB_PREFIX: &str = "tab:";
+pub const NATIVE_WINDOW_PICK: &str = "window:pick";
+pub const NATIVE_SCREEN_PICK: &str = "screen:pick";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceKind {
@@ -66,6 +71,8 @@ pub struct DisplayRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabShare {
+    pub id: u64,
+    pub switchable: bool,
     pub captured: TabId,
     pub origin: String,
     pub dismissed: HashSet<TabId>,
@@ -243,6 +250,14 @@ struct Card {
     pid: Option<i32>,
 }
 
+fn selected_first(ids: impl Iterator<Item = String>, selected: Option<&str>) -> Vec<String> {
+    let mut ids: Vec<String> = ids.collect();
+    if let Some(at) = selected.and_then(|selected| ids.iter().position(|id| id == selected)) {
+        ids[..=at].rotate_right(1);
+    }
+    ids
+}
+
 fn card_glyph(c: &Chrome, card: &Card, size: f32, frame: f32) -> AnyElement {
     let app_icon = card.pid.and_then(|pid| c.host.app_icon_for_pid(pid, size));
     match (&card.tab, card.kind, app_icon) {
@@ -270,18 +285,12 @@ fn card_glyph(c: &Chrome, card: &Card, size: f32, frame: f32) -> AnyElement {
     }
 }
 
-fn preview_tokens(c: &Chrome) -> (Hsla, Hsla, Hsla) {
-    let shade = |a: f32| {
-        if c.p.dark {
-            Hsla::white().opacity(a)
-        } else {
-            Hsla::black().opacity(a)
-        }
-    };
+fn preview_tokens(c: &Chrome) -> (Hsla, Hsla) {
+    let shade = |a: f32| crate::primitives::theme_bridge::neutral_ink(c.p.dark).opacity(a);
     if c.p.dark {
-        (shade(0.15), shade(0.05), shade(0.14))
+        (shade(0.15), shade(0.05))
     } else {
-        (shade(0.12), shade(0.03), shade(0.08))
+        (shade(0.12), shade(0.03))
     }
 }
 
@@ -295,11 +304,9 @@ fn source_card(
     thumb: Option<Arc<gpui::Image>>,
     selected: bool,
 ) -> AnyElement {
-    let ring = if selected { SELECTED_RING } else { 0.0 };
     let preview_width = width - 2.0 * space::M;
     let preview_height = preview_width * ASPECT;
-    let (border, fill, picked_fill) = preview_tokens(c);
-    let hover = c.p.row_hover;
+    let (border, fill) = preview_tokens(c);
     let select_tab = tab.clone();
     let share_tab = tab.clone();
     let request_select = request.to_owned();
@@ -307,82 +314,89 @@ fn source_card(
     let share_id = card.id.clone();
     let share_host = Arc::clone(c.host);
     let kind = card.kind;
-    div()
-        .id(SharedString::from(format!("share-card:{}", card.id)))
-        .a11y_button(card.title.clone())
-        .aria_selected(selected)
-        .debug_selector({
-            let id = card.id.clone();
-            move || format!("share-card:{id}")
-        })
-        .w(px(width))
-        .p(px(space::M - ring))
-        .rounded(px(radius::tile()))
-        .border(px(ring))
-        .border_color(c.p.form_accent)
-        .when(selected, |this| this.bg(picked_fill))
-        .when(!selected, |this| this.hover(move |s| s.bg(hover)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, _| {
-            if event.click_count() >= 2 {
-                share(
-                    &share_host,
-                    &share_tab,
-                    &request_select,
-                    Some((share_id.clone(), kind)),
-                );
-            } else {
-                with_picker(&select_tab, &request_select, |state| {
-                    let segment = state.segment;
-                    state.picked.insert(segment, id.clone());
-                });
-            }
-            window.refresh();
-        })
-        .child(
-            div()
-                .w(px(preview_width))
-                .h(px(preview_height))
-                .rounded(px(radius::control()))
-                .border(px(0.5))
-                .border_color(border)
-                .bg(fill)
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
-                .map(|this| match thumb {
-                    Some(image) => this.child(
-                        img(image)
-                            .w(px(preview_width))
-                            .h(px(preview_height))
-                            .object_fit(ObjectFit::Cover),
-                    ),
-                    None => this.child(card_glyph(c, &card, 32.0, 28.0)),
-                }),
-        )
-        .child(
-            div()
-                .mt(px(space::S))
-                .flex()
-                .items_center()
-                .gap(px(space::S))
-                .child(card_glyph(c, &card, 16.0, 16.0))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(TypeSize::Small.points()))
-                        .child(SharedString::from(card.title)),
-                )
-                .children(card.badge.map(|text| {
-                    badge(text, c.p)
-                        .tone(BadgeTone::Accent)
-                        .small()
-                        .into_any_element()
-                })),
-        )
-        .into_any_element()
+    crate::primitives::list::ListRow::new(
+        SharedString::from(format!("share-card:{}", card.id)),
+        c.p,
+    )
+    .label(card.title.clone())
+    .selected(selected)
+    .on_press_in(|_, _, cx| cx.stop_propagation())
+    .on_click(move |event, window, cx| {
+        cx.stop_propagation();
+        let target = share_card_chain(&request_select, &share_id);
+        if crate::click_chain::click(&target, event, window) >= 2 {
+            share(
+                &share_host,
+                &share_tab,
+                &request_select,
+                Some((share_id.clone(), kind)),
+            );
+        } else {
+            with_picker(&select_tab, &request_select, |state| {
+                let segment = state.segment;
+                state.picked.insert(segment, id.clone());
+            });
+        }
+        window.refresh();
+    })
+    .debug_selector({
+        let id = card.id.clone();
+        move || format!("share-card:{id}")
+    })
+    .density(crate::primitives::list::ListRowDensity::Card)
+    .w(px(width))
+    .flex_col()
+    .items_stretch()
+    .gap_0()
+    .child(
+        div()
+            .w(px(preview_width))
+            .h(px(preview_height))
+            .rounded(px(radius::badge()))
+            .border(px(0.5))
+            .border_color(border)
+            .bg(fill)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|this| match thumb {
+                Some(image) => this.child(
+                    img(image)
+                        .w(px(preview_width))
+                        .h(px(preview_height))
+                        .rounded(px(radius::badge()))
+                        .object_fit(ObjectFit::Cover),
+                ),
+                None => this.child(card_glyph(c, &card, 32.0, 28.0)),
+            }),
+    )
+    .child(
+        div()
+            .mt(px(space::S))
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .child(card_glyph(c, &card, 16.0, 16.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(TypeSize::Small.points()))
+                    .child(SharedString::from(card.title)),
+            )
+            .children(card.badge.map(|text| {
+                badge(text, c.p)
+                    .tone(BadgeTone::Accent)
+                    .small()
+                    .into_any_element()
+            })),
+    )
+    .into_any_element()
+}
+
+pub(crate) fn share_card_chain(request: &str, card: &str) -> String {
+    format!("share-card:{request}:{card}")
 }
 
 fn share(host: &Arc<dyn UiHost>, tab: &TabId, request: &str, picked: Option<(String, SourceKind)>) {
@@ -390,13 +404,16 @@ fn share(host: &Arc<dyn UiHost>, tab: &TabId, request: &str, picked: Option<(Str
         return;
     };
     let request_info = host.display_request(tab);
-    ardia_telemetry::counts::count(match kind {
-        SourceKind::Tab => "shares_picked_tab",
-        SourceKind::Window => "shares_picked_window",
-        SourceKind::Screen => "shares_picked_screen",
-    });
-    if request_info.as_ref().is_some_and(|r| r.controller) {
-        ardia_telemetry::counts::count("shares_with_capture_controller");
+    let deferred_native = id == NATIVE_WINDOW_PICK || id == NATIVE_SCREEN_PICK;
+    if !deferred_native {
+        ardia_telemetry::counts::count(match kind {
+            SourceKind::Tab => "shares_picked_tab",
+            SourceKind::Window => "shares_picked_window",
+            SourceKind::Screen => "shares_picked_screen",
+        });
+        if request_info.as_ref().is_some_and(|r| r.controller) {
+            ardia_telemetry::counts::count("shares_with_capture_controller");
+        }
     }
     let offer = request_info.and_then(|r| r.audio);
     let audio = audio_offered(Some(kind), offer.as_ref())
@@ -404,57 +421,19 @@ fn share(host: &Arc<dyn UiHost>, tab: &TabId, request: &str, picked: Option<(Str
             state.audio.get(&kind).copied().unwrap_or(false)
         });
     match id.strip_prefix(TAB_PREFIX) {
-        Some(shared) => host.share_tab_with(tab.clone(), TabId::from(shared), audio),
-        None => host.answer_display_request(tab.clone(), Some(id), audio),
+        Some(shared) => host.screen_share_command(crate::host::ScreenShareCommand::ShareTabWith {
+            tab: tab.clone(),
+            request: request.to_owned(),
+            shared: TabId::from(shared),
+            audio,
+        }),
+        None => host.screen_share_command(crate::host::ScreenShareCommand::AnswerRequest {
+            tab: tab.clone(),
+            request: request.to_owned(),
+            source: Some(id),
+            audio,
+        }),
     }
-}
-
-pub fn picker_key(host: &Arc<dyn UiHost>, tab: &TabId, key: &str) -> bool {
-    let Some(request) = host.display_request(tab) else {
-        return false;
-    };
-    let (order, columns, selected) = with_picker(tab, &request.id, |state| {
-        (
-            state.order.clone(),
-            state.columns.max(1),
-            state.picked.get(&state.segment).cloned(),
-        )
-    });
-    let at = selected
-        .as_ref()
-        .and_then(|id| order.iter().position(|(card, _)| card == id));
-    let step = |delta: isize| -> Option<usize> {
-        if order.is_empty() {
-            return None;
-        }
-        Some(match at {
-            None => 0,
-            Some(at) => (at as isize + delta).clamp(0, order.len() as isize - 1) as usize,
-        })
-    };
-    let next = match key {
-        "escape" => {
-            host.answer_display_request(tab.clone(), None, false);
-            return true;
-        }
-        "enter" => {
-            share(host, tab, &request.id, at.map(|i| order[i].clone()));
-            return true;
-        }
-        "left" => step(-1),
-        "right" => step(1),
-        "up" => step(-(columns as isize)),
-        "down" => step(columns as isize),
-        _ => return false,
-    };
-    if let Some(next) = next {
-        let id = order[next].0.clone();
-        with_picker(tab, &request.id, |state| {
-            let segment = state.segment;
-            state.picked.insert(segment, id);
-        });
-    }
-    true
 }
 
 thread_local! {
@@ -471,7 +450,8 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     let (segment, picked, audio_state) = with_picker(tab, &request.id, |s| {
         (s.segment, s.picked.clone(), s.audio.clone())
     });
-    let allowed = segment == Segment::Tabs || c.host.screen_recording_allowed();
+    let native = segment != Segment::Tabs && c.host.native_display_picker(tab);
+    let allowed = segment == Segment::Tabs || native || c.host.screen_recording_allowed();
     if !allowed
         && MISSING_NOTED
             .with(|noted| noted.replace(Some(request.id.clone())))
@@ -480,12 +460,35 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     {
         ardia_telemetry::counts::count("share_picker_screen_recording_missing");
     }
-    let sources = if allowed && segment != Segment::Tabs {
+    let sources = if allowed && segment != Segment::Tabs && !native {
         c.host.display_sources()
     } else {
         Vec::new()
     };
     let cards: Vec<Card> = match segment {
+        Segment::Windows | Segment::Screen if native => {
+            let (id, title, kind) = if segment == Segment::Windows {
+                (
+                    NATIVE_WINDOW_PICK,
+                    crate::i18n::t("Choose a Window…"),
+                    SourceKind::Window,
+                )
+            } else {
+                (
+                    NATIVE_SCREEN_PICK,
+                    crate::i18n::t("Choose a Screen…"),
+                    SourceKind::Screen,
+                )
+            };
+            vec![Card {
+                id: id.into(),
+                title: title.into(),
+                tab: None,
+                badge: None,
+                kind,
+                pid: None,
+            }]
+        }
         Segment::Tabs => shareable_tabs(c, tab)
             .into_iter()
             .map(|t| Card {
@@ -551,14 +554,18 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
         audio_offered(Some(k), request.audio.as_ref())
             && audio_state.get(&k).copied().unwrap_or(false)
     });
-    let thumbs = if segment != Segment::Tabs && allowed {
-        let ids: Vec<String> = cards.iter().map(|card| card.id.clone()).collect();
+    let thumbs = if segment != Segment::Tabs && allowed && !native {
+        let ids = selected_first(
+            cards.iter().map(|card| card.id.clone()),
+            selected.as_deref(),
+        );
         c.host.display_thumbnails(&ids, THUMB_WIDTH, &request.id)
     } else {
         HashMap::new()
     };
     let cancel_host = Arc::clone(c.host);
     let cancel_tab = tab.clone();
+    let cancel_request = request.id.clone();
     let share_host = Arc::clone(c.host);
     let share_tab = tab.clone();
     let share_request = request.id.clone();
@@ -585,22 +592,19 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
                 div()
                     .text_size(px(TypeSize::Small.points()))
                     .text_color(p.text_secondary)
-                    .child("To share a window or your entire screen, turn on Ardia in System Settings › Privacy & Security › Screen Recording, then quit and reopen Ardia."),
+                    .child(crate::i18n::t("To share a window or your entire screen, turn on Ardia in System Settings › Privacy & Security › Screen Recording, then quit and reopen Ardia.")),
             )
             .child(
-                div()
-                    .id("share-open-settings")
-                    .a11y_button("Open System Settings")
-                    .text_size(px(TypeSize::Small.points()))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.accent)
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .on_click(move |_, _, _| {
-                        ardia_telemetry::counts::count("share_picker_screen_recording_asked");
-                        host.request_screen_recording()
-                    })
-                    .child("Open System Settings"),
+                div().flex().child(
+                    div().debug_selector(|| "share-open-settings".into()).child(
+                        PushButton::new("share-open-settings", "Open System Settings", p)
+                            .kind(ButtonKind::Link)
+                            .on_click(move |_, _, _| {
+                                ardia_telemetry::counts::count("share_picker_screen_recording_asked");
+                                host.screen_share_command(crate::host::ScreenShareCommand::RequestRecording)
+                            }),
+                    ),
+                ),
             )
             .into_any_element()
     } else if cards.is_empty() {
@@ -621,11 +625,11 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
             .flex_wrap()
             .gap(px(space::M))
             .children(cards.into_iter().map(|card| {
+                let is = Some(&card.id) == selected.as_ref();
                 let thumb = match &card.tab {
-                    Some(shown) => c.host.tab_preview(&shown.id),
+                    Some(shown) => c.host.tab_preview(&shown.id, is),
                     None => thumbs.get(&card.id).cloned(),
                 };
-                let is = Some(&card.id) == selected.as_ref();
                 source_card(c, tab, &request.id, card, card_w, thumb, is)
             }))
             .into_any_element()
@@ -681,6 +685,7 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
         )
         .child(
             div()
+                .debug_selector(|| "share-segments".into())
                 .px(px(panel::INSET))
                 .mt(px(space::XS))
                 .mb(px(space::M))
@@ -692,7 +697,8 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
                                 "share-segments",
                                 Segment::ALL.iter().position(|s| *s == segment).unwrap_or(0),
                                 p,
-                            ),
+                            )
+                            .label("Share"),
                             |seg, s| seg.option(s.title(), None),
                         )
                         .fill(true)
@@ -726,29 +732,35 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
                     "Cancel",
                     p,
                     move |_, _, _| {
-                        cancel_host.answer_display_request(cancel_tab.clone(), None, false)
+                        cancel_host.screen_share_command(
+                            crate::host::ScreenShareCommand::AnswerRequest {
+                                tab: cancel_tab.clone(),
+                                request: cancel_request.clone(),
+                                source: None,
+                                audio: false,
+                            },
+                        )
                     },
                 )))
                 .child(
-                    div()
-                        .debug_selector(|| "share-confirm".into())
-                        .when(share_pick.is_none(), |this| this.opacity(0.4))
-                        .child(pill_with(
-                            true,
-                            "share-confirm",
-                            "Share",
-                            p,
-                            move |_, _, _| {
+                    div().debug_selector(|| "share-confirm".into()).child(
+                        PushButton::new("share-confirm", "Share", p)
+                            .kind(ButtonKind::Primary)
+                            .disabled(share_pick.is_none())
+                            .on_click(move |_, _, _| {
                                 share(&share_host, &share_tab, &share_request, share_pick.clone())
-                            },
-                        )),
+                            }),
+                    ),
                 ),
         );
+    let left = crate::window::overlay_stage::centred_left(c.layout, page, width);
+    let edge =
+        crate::window::caption_buttons::page_top_clear_of_corner(c.layout, left, width, page.y);
     Some(
         div()
             .absolute()
-            .left(px(page.x + (page.w - width) / 2.0))
-            .top(px(page.y + panel::POPOVER_MARGIN))
+            .left(px(left))
+            .top(px(edge + panel::POPOVER_MARGIN))
             .child(crate::primitives::appear::rise(
                 gpui::ElementId::Name(format!("share-picker-in:{}", request.id).into()),
                 card,
@@ -761,49 +773,21 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     )
 }
 
-thread_local! {
-    static BARS: RefCell<HashMap<String, (bool, std::time::Instant)>> = RefCell::new(HashMap::new());
+crate::window::forget::window_state! {
+    static BARS: HashMap<String, Presence<()>>;
+    static LAST_BAR: HashMap<String, (TabId, TabId, TabShare)>;
 }
 
 pub fn bar_height(window: &str, shown: bool, now: std::time::Instant) -> (f32, bool) {
+    let still = motion_clock::still();
     BARS.with(|bars| {
         let mut bars = bars.borrow_mut();
-        let entry = bars
-            .entry(window.to_owned())
-            .or_insert((shown, now - std::time::Duration::from_secs(1)));
-        if entry.0 != shown {
-            *entry = (shown, now);
-        }
-        let t = (now.saturating_duration_since(entry.1).as_secs_f32() * 1000.0
-            / SHARE_BAR_SLIDE_MS)
-            .clamp(0.0, 1.0);
-        let eased = ardia_theme::motion::ease_out_cubic(f64::from(t)) as f32;
-        let progress = if shown { eased } else { 1.0 - eased };
-        (SHARE_BAR_HEIGHT * progress, t < 1.0)
+        let first_seen = !bars.contains_key(window);
+        let bar = bars.entry(window.to_owned()).or_default();
+        let height = SHARE_BAR_HEIGHT * bar.amount(shown, now, still || first_seen);
+        let bars_moving = bar.running(now) || crate::bookmarks_bar::fit::sliding(window, now);
+        (height, bars_moving)
     })
-}
-
-thread_local! {
-    static LAST_BAR: RefCell<HashMap<String, (TabId, TabId, TabShare)>> = RefCell::new(HashMap::new());
-}
-
-pub(crate) fn forget_window(window: &str) {
-    BARS.with(|bars| crate::window::forget::drop_window_keys(&mut bars.borrow_mut(), window));
-    LAST_BAR.with(|last| crate::window::forget::drop_window_keys(&mut last.borrow_mut(), window));
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
-        (
-            "share::BARS",
-            BARS.with(|bars| crate::window::forget::count_window_keys(&bars.borrow(), window)),
-        ),
-        (
-            "share::LAST_BAR",
-            LAST_BAR.with(|last| crate::window::forget::count_window_keys(&last.borrow(), window)),
-        ),
-    ]
 }
 
 fn share_bar_label(is_shared: bool, host: &str, strong: Hsla) -> gpui::StyledText {
@@ -838,31 +822,44 @@ pub fn share_bar(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     let p = c.p;
     let is_shared = share.captured == *tab;
     let host = display_host(&share.origin);
-    let border = if p.dark {
-        Hsla::white().opacity(0.1)
-    } else {
-        Hsla::black().opacity(0.08)
-    };
+    let border = p.panel_border;
     let action = {
         let host_ref = Arc::clone(c.host);
         let capturer = capturer.clone();
+        let shown = share.clone();
         let tab = tab.clone();
         if is_shared {
             pill("share-stop", "Stop Sharing", p, move |_, _, _| {
-                host_ref.stop_sharing(capturer.clone())
+                host_ref.screen_share_command(crate::host::ScreenShareCommand::StopSharing {
+                    capturer: capturer.clone(),
+                    share: shown.clone(),
+                })
             })
+        } else if share.switchable {
+            div()
+                .debug_selector(|| "share-instead".into())
+                .child(primary_pill(
+                    "share-instead",
+                    "Share This Tab Instead",
+                    p,
+                    move |_, _, _| {
+                        host_ref.screen_share_command(
+                            crate::host::ScreenShareCommand::ShareInstead {
+                                capturer: capturer.clone(),
+                                share: shown.clone(),
+                                tab: tab.clone(),
+                            },
+                        )
+                    },
+                ))
+                .into_any_element()
         } else {
-            pill_with(
-                true,
-                "share-instead",
-                "Share This Tab Instead",
-                p,
-                move |_, _, _| host_ref.share_instead(capturer.clone(), tab.clone()),
-            )
+            div().into_any_element()
         }
     };
     let dismiss_host = Arc::clone(c.host);
     let dismiss_tab = tab.clone();
+    let dismiss_share = share;
     Some(
         div()
             .debug_selector(|| "share-bar".into())
@@ -889,7 +886,9 @@ pub fn share_bar(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
                         9.0,
                         14.0,
                         SymbolWeight::Bold,
-                        gpui::white(),
+                        crate::primitives::theme_bridge::hsla(
+                            ardia_theme::tokens::media::FOREGROUND,
+                        ),
                     )),
             )
             .child(
@@ -904,7 +903,11 @@ pub fn share_bar(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
             )
             .child(action)
             .child(pill("share-dismiss", "Dismiss", p, move |_, _, _| {
-                dismiss_host.dismiss_share_bar(capturer.clone(), dismiss_tab.clone())
+                dismiss_host.screen_share_command(crate::host::ScreenShareCommand::DismissBar {
+                    capturer: capturer.clone(),
+                    share: dismiss_share.clone(),
+                    tab: dismiss_tab.clone(),
+                })
             }))
             .into_any_element(),
     )
@@ -922,6 +925,22 @@ mod tests {
             audio,
             controller: false,
         }
+    }
+
+    #[test]
+    fn the_selected_source_asks_for_its_thumbnail_first() {
+        let ids = || (0..300).map(|i| format!("window:{i}:0"));
+        let ordered = selected_first(ids(), Some("window:280:0"));
+        assert_eq!(ordered.len(), 300);
+        assert_eq!(ordered[0], "window:280:0");
+        assert_eq!(ordered[1], "window:0:0");
+        assert_eq!(ordered[280], "window:279:0");
+        assert_eq!(ordered[281], "window:281:0");
+        assert_eq!(selected_first(ids(), None), ids().collect::<Vec<_>>());
+        assert_eq!(
+            selected_first(ids(), Some("window:gone:0")),
+            ids().collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -976,5 +995,29 @@ mod tests {
         );
         assert!(audio_offered(Some(SourceKind::Window), Some(&offer)));
         assert!(!audio_offered(None, Some(&offer)));
+    }
+
+    #[test]
+    fn window_and_screen_audio_start_unchecked_and_only_tab_audio_starts_checked() {
+        let state = PickerState::fresh("request", &TabId::new("tab"));
+        for (kind, checked) in [
+            (SourceKind::Tab, true),
+            (SourceKind::Screen, false),
+            (SourceKind::Window, false),
+        ] {
+            assert_eq!(state.audio.get(&kind), Some(&checked), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn share_glyphs_draw_without_sf_symbols() {
+        for name in [
+            "display",
+            "macwindow",
+            "rectangle.inset.filled",
+            "rectangle.inset.filled.and.person.filled",
+        ] {
+            crate::icon_picker::symbols::assert_draws_own_bundled_glyph(name);
+        }
     }
 }

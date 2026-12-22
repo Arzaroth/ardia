@@ -14,9 +14,9 @@ Ardia goes under PREFIX/lib/ardia with PREFIX/bin/ardia, its desktop entries
 (the hidden ones name Little Ardia, Settings and Import windows) and icon. The new lib/ardia is copied beside the old one and swapped in with
 renames (one atomic exchange where mv has --exchange), so a running Ardia keeps
 the files it has open and a failed copy leaves the old install whole. Run as root without --destdir, it makes lib/ardia/chrome-sandbox
-setuid root, Chromium's sandbox where user namespaces are unavailable. The polkit policy always goes to DESTDIR/usr/share/polkit-1/actions,
-the only directory polkit reads actions from, whatever the prefix; its update
-action names PREFIX/lib/ardia/ardia-update, and is left out unless every
+setuid root, Chromium's sandbox where user namespaces are unavailable. The polkit
+policy always goes to DESTDIR/usr/share/polkit-1/actions, whatever the prefix.
+Its update action names PREFIX/lib/ardia/ardia-update and is left out unless every
 folder from / down to PREFIX/lib/ardia is owned by root and writable only by
 root (with --destdir: unless PREFIX is /usr), since it runs that helper as
 root without a password.
@@ -55,7 +55,7 @@ if [[ -z "$destdir" && "$(id -u)" != 0 ]]; then
 fi
 
 source_root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-for required in lib/ardia/chrome share/polkit-1/actions/dev.ardia.linux.policy share/applications/ardia.desktop share/apparmor.d/ardia; do
+for required in lib/ardia/ardia share/polkit-1/actions/dev.ardia.linux.policy share/applications/ardia.desktop share/apparmor.d/ardia; do
   if [[ ! -e "$source_root/$required" ]]; then
     echo "install.sh: $source_root is not an extracted Ardia package (missing $required)" >&2
     exit 1
@@ -156,7 +156,7 @@ fi
 install -D -m 0644 "$launcher" "$destdir/usr/share/polkit-1/actions/dev.ardia.linux.policy"
 
 if [[ -z "$destdir" && -e /etc/apparmor.d/abi/4.0 ]]; then
-  sed "s|/usr/lib/ardia/chrome|$prefix/lib/ardia/chrome|" "$source_root/share/apparmor.d/ardia" > "$launcher"
+  sed "s|/usr/lib/ardia/ardia|$prefix/lib/ardia/ardia|" "$source_root/share/apparmor.d/ardia" > "$launcher"
   install -m 0644 "$launcher" /etc/apparmor.d/ardia
   if command -v apparmor_parser >/dev/null && [[ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" == Y ]]; then
     apparmor_parser -r /etc/apparmor.d/ardia

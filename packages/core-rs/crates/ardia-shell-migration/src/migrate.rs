@@ -332,6 +332,38 @@ pub fn check_layout(layout: &Layout) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) struct MigrationLock {
+    file: fs::File,
+}
+
+pub(crate) enum Locking {
+    Held(MigrationLock),
+    Busy,
+    Unsafe,
+    Failed,
+}
+
+impl MigrationLock {
+    pub(crate) fn take(webui: &Root) -> Locking {
+        let file = match webui.dir().open_lock(names::LOCK_NAME) {
+            Ok(file) => file,
+            Err(error) if fsafe::is_unsafe(&error) => return Locking::Unsafe,
+            Err(_) => return Locking::Failed,
+        };
+        match file.try_lock() {
+            Ok(()) => Locking::Held(MigrationLock { file }),
+            Err(fs::TryLockError::WouldBlock) => Locking::Busy,
+            Err(fs::TryLockError::Error(_)) => Locking::Failed,
+        }
+    }
+}
+
+impl Drop for MigrationLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 pub(crate) fn read_report(root: &Root, name: &str) -> Option<Value> {
     match root.dir().read(name, SECRET_FILE_LIMIT).ok()? {
         Fetched::Data(bytes) => serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object),
@@ -425,21 +457,22 @@ pub fn content_tag(bytes: &[u8]) -> String {
     format!("{:016x}", fnv(bytes))
 }
 
+fn prefix_within(text: &str, bytes: usize) -> &str {
+    let mut end = text.len().min(bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 pub fn kept_name(name: &str, tag: &str) -> String {
-    let suffix = format!(".{}.kept", tag.get(..tag.len().min(16)).unwrap_or(tag));
+    let suffix = format!(".{}.kept", prefix_within(tag, 16));
     let full = format!("{name}{suffix}");
-    if full.encode_utf16().count() <= NAME_LIMIT {
+    if full.len() <= NAME_LIMIT {
         return full;
     }
     let tag = format!(".{:016x}{suffix}", fnv(name.as_bytes()));
-    let room = NAME_LIMIT - tag.len();
-    let mut cut = String::new();
-    for c in name.chars() {
-        if cut.encode_utf16().count() + c.len_utf16() > room {
-            break;
-        }
-        cut.push(c);
-    }
+    let cut = prefix_within(name, NAME_LIMIT - tag.len());
     format!("{cut}{tag}")
 }
 
@@ -768,26 +801,19 @@ pub fn migrate(layout: &Layout, sealer: &dyn Sealer, vault: &dyn Vault, faults: 
         return refuse(report, Stage::Layout);
     }
 
-    let lock = match webui.dir().open_lock(names::LOCK_NAME) {
-        Ok(lock) => lock,
-        Err(error) if fsafe::is_unsafe(&error) => return refuse(report, Stage::Lock),
-        Err(_) => {
-            report.failed_stage = Some(Stage::Lock);
-            return finish(report);
-        }
-    };
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
+    let lock = match MigrationLock::take(&webui) {
+        Locking::Held(lock) => lock,
+        Locking::Unsafe => return refuse(report, Stage::Lock),
+        Locking::Busy => {
             report.outcome = Outcome::Busy;
             report.failed_stage = Some(Stage::Lock);
             return finish(report);
         }
-        Err(fs::TryLockError::Error(_)) => {
+        Locking::Failed => {
             report.failed_stage = Some(Stage::Lock);
             return finish(report);
         }
-    }
+    };
 
     if !matches!(webui.dir().entry(names::MARKER_NAME), Ok(Entry::Missing | Entry::File)) {
         return refuse(report, Stage::Marker);

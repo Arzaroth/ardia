@@ -3,35 +3,81 @@ use gpui::{
     Scene, VisualEffectRegion,
 };
 
+type Shown = (
+    Bounds<ScaledPixels>,
+    Option<(Bounds<ScaledPixels>, [[f32; 2]; 3])>,
+);
+
+fn shows((visible, triangle): &Shown, at: &Point<ScaledPixels>) -> bool {
+    visible.contains(at)
+        && triangle.is_none_or(|(bounds, corners)| gpui::triangle_contains(bounds, corners, *at))
+}
+
 pub(super) struct Underlay<'a> {
     scene: &'a Scene,
-    layers: Vec<(DrawOrder, Bounds<ScaledPixels>, f32)>,
+    layers: Vec<(DrawOrder, Shown, f32)>,
     window_base: f32,
 }
 
 impl<'a> Underlay<'a> {
+    pub(super) fn for_layout(scene: &'a Scene, window_base: impl FnOnce() -> f32) -> Self {
+        if scene
+            .liquid_glass_regions
+            .iter()
+            .all(|region| region.alpha >= 1.)
+            && scene
+                .visual_effect_regions
+                .iter()
+                .all(|region| region.alpha >= 1.)
+            && scene.attached_native_views().all(|view| view.opacity >= 1.)
+        {
+            return Self {
+                scene,
+                layers: Vec::new(),
+                window_base: 0.,
+            };
+        }
+        Self::over_window(scene, window_base())
+    }
+
+    pub(super) fn adjusted_glass(&self) -> Option<Vec<LiquidGlassRegion>> {
+        (!self.layers.is_empty()).then(|| self.glass(&self.scene.liquid_glass_regions))
+    }
+
+    pub(super) fn adjusted_effects(&self) -> Option<Vec<VisualEffectRegion>> {
+        (!self.layers.is_empty()).then(|| self.effects(&self.scene.visual_effect_regions))
+    }
+
     pub(super) fn over_window(scene: &'a Scene, window_base: f32) -> Self {
         let mut layers = scene
             .attached_native_views()
             .map(|view| {
                 (
                     view.order,
-                    view.bounds.intersect(&view.content_mask.bounds),
+                    (view.bounds.intersect(&view.content_mask.bounds), None),
                     view.opacity,
                 )
             })
-            .chain(
-                scene
-                    .visual_effect_regions
-                    .iter()
-                    .map(|region| (region.order, region.visible_bounds(), region.alpha)),
-            )
-            .chain(
-                scene
-                    .liquid_glass_regions
-                    .iter()
-                    .map(|region| (region.order, region.visible_bounds(), region.alpha)),
-            )
+            .chain(scene.visual_effect_regions.iter().map(|region| {
+                (
+                    region.order,
+                    (
+                        region.visible_bounds(),
+                        region.triangle.map(|corners| (region.bounds, corners)),
+                    ),
+                    region.alpha,
+                )
+            }))
+            .chain(scene.liquid_glass_regions.iter().map(|region| {
+                (
+                    region.order,
+                    (
+                        region.visible_bounds(),
+                        region.triangle.map(|corners| (region.bounds, corners)),
+                    ),
+                    region.alpha,
+                )
+            }))
             .collect::<Vec<_>>();
         layers.sort_by_key(|(order, ..)| *order);
         Self {
@@ -64,7 +110,7 @@ impl<'a> Underlay<'a> {
             .layers
             .iter()
             .take_while(|(beneath, ..)| *beneath < order)
-            .filter(|(_, bounds, _)| bounds.contains(&center));
+            .filter(|(_, shown, _)| shows(shown, &center));
         if self.window_base <= 0. {
             let kept = natives
                 .map(|(.., opacity)| 1. - unit(*opacity))
@@ -117,9 +163,7 @@ impl<'a> Underlay<'a> {
         regions
             .iter()
             .filter_map(|region| {
-                let (color, under) = self
-                    .scene
-                    .paint_beneath(region.order, region.visible_bounds())?;
+                let (color, under) = self.scene.glass_backing(region)?;
                 Some((region.id, color, under))
             })
             .collect()
@@ -267,6 +311,7 @@ mod tests {
                         style: LiquidGlassStyle::Regular,
                         group_id: None,
                         alpha,
+                        triangle: None,
                     },
                     fallback(alpha),
                 ),
@@ -276,6 +321,7 @@ mod tests {
                         order: 0,
                         bounds: at,
                         content_mask: everywhere().bounds,
+                        continuous: false,
                         corner_radii: Corners::default(),
                         material: VisualEffectMaterial::Sidebar,
                         blending: VisualEffectBlending::WithinWindow,
@@ -284,6 +330,7 @@ mod tests {
                         appearance: BackdropAppearance::System,
                         layers: None,
                         alpha,
+                        triangle: None,
                     },
                     fallback(alpha),
                 ),

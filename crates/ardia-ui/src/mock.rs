@@ -1,11 +1,17 @@
-use std::collections::HashMap;
+mod extensions;
+pub(crate) mod keyboard;
+mod menus;
+
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use ardia_engine::{DownloadCommand, NativeViewHandle, PermissionResult};
+use ardia_engine::{
+    AutofillPromptAction, DownloadCommand, NativeViewHandle, PasswordPromptAction, PermissionResult,
+};
 use ardia_state::ids::IdGen;
+use ardia_state::new_tab_home::NewTabHome;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
-use ardia_state::tabs::FindState;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, BrowserStore, PageUpdate, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
@@ -13,17 +19,37 @@ use gpui::{AnyWindowHandle, Image};
 use parking_lot::Mutex;
 
 use crate::host::{
-    ClearBrowsingData, Confirmation, HostTabView, NativeMenuItem, PageCommand, UiHost,
-    UtilityWindowKind,
+    CastCommand, ClearBrowsingData, Confirmation, HostCommand, HostTabView, ImportCommand,
+    NativeMenuItem, PageCommand, PageEngineCommand, UiHost, UpdateCommand, UtilityWindowKind,
 };
 use crate::host_data::{
-    CastDeviceState, CastPanel, ExtensionItem, ExtensionList, ExtensionPopupView, HostSignal,
-    HostTopics, ImportProgress, ImportStage, StageState, SyncStatus,
+    CastDeviceState, CastPanel, ExtensionInstallView, ExtensionItem, ExtensionList,
+    ExtensionPopupView, HostSignal, HostTopics, ImportProgress, ImportStage, StageState,
+    SyncStatus,
 };
 use crate::pages::reader::ReaderStatus;
 
+mod find;
+mod new_tab;
+
 pub const ZOOM_LEVELS: [f64; 17] = [
-    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+    0.25,
+    1.0 / 3.0,
+    0.5,
+    2.0 / 3.0,
+    0.75,
+    0.8,
+    0.9,
+    1.0,
+    1.1,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+    3.0,
+    4.0,
+    5.0,
 ];
 
 pub fn zoom_after(current: f64, direction: i32) -> f64 {
@@ -46,18 +72,17 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
+    HapticAlignment,
     RaiseWindow(WindowId),
-    WakeOnHover(TabId),
+    Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
     ContentBlocker(crate::site::model::ContentBlockerCommand),
-    AutomaticUpdates(bool),
-    UpdateChannel(crate::host::UpdateChannel),
-    CheckForUpdates,
-    InstallUpdate,
+    Update(UpdateCommand),
     PluginCommand(String, crate::host::PluginCommand),
     TurnPluginOff(String),
+    TurnPluginOn(String),
     RefreshSitePanel(TabId),
     Replace {
         tab: TabId,
@@ -90,6 +115,10 @@ pub enum HostCall {
         tab: TabId,
         factor: f64,
     },
+    ZoomStep {
+        tab: TabId,
+        direction: i32,
+    },
     Find {
         tab: TabId,
         query: String,
@@ -97,15 +126,18 @@ pub enum HostCall {
     },
     StopFinding(TabId),
     DevTools(TabId),
+    DevToolsTool(TabId, crate::host::DevToolsTool),
     DevToolsPanel(TabId, crate::host::DevToolsPanel),
     JumpToSelection(TabId),
     AppCommand {
         window: WindowId,
         command: String,
     },
+    EnterPip(TabId),
     Pip(TabId),
     Cast(TabId),
     Share(TabId),
+    CopyScreenshot(TabId),
     Download {
         id: String,
         command: DownloadCommand,
@@ -118,13 +150,13 @@ pub enum HostCall {
     },
     Password {
         tab: TabId,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
     },
     Autofill {
         tab: TabId,
         prompt: i64,
-        action: String,
+        action: AutofillPromptAction,
     },
     Extension {
         tab: TabId,
@@ -132,6 +164,9 @@ pub enum HostCall {
     },
     LittleToMain(WindowId),
     Utility(UtilityWindowKind),
+    IntroClosed {
+        was_active: bool,
+    },
     Import {
         source: String,
         profile: ProfileId,
@@ -145,6 +180,7 @@ pub enum HostCall {
         pinned: bool,
     },
     CloseExtensionPopup(WindowId),
+    FocusExtensionView(WindowId, ardia_engine::ViewToken),
     RemoveExtension {
         window: WindowId,
         extension: String,
@@ -172,6 +208,7 @@ pub enum HostCall {
     ForgetImportKeys,
     RefreshImportBrowsers,
     OpenFile(WindowId),
+    Dictate,
     Confirm {
         window: WindowId,
         question: Confirmation,
@@ -180,7 +217,14 @@ pub enum HostCall {
         profile: ProfileId,
         request: ClearBrowsingData,
     },
+    ClearContainerData {
+        profile: ProfileId,
+        container: ardia_state::ContainerId,
+    },
     ShowMenu(Vec<NativeMenuItem>),
+    ShowPopover(String),
+    UpdatePopover(String),
+    ClosePopover,
     SetDownloads {
         profiles: Vec<ProfileId>,
         folder: Option<String>,
@@ -192,10 +236,7 @@ pub enum HostCall {
     Trash(String),
     OpenWhenDone(String),
     ToggleReader(TabId),
-    TogglePageEngine(TabId),
-    ResetPageEngine(TabId),
-    OpenPageIn(TabId, ardia_state::model::PageEngine),
-    SetEngineMode(ardia_state::settings::EngineMode),
+    PageEngine(PageEngineCommand),
     PageCommand {
         tab: TabId,
         command: PageCommand,
@@ -205,6 +246,7 @@ pub enum HostCall {
         action: crate::media::session::MediaAction,
     },
     DismissPlayer(TabId),
+    ChooseSidebarPlayer(TabId),
     AnswerDisplay {
         tab: TabId,
         source: Option<String>,
@@ -224,9 +266,49 @@ pub enum HostCall {
     Sharing(bool),
     ProfileSynced(ProfileId, bool),
     ProfileTabsSynced(ProfileId, bool),
+    StartCapture {
+        window: WindowId,
+        tab: TabId,
+    },
+    EndCapture(WindowId),
+    CaptureArea {
+        window: WindowId,
+        frame: u64,
+        area: crate::window::capture::CaptureRect,
+    },
+    CaptureScrolled(WindowId),
+    RefreshCapture(WindowId),
+    CaptureLookup {
+        window: WindowId,
+        ask: u64,
+        point: (f32, f32),
+    },
+    CaptureBlock {
+        window: WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    },
+    StopProgramControl,
+    DismissControlPill,
+    ResolveUnresponsive(TabId, bool),
+    ResolveInstall(String, bool),
+    AnswerHandoff {
+        tab: TabId,
+        id: String,
+        done: bool,
+    },
+    TakeOverHandoff {
+        tab: TabId,
+        id: String,
+    },
+    TakeKeyboardFromPage(gpui::WindowId),
+    FocusPage {
+        tab: TabId,
+    },
 }
 
-type PopupRecord = (String, String, usize, (f32, f32), bool);
+type PopupRecord = (String, String, usize, (f32, f32), Option<f32>, bool);
+type SidePanelRecord = (String, String, Option<Arc<Image>>, usize, u64);
 
 pub struct HookAsk {
     pub id: String,
@@ -244,63 +326,109 @@ pub struct SuggestionAsk {
 pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
-    pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
+    pub program_control_note: Option<String>,
+    pub official_installing: Vec<String>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub app_icon_note: Option<&'static str>,
+    pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
+    pub frozen_tab_pictures: HashMap<TabId, Arc<gpui::Image>>,
     pub live: Option<Arc<ardia_state::live::LiveState>>,
+    #[cfg(test)]
+    pub live_feed: Option<Arc<crate::sidebar::live_folders::LiveFeed>>,
 }
 
 #[derive(Default)]
 struct Recorded {
+    tracks_page_slots: bool,
+    page_views_never_attach: bool,
+    window_corner: Option<crate::host::WindowCorner>,
+    editing_pages: HashMap<TabId, Option<bool>>,
+    page_slots: Vec<(TabId, ardia_engine::Rect)>,
+    page_holes: Vec<(TabId, ardia_engine::PageHole)>,
+    mounted_viewports: HashMap<WindowId, Vec<TabId>>,
+    page_presses: std::collections::HashSet<WindowId>,
+    swipe_lists: Vec<(WindowId, crate::window::swipe_overlay::SwipeList)>,
+    agent_tabs: std::collections::HashSet<TabId>,
+    inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
+    wanted_pictures: Vec<TabId>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
+    media_pips: HashSet<TabId>,
     remembered_pictures: Vec<TabId>,
+    finished_tab_switches: Vec<(WindowId, TabId)>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
+    sidebar_edges: HashMap<WindowId, crate::sidebar::edge_peek::SidebarEdgeSink>,
     calls: Vec<HostCall>,
+    #[cfg(any(test, feature = "preview"))]
+    onboarding_record: Option<crate::host::OnboardingRecord>,
+    #[cfg(test)]
+    new_tab_hooks: new_tab::NewTabHooks,
     report: Option<Arc<crate::report::state::ReportView>>,
     official_plugins: Option<Vec<crate::host::OfficialPlugin>>,
+    official_plugins_calls: usize,
     updater: Option<crate::host::UpdaterState>,
     pending_update: Option<crate::host::PendingUpdate>,
     staged: Staged,
     plugin_details: Vec<crate::host::PluginDetail>,
+    access_disclosures: Vec<crate::plugins::disclosure::AccessDisclosure>,
+    plugin_programs: Vec<crate::plugins::model::PluginPrograms>,
     official_failure: Option<String>,
     site_pages: HashMap<TabId, crate::site::SitePage>,
     site_panels: HashMap<TabId, crate::site::SitePanel>,
     selections: HashMap<TabId, crate::site::model::PageSelection>,
     live_selections: HashMap<TabId, String>,
+    replace_notes: HashMap<TabId, crate::host::ReplaceNote>,
     hook_providers: Vec<ardia_state::omnibox::providers::PluginProvider>,
     hook_lookups: usize,
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    retiring_pages: HashMap<TabId, (usize, bool)>,
+    resize_acks: HashMap<TabId, std::time::Duration>,
     devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
+    #[cfg(test)]
+    devtools_sizes: Vec<[f32; 2]>,
     page_focus_refused: std::collections::HashSet<TabId>,
+    page_focus_asks: Vec<TabId>,
+    keyboard: keyboard::KeyboardHolder,
+    pages_to_refocus: Vec<(WindowId, TabId)>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
+    installs: HashMap<WindowId, ExtensionInstallView>,
+    pin_dialog: Option<WindowId>,
     extensions: Vec<ExtensionItem>,
+    extension_new_tab_page: Option<String>,
+    extension_new_tab_tabs: HashMap<TabId, String>,
     popups: HashMap<WindowId, PopupRecord>,
+    side_panels: HashMap<WindowId, SidePanelRecord>,
     casts: HashMap<TabId, CastPanel>,
     import: Option<ImportProgress>,
     imports: u64,
     sync: SyncStatus,
     browsers: Option<Vec<crate::host_data::ImportBrowser>>,
-    favicons: HashMap<String, Arc<Image>>,
-    page_favicons: HashMap<String, Arc<Image>>,
+    favicons: HashMap<String, Arc<gpui::RenderImage>>,
+    artworks: HashMap<String, Arc<Image>>,
+    page_favicons: HashMap<String, Arc<gpui::RenderImage>>,
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
-    backdrop: Option<Arc<Image>>,
+    backdrop: Option<Arc<gpui::RenderImage>>,
+    retired_backdrops: Vec<Arc<gpui::RenderImage>>,
+    backdrop_warms: Vec<(crate::primitives::favicon::Favicon, bool)>,
     backdrop_asks: Vec<(
         crate::primitives::favicon::Favicon,
         crate::host::PinnedBackdrop,
     )>,
     readers: HashMap<TabId, ReaderStatus>,
+    installed_apps: HashMap<TabId, String>,
     confirm_answer: bool,
     sync_actions: Vec<crate::sync_api::SyncAction>,
     sync_answers: std::collections::VecDeque<crate::sync_api::SyncAnswer>,
@@ -308,12 +436,16 @@ struct Recorded {
     settings_revisions: HashMap<crate::settings::data::SettingsQuery, u64>,
     settings_revision: u64,
     settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
-    menu_pick: Option<Option<String>>,
-    held_menus: Option<Vec<futures::channel::oneshot::Sender<Option<String>>>>,
+    profile_flags: HashMap<ProfileId, crate::host::ProfileFlags>,
+    menus: menus::Menus,
+    popover_events:
+        Option<futures::channel::mpsc::UnboundedSender<crate::native_popover::PopoverEvent>>,
     prompt_answer: Option<Option<String>>,
     arc_themes: Vec<crate::host::ArcThemeChoice>,
     open_when_done: Vec<String>,
     webkit: bool,
+    no_calendar_source: bool,
+    no_global_shortcut: bool,
     engine_switching: bool,
     passkeys_entitled: bool,
     held_covers: Option<Vec<futures::channel::oneshot::Sender<Option<u64>>>>,
@@ -326,20 +458,35 @@ struct Recorded {
     approves_automation: bool,
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
-    live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    capture_shown: Option<crate::window::capture::CaptureShown>,
     #[cfg(test)]
     scrolled_down: std::collections::HashSet<TabId>,
+    native_display_picker: bool,
+    display_sources_calls: usize,
+    display_thumbnails_calls: usize,
 }
 
 pub struct MockUiHost {
     store: Arc<BrowserStore>,
     recorded: Mutex<Recorded>,
     signal: HostSignal,
-    plugins: Mutex<Option<Arc<dyn crate::plugins::PluginHost>>>,
     media: Mutex<crate::media::session::MediaBook>,
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
     unlock_refused: Mutex<bool>,
+    native_popovers: Mutex<bool>,
+}
+
+thread_local! {
+    static HOSTS_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn next_launch_ids() -> IdGen {
+    let made = HOSTS_MADE.with(|made| {
+        made.set(made.get() + 1);
+        made.get()
+    });
+    IdGen::with_launch(format!("mock{made}"))
 }
 
 pub fn fresh_state() -> BrowserState {
@@ -350,21 +497,115 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
-    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+    pub fn native_sidebar_edge(
+        &self,
+        window: &WindowId,
+        event: crate::sidebar::edge_peek::SidebarEdgeEvent,
+    ) -> bool {
+        let sink = self.recorded.lock().sidebar_edges.get(window).cloned();
+        sink.map(|sink| sink(event)).is_some()
+    }
+
+    pub fn enable_page_slots(&self) {
+        self.recorded.lock().tracks_page_slots = true;
+    }
+
+    pub fn enable_viewless_page_slots(&self) {
+        let mut recorded = self.recorded.lock();
+        recorded.tracks_page_slots = true;
+        recorded.page_views_never_attach = true;
+    }
+
+    pub fn mounted_viewports(&self, window: &WindowId) -> Vec<TabId> {
         self.recorded
             .lock()
-            .tab_pictures
-            .insert(tab.clone(), picture);
+            .mounted_viewports
+            .get(window)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
+        self.recorded.lock().page_slots.clone()
+    }
+
+    pub fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
+        self.recorded
+            .lock()
+            .page_holes
+            .iter()
+            .filter(|(cut, _)| cut == tab)
+            .map(|(_, hole)| *hole)
+            .collect()
+    }
+
+    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+        {
+            let mut recorded = self.recorded.lock();
+            let replaced = recorded.tab_pictures.insert(tab.clone(), picture);
+            recorded.retired_tab_pictures.extend(replaced);
+        }
         self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn wanted_pictures(&self) -> Vec<TabId> {
+        self.recorded.lock().wanted_pictures.clone()
+    }
+
+    fn retire_closed_tab_pictures(&self) {
+        let state = self.store.snapshot();
+        let mut recorded = self.recorded.lock();
+        let closed: Vec<TabId> = recorded
+            .tab_pictures
+            .keys()
+            .filter(|tab| state.tab(tab.as_str()).is_none())
+            .cloned()
+            .collect();
+        for tab in closed {
+            let retired = recorded.tab_pictures.remove(&tab);
+            recorded.retired_tab_pictures.extend(retired);
+        }
+    }
+
+    pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
+        self.recorded.lock().capture_shown = shown;
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    pub fn answer_capture_lookup(&self, lookup: crate::window::capture::CaptureLookup) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.lookup = Some(lookup);
+        }
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    fn close_capture(&self, call: HostCall) {
+        {
+            let mut recorded = self.recorded.lock();
+            recorded.capture_shown = None;
+            recorded.calls.push(call);
+        }
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
     pub fn remembered_pictures(&self) -> Vec<TabId> {
         self.recorded.lock().remembered_pictures.clone()
     }
 
+    pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
+        std::mem::take(&mut self.recorded.lock().finished_tab_switches)
+    }
+
     pub fn close_menu(&self, keys_up: bool) {
-        self.recorded.lock().switcher_keys_up = keys_up;
+        let mut recorded = self.recorded.lock();
+        recorded.switcher_keys_up = keys_up;
+        recorded.menus.native_menu_open = false;
+        drop(recorded);
         self.signal.emit(HostTopics::MENU_CLOSED);
+    }
+
+    pub fn set_native_menu_open(&self, open: bool) {
+        self.recorded.lock().menus.native_menu_open = open;
     }
 
     pub fn note_launch(&self) {
@@ -383,10 +624,6 @@ impl MockUiHost {
         self.signal.emit(HostTopics::PAGE);
     }
 
-    pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
-        self.recorded.lock().live_pointer = at;
-    }
-
     pub fn set_settings_value(
         &self,
         query: crate::settings::data::SettingsQuery,
@@ -397,6 +634,10 @@ impl MockUiHost {
         let revision = recorded.settings_revision;
         recorded.settings_revisions.insert(query.clone(), revision);
         recorded.settings_values.insert(query, value);
+    }
+
+    pub fn set_profile_flags(&self, profile: ProfileId, flags: crate::host::ProfileFlags) {
+        self.recorded.lock().profile_flags.insert(profile, flags);
     }
 
     pub fn reply_to_settings(&self, variant: &str, value: serde_json::Value) {
@@ -483,11 +724,11 @@ impl MockUiHost {
                 ..Recorded::default()
             }),
             signal: HostSignal::new(),
-            plugins: Mutex::new(None),
             media: Mutex::new(crate::media::session::MediaBook::default()),
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
             unlock_refused: Mutex::new(false),
+            native_popovers: Mutex::new(false),
         })
     }
 
@@ -498,6 +739,19 @@ impl MockUiHost {
     pub fn set_display_request(&self, tab: &TabId, request: crate::media::share::DisplayRequest) {
         self.display.lock().insert(tab.clone(), request);
         self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
+    pub fn set_native_display_picker(&self, enabled: bool) {
+        self.recorded.lock().native_display_picker = enabled;
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
+    pub fn display_sources_calls(&self) -> usize {
+        self.recorded.lock().display_sources_calls
+    }
+
+    pub fn display_thumbnails_calls(&self) -> usize {
+        self.recorded.lock().display_thumbnails_calls
     }
 
     pub fn set_share_bar(
@@ -512,11 +766,25 @@ impl MockUiHost {
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
+    pub fn clear_share_bar(&self, tab: &TabId) {
+        self.shares.lock().remove(tab);
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
     pub fn set_media_access(&self, tab: &TabId, access: crate::host_data::MediaCapture) {
         self.recorded
             .lock()
             .media_access
             .insert(tab.clone(), access);
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
+    pub fn set_media_pip_open(&self, tab: &TabId, open: bool) {
+        if open {
+            self.recorded.lock().media_pips.insert(tab.clone());
+        } else {
+            self.recorded.lock().media_pips.remove(tab);
+        }
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
@@ -553,25 +821,42 @@ impl MockUiHost {
         self.recorded.lock().plugin_details = details;
     }
 
+    pub fn set_plugin_programs(&self, programs: Vec<crate::plugins::model::PluginPrograms>) {
+        self.recorded.lock().plugin_programs = programs;
+    }
+
+    pub fn set_access_disclosures(
+        &self,
+        disclosures: Vec<crate::plugins::disclosure::AccessDisclosure>,
+    ) {
+        self.recorded.lock().access_disclosures = disclosures;
+    }
+
     pub fn set_official_plugins(
         &self,
         plugins: Option<Vec<crate::host::OfficialPlugin>>,
         failure: Option<String>,
     ) {
-        let mut recorded = self.recorded.lock();
-        recorded.official_plugins = plugins;
-        recorded.official_failure = failure;
+        {
+            let mut recorded = self.recorded.lock();
+            recorded.official_plugins = plugins;
+            recorded.official_failure = failure;
+        }
+        self.signal.emit(crate::host_data::HostTopics::PLUGINS);
     }
 
-    pub fn set_plugins(&self, plugins: Option<Arc<dyn crate::plugins::PluginHost>>) {
-        *self.plugins.lock() = plugins;
-        self.signal.emit(crate::host_data::HostTopics::PLUGINS);
+    pub fn official_plugins_calls(&self) -> usize {
+        self.recorded.lock().official_plugins_calls
+    }
+
+    pub fn reset_official_plugins_calls(&self) {
+        self.recorded.lock().official_plugins_calls = 0;
     }
 
     pub fn fresh() -> Arc<Self> {
         Self::new(Arc::new(BrowserStore::in_memory(
             fresh_state(),
-            IdGen::with_launch("mock"),
+            next_launch_ids(),
         )))
     }
 
@@ -582,8 +867,35 @@ impl MockUiHost {
         recorded.passkeys_entitled = passkeys_entitled;
     }
 
+    pub fn set_calendar_source(&self, offered: bool) {
+        self.recorded.lock().no_calendar_source = !offered;
+    }
+
+    pub fn set_global_shortcut(&self, offered: bool) {
+        self.recorded.lock().no_global_shortcut = !offered;
+    }
+
     pub fn set_live(&self, live: ardia_state::live::LiveState) {
         self.stage(|staged| staged.live = Some(Arc::new(live)));
+    }
+
+    pub fn sync_live(&self, live: ardia_state::live::LiveState) {
+        self.recorded.lock().staged.live = Some(Arc::new(live));
+        self.signal.emit(crate::host_data::HostTopics::PEOPLE);
+    }
+
+    #[cfg(test)]
+    pub fn set_live_folder(
+        &self,
+        folder: crate::sidebar::live_folders::rows::Folder,
+        data: crate::sidebar::live_folders::rows::FolderData,
+    ) {
+        self.stage(|staged| {
+            staged.live_feed = Some(Arc::new(crate::sidebar::live_folders::LiveFeed {
+                folders: vec![(folder, data)],
+                ..Default::default()
+            }));
+        });
     }
 
     pub fn calls(&self) -> Vec<HostCall> {
@@ -592,10 +904,6 @@ impl MockUiHost {
 
     pub fn take_calls(&self) -> Vec<HostCall> {
         std::mem::take(&mut self.recorded.lock().calls)
-    }
-
-    pub fn set_find_matches(&self, count: u32) {
-        self.recorded.lock().find_matches = count;
     }
 
     pub fn set_icon_theme(&self, tab: TabId, theme: IconTheme) {
@@ -643,6 +951,17 @@ impl MockUiHost {
         self.recorded.lock().before_covers_settle = Some(Box::new(run));
     }
 
+    pub fn set_page_editing_text(&self, tab: &TabId, editing: Option<bool>) {
+        self.recorded
+            .lock()
+            .editing_pages
+            .insert(tab.clone(), editing);
+    }
+
+    pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
+        self.recorded.lock().window_corner = corner;
+    }
+
     pub fn set_native_views(
         &self,
         tab: TabId,
@@ -652,6 +971,22 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_retiring_page(&self, tab: TabId, view: NativeViewHandle, above: bool) {
+        self.recorded
+            .lock()
+            .retiring_pages
+            .insert(tab, (view.as_ptr() as usize, above));
+    }
+
+    pub fn set_resize_ack_latency(&self, tab: TabId, latency: Option<std::time::Duration>) {
+        let mut recorded = self.recorded.lock();
+        match latency {
+            Some(latency) => recorded.resize_acks.insert(tab, latency),
+            None => recorded.resize_acks.remove(&tab),
+        };
     }
 
     pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
@@ -672,10 +1007,29 @@ impl MockUiHost {
 
     pub fn set_page_overlay(&self, tab: TabId, overlay: crate::window::page_overlays::PageOverlay) {
         self.recorded.lock().page_overlays.insert(tab, overlay);
+        self.signal.emit(HostTopics::PAGE);
+    }
+
+    pub fn set_agent_holds(&self, tab: TabId, held: bool) {
+        if held {
+            self.recorded.lock().agent_tabs.insert(tab);
+        } else {
+            self.recorded.lock().agent_tabs.remove(&tab);
+        }
+        self.signal.emit(HostTopics::PAGE);
     }
 
     pub fn refuse_page_focus(&self, tab: TabId) {
         self.recorded.lock().page_focus_refused.insert(tab);
+    }
+
+    pub fn page_focus_asks(&self) -> Vec<TabId> {
+        self.recorded.lock().page_focus_asks.clone()
+    }
+
+    pub fn commit_document(&self, window: WindowId, tab: TabId) {
+        self.recorded.lock().pages_to_refocus.push((window, tab));
+        self.signal.emit(HostTopics::PAGE);
     }
 
     pub fn open_window(&self, kind: WindowKind, url: Option<&str>) -> Option<WindowId> {
@@ -697,31 +1051,6 @@ impl MockUiHost {
     pub fn zoom_by_user(&self, window: WindowId, tab: TabId) {
         self.recorded.lock().user_zooms.push((window, tab));
         self.signal.emit(HostTopics::PAGE);
-    }
-
-    pub fn set_extensions(&self, items: Vec<ExtensionItem>) {
-        self.recorded.lock().extensions = items;
-        self.signal.emit(HostTopics::EXTENSIONS);
-    }
-
-    pub fn set_extension_popup(&self, window: WindowId, popup: Option<ExtensionPopupView>) {
-        {
-            let mut recorded = self.recorded.lock();
-            match popup {
-                Some(popup) => recorded.popups.insert(
-                    window,
-                    (
-                        popup.extension_id,
-                        popup.name,
-                        popup.view.map_or(0, |view| view.as_ptr() as usize),
-                        popup.size,
-                        popup.sized,
-                    ),
-                ),
-                None => recorded.popups.remove(&window),
-            };
-        }
-        self.signal.emit(HostTopics::EXTENSIONS);
     }
 
     pub fn set_cast_panel(&self, tab: TabId, panel: Option<CastPanel>) {
@@ -792,26 +1121,13 @@ impl MockUiHost {
         self.recorded.lock().downloads = downloads;
     }
 
-    pub fn set_menu_pick(&self, pick: Option<Option<String>>) {
-        self.recorded.lock().menu_pick = pick;
+    pub fn set_native_popovers(&self, on: bool) {
+        *self.native_popovers.lock() = on;
     }
 
-    pub fn hold_menus(&self) {
-        self.recorded.lock().held_menus = Some(Vec::new());
-    }
-
-    pub fn resolve_menu(&self, pick: Option<String>) -> bool {
-        let sender = self
-            .recorded
-            .lock()
-            .held_menus
-            .as_mut()
-            .and_then(|held| (!held.is_empty()).then(|| held.remove(0)));
-        if let Some(sender) = sender {
-            let _ = sender.send(pick);
-            true
-        } else {
-            false
+    pub fn popover_event(&self, event: crate::native_popover::PopoverEvent) {
+        if let Some(events) = &self.recorded.lock().popover_events {
+            let _ = events.unbounded_send(event);
         }
     }
 
@@ -819,20 +1135,28 @@ impl MockUiHost {
         self.recorded.lock().prompt_answer = answer;
     }
 
-    pub fn set_arc_themes(&self, themes: Vec<crate::host::ArcThemeChoice>) {
-        self.recorded.lock().arc_themes = themes;
-    }
-
     pub fn set_confirm_answer(&self, answer: bool) {
         self.recorded.lock().confirm_answer = answer;
     }
 
-    pub fn set_pinned_backdrop(&self, image: Option<Arc<Image>>) {
+    pub fn set_pinned_backdrop(&self, image: Option<Arc<gpui::RenderImage>>) {
         self.recorded.lock().backdrop = image;
+    }
+
+    pub fn retire_backdrop(&self, image: Arc<gpui::RenderImage>) {
+        self.recorded.lock().retired_backdrops.push(image);
+    }
+
+    pub fn retired_backdrops_left(&self) -> usize {
+        self.recorded.lock().retired_backdrops.len()
     }
 
     pub fn set_report(&self, report: Option<crate::report::state::ReportView>) {
         self.recorded.lock().report = report.map(Arc::new);
+    }
+
+    pub fn pinned_backdrop_warms(&self) -> Vec<(crate::primitives::favicon::Favicon, bool)> {
+        self.recorded.lock().backdrop_warms.clone()
     }
 
     pub fn pinned_backdrop_asks(
@@ -848,11 +1172,15 @@ impl MockUiHost {
         self.recorded.lock().inkers.insert(url.to_owned(), inker);
     }
 
-    pub fn set_favicon_image(&self, url: &str, image: Arc<Image>) {
+    pub fn set_favicon_image(&self, url: &str, image: Arc<gpui::RenderImage>) {
         self.recorded.lock().favicons.insert(url.to_owned(), image);
     }
 
-    pub fn set_page_favicon(&self, page: &str, image: Arc<Image>) {
+    pub fn set_media_artwork(&self, url: &str, image: Arc<Image>) {
+        self.recorded.lock().artworks.insert(url.to_owned(), image);
+    }
+
+    pub fn set_page_favicon(&self, page: &str, image: Arc<gpui::RenderImage>) {
         self.recorded
             .lock()
             .page_favicons
@@ -863,20 +1191,127 @@ impl MockUiHost {
         self.recorded.lock().readers.insert(tab, reader);
     }
 
+    pub fn set_installed_app(&self, tab: TabId, name: Option<String>) {
+        let mut recorded = self.recorded.lock();
+        match name {
+            Some(name) => recorded.installed_apps.insert(tab, name),
+            None => recorded.installed_apps.remove(&tab),
+        };
+    }
+
     fn record(&self, call: HostCall) {
         self.recorded.lock().calls.push(call);
     }
 
     fn act(&self, action: Action) {
+        if let Action::Navigate { tab, input } = &action {
+            let mut recorded = self.recorded.lock();
+            let typed_home =
+                |page: &str| ardia_state::new_tab_extensions::same_page_address(input, page);
+            let typed = recorded
+                .extension_new_tab_tabs
+                .get(tab)
+                .is_some_and(|page| typed_home(page))
+                || recorded
+                    .extension_new_tab_page
+                    .as_deref()
+                    .is_some_and(typed_home);
+            if typed {
+                recorded.extension_new_tab_tabs.remove(tab);
+            }
+        }
         if let Err(error) = self.store.dispatch(action) {
             log::debug!("mock host action failed: {error}");
         }
     }
 }
 
+impl MockUiHost {
+    fn navigate(&self, window: WindowId, tab: TabId, input: String) {
+        self.record(HostCall::Navigate {
+            window,
+            tab: tab.clone(),
+            input: input.clone(),
+        });
+        self.act(Action::Navigate {
+            tab: tab.clone(),
+            input,
+        });
+        let pending = self.store.read(|state| {
+            state
+                .tab(tab.as_str())
+                .and_then(|t| t.live.navigation.clone())
+        });
+        if let Some(url) = pending {
+            self.act(Action::UpdatePage {
+                tab,
+                update: PageUpdate {
+                    url: Some(url),
+                    loading: Some(false),
+                    progress: Some(1.0),
+                    ..PageUpdate::default()
+                },
+            });
+        }
+    }
+
+    fn zoom_step(&self, tab: TabId, direction: i32) {
+        self.record(HostCall::ZoomStep {
+            tab: tab.clone(),
+            direction,
+        });
+        let (current, default) = self.store.read(|state| {
+            (
+                state.tab(tab.as_str()).map_or(1.0, |t| t.zoom),
+                state.settings.page_zoom(),
+            )
+        });
+        let zoom = if direction == 0 {
+            default
+        } else {
+            zoom_after(current, direction)
+        };
+        self.act(Action::SetZoom { tab, zoom });
+    }
+
+    fn toggle_open_when_done(&self, download_id: String) {
+        self.record(HostCall::OpenWhenDone(download_id.clone()));
+        let mut recorded = self.recorded.lock();
+        if let Some(at) = recorded
+            .open_when_done
+            .iter()
+            .position(|id| *id == download_id)
+        {
+            recorded.open_when_done.remove(at);
+        } else {
+            recorded.open_when_done.push(download_id);
+        }
+    }
+}
+
 impl UiHost for MockUiHost {
+    fn watch_sidebar_edge(
+        &self,
+        _window: &gpui::Window,
+        window_id: WindowId,
+        watch: Option<(
+            crate::sidebar::edge_peek::SidebarEdgeWatch,
+            crate::sidebar::edge_peek::SidebarEdgeSink,
+        )>,
+    ) {
+        let mut recorded = self.recorded.lock();
+        match watch {
+            Some((_, sink)) => recorded.sidebar_edges.insert(window_id, sink),
+            None => recorded.sidebar_edges.remove(&window_id),
+        };
+    }
+
     fn live_command(&self, command: ardia_state::live::LiveCommand) {
         self.record(HostCall::Live(command));
+    }
+
+    fn haptic_alignment(&self) {
+        self.record(HostCall::HapticAlignment);
     }
 
     fn take_user_zooms(&self, window_id: &WindowId) -> Vec<TabId> {
@@ -892,19 +1327,16 @@ impl UiHost for MockUiHost {
         self.recorded.lock().report.clone()
     }
 
+    fn report_command(&self, command: crate::report::state::ReportCommand) {
+        self.record(HostCall::Report(command));
+    }
+
     fn updater(&self) -> Option<crate::host::UpdaterState> {
         self.recorded.lock().updater.clone()
     }
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
         self.staged().ntp_extras.unwrap_or_default()
-    }
-
-    fn new_tab_notice(
-        &self,
-        _window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        self.staged().new_tab_notice
     }
 
     fn navigation_steps(
@@ -922,12 +1354,49 @@ impl UiHost for MockUiHost {
         self.staged().program_control.unwrap_or_default()
     }
 
+    fn program_control_note(&self) -> Option<String> {
+        self.staged().program_control_note
+    }
+
+    fn official_install_progress(&self, name: String) -> Option<crate::host::OfficialInstallPhase> {
+        let installing = self.staged().official_installing.contains(&name);
+        installing.then_some(crate::host::OfficialInstallPhase::Installing)
+    }
+
+    fn stop_program_control(&self) {
+        self.record(HostCall::StopProgramControl);
+    }
+
+    fn dismiss_control_pill(&self) {
+        self.record(HostCall::DismissControlPill);
+    }
+
+    fn answer_handoff(&self, tab: TabId, id: String, done: bool) {
+        self.record(HostCall::AnswerHandoff { tab, id, done });
+    }
+
+    fn take_over_handoff(&self, tab: TabId, id: String) {
+        self.record(HostCall::TakeOverHandoff { tab, id });
+    }
+
+    fn agent_holds(&self, tab_id: &TabId) -> bool {
+        self.recorded.lock().agent_tabs.contains(tab_id)
+    }
+
+    fn file_icon(&self, path: &str, _points: f32) -> Option<Arc<gpui::Image>> {
+        self.staged().file_icons.get(path).cloned()
+    }
+
     fn open_at_login(&self) -> Option<crate::host::LoginItemState> {
         self.staged().open_at_login
     }
 
     fn app_icons(&self) -> Vec<crate::host::AppIconChoice> {
         self.staged().app_icons
+    }
+
+    fn app_icon_note(&self) -> Option<&'static str> {
+        self.staged().app_icon_note
     }
 
     fn calendar(&self) -> Option<Arc<crate::live::CalendarView>> {
@@ -938,8 +1407,33 @@ impl UiHost for MockUiHost {
         self.staged().frozen_picture
     }
 
+    fn frozen_picture_for_tab(
+        &self,
+        _window_id: &WindowId,
+        tab_id: &TabId,
+    ) -> Option<Arc<gpui::Image>> {
+        self.recorded
+            .lock()
+            .staged
+            .frozen_tab_pictures
+            .get(tab_id)
+            .cloned()
+    }
+
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
-        self.recorded.lock().tab_pictures.get(tab_id).cloned()
+        let mut recorded = self.recorded.lock();
+        recorded.wanted_pictures.push(tab_id.clone());
+        recorded.tab_pictures.get(tab_id).cloned()
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.retire_closed_tab_pictures();
+        !self.recorded.lock().retired_tab_pictures.is_empty()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.retire_closed_tab_pictures();
+        std::mem::take(&mut self.recorded.lock().retired_tab_pictures)
     }
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
@@ -947,6 +1441,88 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, _ticket: u64) {
+        self.recorded
+            .lock()
+            .finished_tab_switches
+            .push((window_id.clone(), tab_id.clone()));
+    }
+
+    fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
+        self.recorded.lock().capture_shown.clone()
+    }
+
+    fn start_capture(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        self.record(HostCall::StartCapture {
+            window: window_id.clone(),
+            tab: tab_id.clone(),
+        });
+        true
+    }
+
+    fn capture_command(&self, command: crate::host::CaptureCommand) {
+        use crate::host::CaptureCommand;
+        match command {
+            CaptureCommand::End(window) => {
+                self.close_capture(HostCall::EndCapture(window));
+            }
+            CaptureCommand::Scrolled(window) => {
+                if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+                    shown.current = false;
+                }
+                self.record(HostCall::CaptureScrolled(window));
+            }
+            CaptureCommand::Refresh(window) => {
+                self.record(HostCall::RefreshCapture(window));
+            }
+            CaptureCommand::Lookup { window, ask, point } => {
+                self.record(HostCall::CaptureLookup { window, ask, point });
+            }
+        }
+    }
+
+    fn capture_area(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        area: crate::window::capture::CaptureRect,
+    ) -> bool {
+        self.close_capture(HostCall::CaptureArea {
+            window: window_id.clone(),
+            frame,
+            area,
+        });
+        true
+    }
+
+    fn capture_block(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        block: crate::window::capture::CaptureRect,
+    ) -> bool {
+        let accepted = {
+            let mut recorded = self.recorded.lock();
+            let accepted = recorded
+                .capture_shown
+                .as_ref()
+                .is_some_and(|shown| shown.frame == frame);
+            recorded.calls.push(HostCall::CaptureBlock {
+                window: window_id.clone(),
+                frame,
+                block,
+            });
+            if accepted {
+                recorded.capture_shown = None;
+            }
+            accepted
+        };
+        if accepted {
+            self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+        }
+        accepted
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
@@ -961,30 +1537,17 @@ impl UiHost for MockUiHost {
         self.staged().live
     }
 
-    fn set_automatic_updates(&self, on: bool) {
-        self.recorded
-            .lock()
-            .calls
-            .push(HostCall::AutomaticUpdates(on));
+    #[cfg(test)]
+    fn staged_live_feed(&self) -> Option<Arc<crate::sidebar::live_folders::LiveFeed>> {
+        self.recorded.lock().staged.live_feed.clone()
     }
 
-    fn set_update_channel(&self, channel: crate::host::UpdateChannel) {
-        self.recorded
-            .lock()
-            .calls
-            .push(HostCall::UpdateChannel(channel));
+    fn update_command(&self, command: UpdateCommand) {
+        self.recorded.lock().calls.push(HostCall::Update(command));
     }
 
     fn pending_update(&self) -> Option<crate::host::PendingUpdate> {
         self.recorded.lock().pending_update.clone()
-    }
-
-    fn install_update(&self) {
-        self.recorded.lock().calls.push(HostCall::InstallUpdate);
-    }
-
-    fn check_for_updates(&self) {
-        self.recorded.lock().calls.push(HostCall::CheckForUpdates);
     }
 
     fn plugin_rows(&self) -> Vec<crate::host::PluginRow> {
@@ -1023,8 +1586,26 @@ impl UiHost for MockUiHost {
             .push(HostCall::TurnPluginOff(name));
     }
 
+    fn turn_plugin_on(&self, name: String, reviewed: String) {
+        let _ = reviewed;
+        self.recorded
+            .lock()
+            .calls
+            .push(HostCall::TurnPluginOn(name));
+    }
+
+    fn plugin_programs(&self) -> Vec<crate::plugins::model::PluginPrograms> {
+        self.recorded.lock().plugin_programs.clone()
+    }
+
+    fn access_disclosures(&self) -> Vec<crate::plugins::disclosure::AccessDisclosure> {
+        self.recorded.lock().access_disclosures.clone()
+    }
+
     fn official_plugins(&self) -> Option<Vec<crate::host::OfficialPlugin>> {
-        self.recorded.lock().official_plugins.clone()
+        let mut recorded = self.recorded.lock();
+        recorded.official_plugins_calls += 1;
+        recorded.official_plugins.clone()
     }
 
     fn install_official_plugin(
@@ -1032,27 +1613,32 @@ impl UiHost for MockUiHost {
         name: String,
     ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        let mut recorded = self.recorded.lock();
-        let result = match recorded.official_failure.clone() {
-            Some(reason) => Err(reason),
-            None => {
-                if let Some(plugin) = recorded
-                    .official_plugins
-                    .iter_mut()
-                    .flatten()
-                    .find(|p| p.name == name)
-                {
-                    plugin.state = crate::host::OfficialPluginState::Installed;
-                }
-                Ok(())
+        let result = {
+            let mut recorded = self.recorded.lock();
+            let result = recorded.official_failure.clone().map_or(Ok(()), Err);
+            let plugins = recorded.official_plugins.iter_mut().flatten();
+            for plugin in plugins.filter(|p| result.is_ok() && p.name == name) {
+                plugin.state = crate::host::OfficialPluginState::Installed;
             }
+            result
         };
+        if result.is_ok() {
+            self.signal.emit(crate::host_data::HostTopics::PLUGINS);
+        }
         let _ = answer.send(result);
         Some(reply)
     }
 
     fn store(&self) -> &Arc<BrowserStore> {
         &self.store
+    }
+
+    fn media_pip_tabs(&self) -> crate::host::PipTabs {
+        self.recorded.lock().media_pips.iter().cloned().collect()
+    }
+
+    fn media_pip_open(&self, tab_id: &TabId) -> bool {
+        self.recorded.lock().media_pips.contains(tab_id)
     }
 
     fn media_access(&self, tab_id: &TabId) -> crate::host_data::MediaCapture {
@@ -1068,56 +1654,53 @@ impl UiHost for MockUiHost {
         self.media.lock().session(tab_id).cloned()
     }
 
-    fn media_action(&self, tab_id: TabId, action: crate::media::session::MediaAction) {
-        self.media
-            .lock()
-            .action(&tab_id, action, crate::media::mini_player::now_ms());
-        self.record(HostCall::MediaAction {
-            tab: tab_id,
-            action,
-        });
-    }
-
-    fn wake_tab_on_hover(&self, tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {
-        self.record(HostCall::WakeOnHover(tab_id.clone()));
-    }
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        self.recorded.lock().live_pointer
-    }
-
-    fn dismiss_player(&self, tab_id: TabId) {
-        self.media.lock().dismiss(&tab_id);
-        self.record(HostCall::DismissPlayer(tab_id));
-    }
-
     fn display_request(&self, tab_id: &TabId) -> Option<crate::media::share::DisplayRequest> {
         self.display.lock().get(tab_id).cloned()
     }
 
-    fn answer_display_request(&self, tab_id: TabId, source: Option<String>, audio: bool) {
-        self.display.lock().remove(&tab_id);
-        self.record(HostCall::AnswerDisplay {
-            tab: tab_id,
-            source,
-            audio,
-        });
+    fn native_display_picker(&self, _tab_id: &TabId) -> bool {
+        self.recorded.lock().native_display_picker
     }
 
-    fn install_crx(&self, window_id: WindowId, path: String) {
-        self.record(HostCall::InstallCrx {
-            window: window_id,
-            path,
-        });
+    fn display_sources(&self) -> Vec<crate::media::share::DisplaySource> {
+        self.recorded.lock().display_sources_calls += 1;
+        Vec::new()
     }
 
-    fn share_tab_with(&self, tab_id: TabId, shared: TabId, audio: bool) {
-        self.display.lock().remove(&tab_id);
-        self.record(HostCall::ShareTabWith {
-            tab: tab_id,
-            shared,
-            audio,
-        });
+    fn display_thumbnails(
+        &self,
+        _ids: &[String],
+        _width: f64,
+        _picker: &str,
+    ) -> HashMap<String, Arc<gpui::Image>> {
+        self.recorded.lock().display_thumbnails_calls += 1;
+        HashMap::new()
+    }
+
+    fn screen_share_command(&self, command: crate::host::ScreenShareCommand) {
+        use crate::host::ScreenShareCommand;
+        match command {
+            ScreenShareCommand::AnswerRequest {
+                tab, source, audio, ..
+            } => {
+                self.display.lock().remove(&tab);
+                self.record(HostCall::AnswerDisplay { tab, source, audio });
+            }
+            ScreenShareCommand::ShareTabWith {
+                tab, shared, audio, ..
+            } => {
+                self.display.lock().remove(&tab);
+                self.record(HostCall::ShareTabWith { tab, shared, audio });
+            }
+            ScreenShareCommand::RequestRecording
+            | ScreenShareCommand::StopSharing { .. }
+            | ScreenShareCommand::ShareInstead { .. } => {}
+            ScreenShareCommand::DismissBar { tab, .. } => {
+                if let Some((_, share)) = self.shares.lock().get_mut(&tab) {
+                    share.dismissed.insert(tab);
+                }
+            }
+        }
     }
 
     fn share_bar(&self, tab_id: &TabId) -> Option<(TabId, crate::media::share::TabShare)> {
@@ -1153,15 +1736,22 @@ impl UiHost for MockUiHost {
         reply
     }
 
-    fn dismiss_share_bar(&self, _capturer: TabId, tab_id: TabId) {
-        if let Some((_, share)) = self.shares.lock().get_mut(&tab_id) {
-            share.dismissed.insert(tab_id.clone());
-        }
-    }
-
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         let state = self.store.snapshot();
         self.media.lock().shows_mini_player(&state, tab_id)
+    }
+
+    fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
+        self.recorded.lock().window_corner
+    }
+
+    fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
+        self.recorded
+            .lock()
+            .editing_pages
+            .get(tab_id)
+            .copied()
+            .unwrap_or(Some(false))
     }
 
     fn hover_player_waits_for_playback(&self, tab_id: &TabId) -> bool {
@@ -1178,8 +1768,151 @@ impl UiHost for MockUiHost {
             .sidebar_player_tab(&state, window_id, profile_id)
     }
 
+    fn sidebar_player_tabs(&self, window_id: &WindowId, profile_id: &ProfileId) -> Vec<TabId> {
+        let state = self.store.snapshot();
+        self.media
+            .lock()
+            .sidebar_player_tabs(&state, window_id, profile_id)
+    }
+
+    fn choose_sidebar_player(&self, window_id: &WindowId, profile_id: &ProfileId, tab: TabId) {
+        let state = self.store.snapshot();
+        self.media
+            .lock()
+            .choose_sidebar_player(&state, window_id, profile_id, &tab);
+        self.record(HostCall::ChooseSidebarPlayer(tab));
+    }
+
     fn dispatch(&self, action: Action) {
-        self.act(action);
+        self.dispatch_impl(action);
+    }
+
+    fn dispatch_new_tab(
+        &self,
+        window: WindowId,
+        tab: ardia_state::NewTab,
+    ) -> Option<crate::host::DispatchedNewTab> {
+        self.dispatch_new_tab_impl(window, tab)
+    }
+
+    fn pop_out_top_app(&self, source: Arc<ardia_state::tabs::Tab>) {
+        self.act(Action::PopOutTopApp {
+            tab: source.id.clone(),
+        });
+    }
+
+    fn send(&self, cmd: HostCommand) {
+        match cmd {
+            HostCommand::SleepTabsFromMenu(tabs) => self.dispatch(Action::SleepTabs { tabs }),
+            HostCommand::Navigate(window, tab, input) => self.navigate(window, tab, input),
+            HostCommand::GoBack(tab) => self.record(HostCall::Back(tab)),
+            HostCommand::GoForward(tab) => self.record(HostCall::Forward(tab)),
+            HostCommand::Reload(tab, ignore_cache) => self.record(HostCall::Reload {
+                tab,
+                hard: ignore_cache,
+            }),
+            HostCommand::StopLoading(tab) => self.record(HostCall::Stop(tab)),
+            HostCommand::RecoverCrashedPage(tab) => {
+                self.record(HostCall::Reload { tab, hard: false })
+            }
+            HostCommand::SetMuted(tab, muted) => {
+                self.record(HostCall::Mute {
+                    tab: tab.clone(),
+                    muted,
+                });
+                self.act(Action::SetMuted { tab, muted });
+            }
+            HostCommand::SetZoom(tab, factor) => {
+                self.record(HostCall::Zoom {
+                    tab: tab.clone(),
+                    factor,
+                });
+                self.act(Action::SetZoom { tab, zoom: factor });
+            }
+            HostCommand::ZoomStep(tab, direction) => self.zoom_step(tab, direction),
+            HostCommand::FindInPage {
+                tab,
+                query,
+                forward,
+            } => self.find_in_page(tab, query, forward),
+            HostCommand::ReplaceInPage {
+                tab,
+                query,
+                replacement,
+                all,
+            } => self.record(HostCall::Replace {
+                tab,
+                query,
+                replacement,
+                all,
+            }),
+            HostCommand::StopFinding(tab) => self.record(HostCall::StopFinding(tab)),
+            HostCommand::DevToolsTool(tab, tool) => self.record(HostCall::DevToolsTool(tab, tool)),
+            HostCommand::ToggleDevTools(tab) => self.record(HostCall::DevTools(tab)),
+            HostCommand::ShowDevToolsPanel(tab, panel) => {
+                self.record(HostCall::DevToolsPanel(tab, panel))
+            }
+            HostCommand::EnterPip(tab) => self.record(HostCall::EnterPip(tab)),
+            HostCommand::ToggleMediaPip(tab) => self.record(HostCall::Pip(tab)),
+            HostCommand::Media(tab, action) => {
+                self.media
+                    .lock()
+                    .action(&tab, action, crate::media::mini_player::now_ms());
+                self.record(HostCall::MediaAction { tab, action });
+            }
+            HostCommand::DismissPlayer(tab) => {
+                self.media.lock().dismiss(&tab);
+                self.record(HostCall::DismissPlayer(tab));
+            }
+            HostCommand::ShareTab(tab) => self.record(HostCall::Share(tab)),
+            HostCommand::CopyScreenshot(tab) => self.record(HostCall::CopyScreenshot(tab)),
+            HostCommand::Download(id, command) => self.record(HostCall::Download { id, command }),
+            HostCommand::OpenDownload(path) => self.record(HostCall::OpenDownload(path)),
+            HostCommand::ToggleOpenWhenDone(id) => self.toggle_open_when_done(id),
+            HostCommand::RevealPath(path) => self.record(HostCall::Reveal(path)),
+            HostCommand::OpenPath(path) => self.record(HostCall::OpenPath(path)),
+            HostCommand::OpenFile(window) => self.record(HostCall::OpenFile(window)),
+            HostCommand::ResolvePermission {
+                request,
+                result,
+                remember,
+            } => self.record(HostCall::Permission {
+                request,
+                result,
+                remember,
+            }),
+            HostCommand::ResolvePasswordPrompt {
+                tab,
+                action,
+                username,
+                ..
+            } => self.record(HostCall::Password {
+                tab,
+                action,
+                username,
+            }),
+            HostCommand::ResolveAutofillPrompt {
+                tab,
+                prompt,
+                action,
+            } => self.record(HostCall::Autofill {
+                tab,
+                prompt,
+                action,
+            }),
+            HostCommand::Page(tab, command) => self.record(HostCall::PageCommand { tab, command }),
+            HostCommand::JumpToSelection(tab) => self.record(HostCall::JumpToSelection(tab)),
+            HostCommand::RefreshSitePanel(tab) => self.record(HostCall::RefreshSitePanel(tab)),
+            HostCommand::SiteAnswer(tab, answer) => self.record(HostCall::SiteAnswer(tab, answer)),
+            HostCommand::ToggleReader(tab) => self.record(HostCall::ToggleReader(tab)),
+            HostCommand::ClearSiteData(_)
+            | HostCommand::ExitPageFullScreen(_)
+            | HostCommand::RunBookmarklet(..)
+            | HostCommand::GoToOffset(..) => {}
+            HostCommand::ResolveUnresponsive(tab, exit) => {
+                self.record(HostCall::ResolveUnresponsive(tab, exit))
+            }
+        }
     }
 
     fn note_typed_navigation(&self, tab: &TabId, url: &str) {
@@ -1197,140 +1930,8 @@ impl UiHost for MockUiHost {
         self.recorded.lock().launch_cards.contains(tab)
     }
 
-    fn navigate(&self, window: WindowId, tab: TabId, input: String) {
-        self.record(HostCall::Navigate {
-            window,
-            tab: tab.clone(),
-            input: input.clone(),
-        });
-        self.act(Action::Navigate {
-            tab: tab.clone(),
-            input,
-        });
-        let pending = self.store.read(|state| {
-            state
-                .tab(tab.as_str())
-                .and_then(|t| t.live.navigation.clone())
-        });
-        if let Some(url) = pending {
-            self.act(Action::UpdatePage {
-                tab,
-                update: PageUpdate {
-                    url: Some(url),
-                    loading: Some(false),
-                    progress: Some(1.0),
-                    ..PageUpdate::default()
-                },
-            });
-        }
-    }
-
-    fn go_back(&self, tab: TabId) {
-        self.record(HostCall::Back(tab));
-    }
-
-    fn go_forward(&self, tab: TabId) {
-        self.record(HostCall::Forward(tab));
-    }
-
-    fn reload(&self, tab: TabId, ignore_cache: bool) {
-        self.record(HostCall::Reload {
-            tab,
-            hard: ignore_cache,
-        });
-    }
-
-    fn stop_loading(&self, tab: TabId) {
-        self.record(HostCall::Stop(tab));
-    }
-
-    fn set_muted(&self, tab: TabId, muted: bool) {
-        self.record(HostCall::Mute {
-            tab: tab.clone(),
-            muted,
-        });
-        self.act(Action::SetMuted { tab, muted });
-    }
-
-    fn set_zoom(&self, tab: TabId, factor: f64) {
-        self.record(HostCall::Zoom {
-            tab: tab.clone(),
-            factor,
-        });
-        self.act(Action::SetZoom { tab, zoom: factor });
-    }
-
-    fn zoom_step(&self, tab: TabId, direction: i32) {
-        let current = self
-            .store
-            .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.set_zoom(tab, zoom_after(current, direction));
-    }
-
-    fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
-        self.record(HostCall::Find {
-            tab: tab.clone(),
-            query: query.clone(),
-            forward,
-        });
-        let count = self.recorded.lock().find_matches;
-        let find = self
-            .store
-            .read(|state| state.tab(tab.as_str()).map(|t| t.live.find.clone()));
-        if let Some(find) = find {
-            let active = if count == 0 {
-                0
-            } else if find.query == query && find.count.is_some() {
-                if forward {
-                    find.active % count + 1
-                } else if find.active <= 1 {
-                    count
-                } else {
-                    find.active - 1
-                }
-            } else {
-                1
-            };
-            self.act(Action::SetFind {
-                tab,
-                find: FindState {
-                    open: true,
-                    query,
-                    count: Some(count),
-                    active,
-                    replace: find.replace,
-                },
-            });
-        }
-    }
-
-    fn stop_finding(&self, tab: TabId) {
-        self.record(HostCall::StopFinding(tab));
-    }
-
-    fn replace_in_page(&self, tab: TabId, query: String, replacement: String, all: bool) {
-        self.record(HostCall::Replace {
-            tab,
-            query,
-            replacement,
-            all,
-        });
-    }
-
-    fn toggle_devtools(&self, tab: TabId) {
-        self.record(HostCall::DevTools(tab));
-    }
-
-    fn enter_pip(&self, tab: TabId) {
-        self.record(HostCall::Pip(tab));
-    }
-
-    fn show_cast(&self, tab: TabId) {
-        self.record(HostCall::Cast(tab));
-    }
-
-    fn share_tab(&self, tab: TabId) {
-        self.record(HostCall::Share(tab));
+    fn replace_note(&self, tab: &TabId) -> Option<crate::host::ReplaceNote> {
+        self.recorded.lock().replace_notes.get(tab).cloned()
     }
 
     #[cfg(test)]
@@ -1340,7 +1941,21 @@ impl UiHost for MockUiHost {
 
     #[cfg(test)]
     fn reveal_toolbar(&self, tab_id: &TabId) {
-        self.recorded.lock().scrolled_down.remove(tab_id);
+        if self.recorded.lock().scrolled_down.remove(tab_id) {
+            self.signal.emit(HostTopics::PAGE);
+        }
+    }
+
+    fn retiring_page(&self, tab_id: TabId) -> Option<crate::host::RetiringPage> {
+        let (view, above) = *self.recorded.lock().retiring_pages.get(&tab_id)?;
+        Some(crate::host::RetiringPage {
+            view: NativeViewHandle(view as *mut c_void),
+            above,
+        })
+    }
+
+    fn resize_ack_latency(&self, tab_id: &TabId) -> Option<std::time::Duration> {
+        self.recorded.lock().resize_acks.get(tab_id).copied()
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
@@ -1353,18 +1968,88 @@ impl UiHost for MockUiHost {
         })
     }
 
+    fn tracks_page_slots(&self) -> bool {
+        self.recorded.lock().tracks_page_slots
+    }
+
+    fn page_views_never_attach(&self) -> bool {
+        self.recorded.lock().page_views_never_attach
+    }
+
+    fn set_mounted_viewports(&self, window: WindowId, tabs: Vec<TabId>) {
+        let mut recorded = self.recorded.lock();
+        if tabs.is_empty() {
+            recorded.mounted_viewports.remove(&window);
+        } else {
+            recorded.mounted_viewports.insert(window, tabs);
+        }
+    }
+
+    fn take_page_press(&self, window: &WindowId) -> bool {
+        self.recorded.lock().page_presses.remove(window)
+    }
+
+    fn note_swipe_list(&self, window: &WindowId, list: crate::window::swipe_overlay::SwipeList) {
+        self.recorded
+            .lock()
+            .swipe_lists
+            .push((window.clone(), list));
+    }
+
+    fn take_pages_to_refocus(&self, window_id: &WindowId) -> Vec<TabId> {
+        let mut recorded = self.recorded.lock();
+        let (taken, kept) = std::mem::take(&mut recorded.pages_to_refocus)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(window, _)| window == window_id);
+        recorded.pages_to_refocus = kept;
+        taken.into_iter().map(|(_, tab)| tab).collect()
+    }
+
+    fn set_page_inert(&self, window: WindowId, inert: bool) {
+        let mut recorded = self.recorded.lock();
+        if inert {
+            recorded.inert_pages.insert(window);
+        } else {
+            recorded.inert_pages.remove(&window);
+        }
+    }
+
+    fn page_slots(
+        &self,
+        _: WindowId,
+        frames: Vec<(TabId, ardia_engine::Rect)>,
+        holes: Vec<(TabId, ardia_engine::PageHole)>,
+    ) {
+        let mut recorded = self.recorded.lock();
+        recorded.page_slots = frames;
+        recorded.page_holes = holes;
+    }
+
     fn devtools_layout(
         &self,
         tab_id: TabId,
         _size: [f32; 2],
     ) -> Option<ardia_engine::DevToolsLayout> {
+        #[cfg(test)]
+        self.recorded.lock().devtools_sizes.push(_size);
         self.recorded.lock().devtools_layouts.get(&tab_id).copied()
     }
 
+    fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
+        self.recorded.lock().keyboard = keyboard::KeyboardHolder::Ardia;
+        self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
+    }
+
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
-        let recorded = self.recorded.lock();
-        let (page, _) = *recorded.views.get(&tab_id)?;
-        (page != 0).then(|| !recorded.page_focus_refused.contains(&tab_id))
+        let (page, refused) = {
+            let mut recorded = self.recorded.lock();
+            recorded.page_focus_asks.push(tab_id.clone());
+            recorded.keyboard = keyboard::KeyboardHolder::Page;
+            let (page, _) = *recorded.views.get(&tab_id)?;
+            (page, recorded.page_focus_refused.contains(&tab_id))
+        };
+        self.record(HostCall::FocusPage { tab: tab_id });
+        (page != 0).then_some(!refused)
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
@@ -1375,52 +2060,100 @@ impl UiHost for MockUiHost {
         })
     }
 
-    fn download_command(&self, download_id: String, command: DownloadCommand) {
-        self.record(HostCall::Download {
-            id: download_id,
-            command,
-        });
+    fn extension_install(&self, window_id: &WindowId) -> Option<ExtensionInstallView> {
+        self.recorded.lock().installs.get(window_id).cloned()
     }
 
-    fn reveal_path(&self, path: String) {
-        self.record(HostCall::Reveal(path));
+    fn pin_dialog_open(&self, window_id: &WindowId) -> bool {
+        self.recorded.lock().pin_dialog.as_ref() == Some(window_id)
     }
 
-    fn resolve_permission(&self, request_id: String, result: PermissionResult, remember: bool) {
-        self.record(HostCall::Permission {
-            request: request_id,
-            result,
-            remember,
-        });
-    }
-
-    fn resolve_password_prompt(
-        &self,
-        tab_id: TabId,
-        action: String,
-        username: Option<String>,
-        _password: Option<String>,
-    ) {
-        self.record(HostCall::Password {
-            tab: tab_id,
-            action,
-            username,
-        });
-    }
-
-    fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String) {
-        self.record(HostCall::Autofill {
-            tab: tab_id,
-            prompt: prompt_id,
-            action,
-        });
-    }
-
-    fn execute_extension_action(&self, tab_id: TabId, extension_id: String) {
-        self.record(HostCall::Extension {
-            tab: tab_id,
-            extension: extension_id,
-        });
+    fn extension_command(&self, command: crate::host::ExtensionCommand) {
+        use crate::host::ExtensionCommand;
+        match command {
+            ExtensionCommand::ExecuteAction { tab, extension_id } => {
+                self.record(HostCall::Extension {
+                    tab,
+                    extension: extension_id,
+                });
+            }
+            ExtensionCommand::SetPinned {
+                window,
+                extension_id,
+                pinned,
+            } => {
+                self.record(HostCall::PinExtension {
+                    window,
+                    extension: extension_id.clone(),
+                    pinned,
+                });
+                let changed = {
+                    let mut recorded = self.recorded.lock();
+                    let next = recorded
+                        .extensions
+                        .iter()
+                        .filter_map(|item| item.pinned_index)
+                        .max()
+                        .map_or(0, |last| last + 1);
+                    recorded
+                        .extensions
+                        .iter_mut()
+                        .find(|item| item.id == extension_id)
+                        .map(|item| {
+                            item.pinned = pinned;
+                            item.pinned_index = pinned.then_some(next);
+                        })
+                        .is_some()
+                };
+                if changed {
+                    self.signal.emit(HostTopics::EXTENSIONS);
+                }
+            }
+            ExtensionCommand::ClosePopup(window) => {
+                self.record(HostCall::CloseExtensionPopup(window.clone()));
+                if self.recorded.lock().popups.remove(&window).is_some() {
+                    self.signal.emit(HostTopics::EXTENSIONS);
+                }
+            }
+            ExtensionCommand::FocusExtensionView(on, view) => {
+                self.record(HostCall::FocusExtensionView(on, view))
+            }
+            ExtensionCommand::Remove {
+                window,
+                extension_id,
+            } => {
+                self.record(HostCall::RemoveExtension {
+                    window,
+                    extension: extension_id.clone(),
+                });
+                self.recorded
+                    .lock()
+                    .extensions
+                    .retain(|item| item.id != extension_id);
+                self.signal.emit(HostTopics::EXTENSIONS);
+            }
+            ExtensionCommand::InstallCrx { window, path } => {
+                self.record(HostCall::InstallCrx { window, path });
+            }
+            ExtensionCommand::Move { .. }
+            | ExtensionCommand::ToggleSidePanel { .. }
+            | ExtensionCommand::CloseSidePanel(_) => {}
+            ExtensionCommand::ResolveInstall {
+                request_id,
+                accepted,
+            } => {
+                self.recorded
+                    .lock()
+                    .installs
+                    .retain(|_, install| install.request_id != request_id);
+                self.record(HostCall::ResolveInstall(request_id, accepted));
+                self.signal.emit(HostTopics::EXTENSIONS);
+            }
+            ExtensionCommand::SetPinDialog { window, open } => {
+                self.recorded.lock().pin_dialog = open.then_some(window);
+                self.signal.emit(HostTopics::EXTENSIONS);
+            }
+        }
     }
 
     fn open_little_ardia_in_main(&self, window_id: WindowId) {
@@ -1432,27 +2165,12 @@ impl UiHost for MockUiHost {
         self.record(HostCall::Utility(kind));
     }
 
-    fn start_import(&self, source: String, profile_id: ProfileId) {
-        self.record(HostCall::Import {
-            source: source.clone(),
-            profile: profile_id,
-        });
-        let (browser, data) = source.split_once(':').unwrap_or((source.as_str(), ""));
-        let stages = data
-            .split(',')
-            .filter(|key| !key.is_empty())
-            .map(|key| ImportStage::new(key, key))
-            .collect();
-        let run = {
-            let mut recorded = self.recorded.lock();
-            recorded.imports += 1;
-            recorded.imports
-        };
-        let mut progress = ImportProgress::new(run, browser, stages);
-        if let Some(first) = progress.stages.first_mut() {
-            first.state = StageState::Running;
-        }
-        self.set_import_progress(Some(progress));
+    fn open_onboarding_picker(&self) {
+        self.open_utility_window(UtilityWindowKind::Onboarding);
+    }
+
+    fn intro_closed(&self, was_active: bool) {
+        self.record(HostCall::IntroClosed { was_active });
     }
 
     fn automation_approved(&self, _key: &str) -> bool {
@@ -1462,13 +2180,13 @@ impl UiHost for MockUiHost {
     fn search_suggestions(
         &self,
         _profile_id: ardia_state::ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        self.recorded
-            .lock()
-            .suggestion_asks
-            .push(SuggestionAsk { url, answer });
+        self.recorded.lock().suggestion_asks.push(SuggestionAsk {
+            url: request.into_url(),
+            answer,
+        });
         reply
     }
 
@@ -1545,10 +2263,6 @@ impl UiHost for MockUiHost {
         Some(&self.signal)
     }
 
-    fn plugins(&self) -> Option<Arc<dyn crate::plugins::PluginHost>> {
-        self.plugins.lock().clone()
-    }
-
     fn extensions(&self, window_id: &WindowId) -> ExtensionList {
         let profile = self.store.read(|state| {
             state
@@ -1562,64 +2276,52 @@ impl UiHost for MockUiHost {
         }
     }
 
-    fn set_extension_pinned(&self, window_id: WindowId, extension_id: String, pinned: bool) {
-        self.record(HostCall::PinExtension {
-            window: window_id,
-            extension: extension_id.clone(),
-            pinned,
-        });
-        let changed = {
-            let mut recorded = self.recorded.lock();
-            let next = recorded
-                .extensions
-                .iter()
-                .filter_map(|item| item.pinned_index)
-                .max()
-                .map_or(0, |last| last + 1);
-            recorded
-                .extensions
-                .iter_mut()
-                .find(|item| item.id == extension_id)
-                .map(|item| {
-                    item.pinned = pinned;
-                    item.pinned_index = pinned.then_some(next);
-                })
-                .is_some()
-        };
-        if changed {
-            self.signal.emit(HostTopics::EXTENSIONS);
+    fn extension_new_tab_page(&self, _window_id: &WindowId, tab_id: &TabId) -> Option<String> {
+        let recorded = self.recorded.lock();
+        recorded
+            .extension_new_tab_page
+            .as_ref()
+            .and_then(|_| recorded.extension_new_tab_tabs.get(tab_id).cloned())
+    }
+
+    fn opened_new_tab_home(
+        &self,
+        tab_id: &TabId,
+        home: &ardia_state::new_tab_extensions::NewTabChoice,
+    ) {
+        let Some(url) = &home.url else { return };
+        self.act(NewTabHome::opening(tab_id.clone()));
+        if home.via == Some(ardia_state::new_tab_extensions::NewTabVia::Override) {
+            self.recorded
+                .lock()
+                .extension_new_tab_tabs
+                .insert(tab_id.clone(), url.clone());
         }
     }
 
     fn extension_popup(&self, window_id: &WindowId) -> Option<ExtensionPopupView> {
-        let (extension_id, name, view, size, sized) =
+        let (extension_id, name, view, size, content_scale, sized) =
             self.recorded.lock().popups.get(window_id).cloned()?;
         Some(ExtensionPopupView {
             extension_id,
             name,
             view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
             size,
+            content_scale,
             sized,
         })
     }
 
-    fn close_extension_popup(&self, window_id: WindowId) {
-        self.record(HostCall::CloseExtensionPopup(window_id.clone()));
-        if self.recorded.lock().popups.remove(&window_id).is_some() {
-            self.signal.emit(HostTopics::EXTENSIONS);
-        }
-    }
-
-    fn remove_extension(&self, window_id: WindowId, extension_id: String) {
-        self.record(HostCall::RemoveExtension {
-            window: window_id,
-            extension: extension_id.clone(),
-        });
-        self.recorded
-            .lock()
-            .extensions
-            .retain(|item| item.id != extension_id);
-        self.signal.emit(HostTopics::EXTENSIONS);
+    fn side_panel(&self, window_id: &WindowId) -> Option<crate::host_data::SidePanelView> {
+        let (extension_id, title, icon, view, opened) =
+            self.recorded.lock().side_panels.get(window_id).cloned()?;
+        Some(crate::host_data::SidePanelView {
+            extension_id,
+            title,
+            icon,
+            view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
+            opened,
+        })
     }
 
     fn casting(&self, _window_id: &WindowId) -> bool {
@@ -1634,62 +2336,80 @@ impl UiHost for MockUiHost {
         self.recorded.lock().casts.get(tab_id).cloned()
     }
 
-    fn start_casting(&self, tab_id: TabId, device_id: String) {
-        let choice = {
-            let recorded = self.recorded.lock();
-            recorded.casts.get(&tab_id).and_then(|panel| {
-                panel
-                    .devices
-                    .iter()
-                    .find(|device| device.id == device_id)
-                    .map(|device| crate::host_data::cast_mode::click(device.modes, panel.screen))
-            })
-        };
-        match choice {
-            Some(crate::host_data::cast_mode::CastClick::Start(mode)) => {
-                self.record(HostCall::StartCasting {
+    fn cast_command(&self, command: CastCommand) {
+        match command {
+            CastCommand::Show(tab) => self.record(HostCall::Cast(tab)),
+            CastCommand::Start {
+                tab: tab_id,
+                device: device_id,
+            } => {
+                let choice = {
+                    let recorded = self.recorded.lock();
+                    recorded.casts.get(&tab_id).and_then(|panel| {
+                        panel
+                            .devices
+                            .iter()
+                            .find(|device| device.id == device_id)
+                            .map(|device| {
+                                crate::host_data::cast_mode::click(device.modes, panel.screen)
+                            })
+                    })
+                };
+                match choice {
+                    Some(crate::host_data::cast_mode::CastClick::Start(mode)) => {
+                        self.record(HostCall::StartCasting {
+                            tab: tab_id.clone(),
+                            device: device_id.clone(),
+                            mode,
+                        });
+                        self.change_cast(&tab_id, &device_id, |device| {
+                            device.state = CastDeviceState::Connected;
+                            device.route_id = format!("route-{}", device.id);
+                        });
+                    }
+                    Some(crate::host_data::cast_mode::CastClick::ShowScreenSource) => {
+                        self.cast_command(CastCommand::Source {
+                            tab: tab_id,
+                            screen: true,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            CastCommand::Source {
+                tab: tab_id,
+                screen,
+            } => {
+                self.record(HostCall::CastSource {
+                    tab: tab_id.clone(),
+                    screen,
+                });
+                let changed = self
+                    .recorded
+                    .lock()
+                    .casts
+                    .get_mut(&tab_id)
+                    .map(|panel| panel.screen = screen)
+                    .is_some();
+                if changed {
+                    self.signal.emit(HostTopics::CAST);
+                }
+            }
+            CastCommand::Stop {
+                tab: tab_id,
+                device: device_id,
+            } => {
+                self.record(HostCall::StopCasting {
                     tab: tab_id.clone(),
                     device: device_id.clone(),
-                    mode,
                 });
                 self.change_cast(&tab_id, &device_id, |device| {
-                    device.state = CastDeviceState::Connected;
-                    device.route_id = format!("route-{}", device.id);
+                    device.state = CastDeviceState::Available;
+                    device.route_id.clear();
                 });
             }
-            Some(crate::host_data::cast_mode::CastClick::ShowScreenSource) => {
-                self.set_cast_source(tab_id, true);
-            }
-            _ => {}
+            CastCommand::StopRoute(_) => {}
         }
-    }
-
-    fn set_cast_source(&self, tab_id: TabId, screen: bool) {
-        self.record(HostCall::CastSource {
-            tab: tab_id.clone(),
-            screen,
-        });
-        let changed = self
-            .recorded
-            .lock()
-            .casts
-            .get_mut(&tab_id)
-            .map(|panel| panel.screen = screen)
-            .is_some();
-        if changed {
-            self.signal.emit(HostTopics::CAST);
-        }
-    }
-
-    fn stop_casting(&self, tab_id: TabId, device_id: String) {
-        self.record(HostCall::StopCasting {
-            tab: tab_id.clone(),
-            device: device_id.clone(),
-        });
-        self.change_cast(&tab_id, &device_id, |device| {
-            device.state = CastDeviceState::Available;
-            device.route_id.clear();
-        });
     }
 
     fn import_progress(&self) -> Option<ImportProgress> {
@@ -1700,54 +2420,83 @@ impl UiHost for MockUiHost {
         self.recorded.lock().browsers.clone()
     }
 
-    fn refresh_import_browsers(&self) {
-        self.record(HostCall::RefreshImportBrowsers);
-    }
-
-    fn run_import(&self, plan: crate::host_data::ImportPlan) {
-        self.record(HostCall::RunImport(plan.clone()));
-        let stages = plan
-            .kinds
-            .iter()
-            .map(|key| ImportStage::new(key, key))
-            .collect();
-        let run = {
-            let mut recorded = self.recorded.lock();
-            recorded.imports += 1;
-            recorded.imports
-        };
-        let mut progress = ImportProgress::new(run, &plan.source_name, stages);
-        progress.preparing = plan.profiles.len().max(1);
-        if let Some(first) = progress.stages.first_mut() {
-            first.state = StageState::Running;
+    fn import_command(&self, command: ImportCommand) {
+        match command {
+            ImportCommand::Start { source, profile } => {
+                self.record(HostCall::Import {
+                    source: source.clone(),
+                    profile,
+                });
+                let (browser, data) = source.split_once(':').unwrap_or((source.as_str(), ""));
+                let stages = data
+                    .split(',')
+                    .filter(|key| !key.is_empty())
+                    .map(|key| ImportStage::new(key, key))
+                    .collect();
+                let run = {
+                    let mut recorded = self.recorded.lock();
+                    recorded.imports += 1;
+                    recorded.imports
+                };
+                let mut progress = ImportProgress::new(run, browser, stages);
+                if let Some(first) = progress.stages.first_mut() {
+                    first.state = StageState::Running;
+                }
+                self.set_import_progress(Some(progress));
+            }
+            ImportCommand::RefreshBrowsers => self.record(HostCall::RefreshImportBrowsers),
+            ImportCommand::Run(plan) => {
+                self.record(HostCall::RunImport((*plan).clone()));
+                let stages = plan
+                    .kinds
+                    .iter()
+                    .map(|key| ImportStage::new(key, key))
+                    .collect();
+                let run = {
+                    let mut recorded = self.recorded.lock();
+                    recorded.imports += 1;
+                    recorded.imports
+                };
+                let mut progress = ImportProgress::new(run, &plan.source_name, stages);
+                progress.preparing = plan.profiles.len().max(1);
+                if let Some(first) = progress.stages.first_mut() {
+                    first.state = StageState::Running;
+                }
+                self.set_import_progress(Some(progress));
+            }
+            ImportCommand::Cancel => self.record(HostCall::CancelImport),
+            ImportCommand::ForgetKeys => self.record(HostCall::ForgetImportKeys),
+            ImportCommand::OpenFullDiskAccess
+            | ImportCommand::OpenExtensionStorePages { .. }
+            | ImportCommand::NoteStorePagesOpened => {}
         }
-        self.set_import_progress(Some(progress));
-    }
-
-    fn cancel_import(&self) {
-        self.record(HostCall::CancelImport);
-    }
-
-    fn forget_import_keys(&self) {
-        self.record(HostCall::ForgetImportKeys);
     }
 
     fn sync_status(&self) -> SyncStatus {
         self.recorded.lock().sync.clone()
     }
 
-    fn refresh_sync_status(&self) {
-        self.record(HostCall::RefreshSync);
-    }
-
-    fn set_sync_type(&self, data_type: String, on: bool) {
-        self.record(HostCall::SyncType {
-            data_type: data_type.clone(),
-            on,
-        });
-        let mut status = self.recorded.lock().sync.clone();
-        status.data_types.insert(data_type, on);
-        self.set_sync_status(status);
+    fn sync_command(&self, command: crate::host::SyncCommand) {
+        use crate::host::SyncCommand;
+        match command {
+            SyncCommand::Refresh => self.record(HostCall::RefreshSync),
+            SyncCommand::SetType { data_type, on } => {
+                self.record(HostCall::SyncType {
+                    data_type: data_type.clone(),
+                    on,
+                });
+                let mut status = self.recorded.lock().sync.clone();
+                status.data_types.insert(data_type, on);
+                self.set_sync_status(status);
+            }
+            SyncCommand::SetOpenTabs(_) => {}
+            SyncCommand::SetProfile { profile, on } => {
+                self.record(HostCall::ProfileSynced(profile, on));
+            }
+            SyncCommand::SetProfileTabs { profile, on } => {
+                self.record(HostCall::ProfileTabsSynced(profile, on));
+            }
+        }
     }
 
     fn sync_action(&self, action: crate::sync_api::SyncAction) -> crate::sync_api::SyncReply {
@@ -1770,30 +2519,49 @@ impl UiHost for MockUiHost {
         crate::sync_api::answered(answer)
     }
 
-    fn favicon_image(&self, _profile: &ProfileId, url: &str) -> Option<Arc<Image>> {
+    fn favicon_image(&self, _profile: &ProfileId, url: &str) -> Option<Arc<gpui::RenderImage>> {
         self.recorded.lock().favicons.get(url).cloned()
+    }
+
+    fn media_artwork(&self, _profile: &ProfileId, url: &str) -> Option<Arc<Image>> {
+        self.recorded.lock().artworks.get(url).cloned()
     }
 
     fn pinned_backdrop(
         &self,
         icon: &crate::primitives::favicon::Favicon,
         look: crate::host::PinnedBackdrop,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         let mut recorded = self.recorded.lock();
         recorded.backdrop_asks.push((icon.clone(), look));
         recorded.backdrop.clone()
+    }
+
+    fn warm_pinned_backdrop(&self, icon: &crate::primitives::favicon::Favicon, dark: bool) {
+        self.recorded
+            .lock()
+            .backdrop_warms
+            .push((icon.clone(), dark));
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        !self.recorded.lock().retired_backdrops.is_empty()
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        std::mem::take(&mut self.recorded.lock().retired_backdrops)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<crate::primitives::favicon::FaviconInker> {
         self.recorded.lock().inkers.get(url).cloned()
     }
 
-    fn page_favicon(&self, _profile: &ProfileId, url: &str) -> Option<Arc<Image>> {
+    fn page_favicon(&self, _profile: &ProfileId, url: &str) -> Option<Arc<gpui::RenderImage>> {
         self.recorded.lock().page_favicons.get(url).cloned()
     }
 
-    fn open_file(&self, window_id: WindowId) {
-        self.record(HostCall::OpenFile(window_id));
+    fn start_dictation(&self) {
+        self.record(HostCall::Dictate);
     }
 
     fn settings_value(
@@ -1801,6 +2569,10 @@ impl UiHost for MockUiHost {
         query: &crate::settings::data::SettingsQuery,
     ) -> Option<serde_json::Value> {
         self.recorded.lock().settings_values.get(query).cloned()
+    }
+
+    fn profile_flags(&self, profile: &ProfileId) -> Option<crate::host::ProfileFlags> {
+        self.recorded.lock().profile_flags.get(profile).copied()
     }
 
     fn settings_revision(&self, query: &crate::settings::data::SettingsQuery) -> Option<u64> {
@@ -1829,6 +2601,16 @@ impl UiHost for MockUiHost {
         let (answer, receiver) = futures::channel::oneshot::channel();
         let _ = answer.send(reply.unwrap_or_else(|| Ok(serde_json::json!({}))));
         receiver
+    }
+
+    fn confirm_attached(
+        &self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+        question: Confirmation,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let _ = (window, cx);
+        self.confirm_in_window(WindowId::new(crate::host::SETTINGS_WINDOW_ID), question)
     }
 
     fn confirm_in_window(
@@ -1866,6 +2648,20 @@ impl UiHost for MockUiHost {
         reply
     }
 
+    fn clear_container_data(
+        &self,
+        profile_id: ProfileId,
+        container: ardia_state::ContainerId,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.record(HostCall::ClearContainerData {
+            profile: profile_id,
+            container,
+        });
+        let (answer, reply) = futures::channel::oneshot::channel();
+        let _ = answer.send(true);
+        reply
+    }
+
     fn download_settings(&self, _profile: &ProfileId) -> Option<crate::host::DownloadSettings> {
         self.recorded.lock().downloads.clone()
     }
@@ -1889,28 +2685,77 @@ impl UiHost for MockUiHost {
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
         let (answer, reply) = futures::channel::oneshot::channel();
         let mut recorded = self.recorded.lock();
-        if let Some(held) = recorded.held_menus.as_mut() {
+        if let Some(held) = recorded.menus.held_menus.as_mut() {
             held.push(answer);
+            recorded.menus.native_menu_open = true;
             recorded.calls.push(HostCall::ShowMenu(items));
             return Some(reply);
         }
-        let pick = recorded.menu_pick.clone()?;
+        let pick = recorded.menus.menu_pick.clone()?;
         recorded.calls.push(HostCall::ShowMenu(items));
         let _ = answer.send(pick);
         Some(reply)
     }
 
+    fn show_popup_menu(
+        &self,
+        items: Vec<NativeMenuItem>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+    ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
+        #[cfg(all(feature = "preview", target_os = "macos"))]
+        if self.recorded.lock().menus.preview_popups {
+            return Some(menus::show_popup(items, _bounds));
+        }
+        self.show_menu(items)
+    }
+
     fn native_menus(&self) -> bool {
         let recorded = self.recorded.lock();
-        recorded.menu_pick.is_some() || recorded.held_menus.is_some()
+        recorded.menus.preview_popups
+            || recorded.menus.menu_pick.is_some()
+            || recorded.menus.held_menus.is_some()
+    }
+
+    fn native_menu_open(&self) -> bool {
+        self.recorded.lock().menus.native_menu_open
+    }
+
+    fn native_popovers(&self) -> bool {
+        *self.native_popovers.lock()
+    }
+
+    fn show_popover(
+        &self,
+        json: String,
+    ) -> Option<futures::channel::mpsc::UnboundedReceiver<crate::native_popover::PopoverEvent>>
+    {
+        if !*self.native_popovers.lock() {
+            return None;
+        }
+        let mut recorded = self.recorded.lock();
+        let (events, reply) = futures::channel::mpsc::unbounded();
+        recorded.popover_events = Some(events);
+        recorded.calls.push(HostCall::ShowPopover(json));
+        Some(reply)
+    }
+
+    fn update_popover(&self, json: String) {
+        self.record(HostCall::UpdatePopover(json));
+    }
+
+    fn close_popover(&self) {
+        let mut recorded = self.recorded.lock();
+        recorded.popover_events = None;
+        recorded.calls.push(HostCall::ClosePopover);
     }
 
     fn prompt_in_window(
         &self,
-        window: WindowId,
+        _: WindowId,
         prompt: crate::host::TextPrompt,
+        _: &mut gpui::Window,
+        _: &mut gpui::App,
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
-        let _ = window;
         let answer = self.recorded.lock().prompt_answer.clone()?;
         self.record(HostCall::Prompt(prompt));
         let (tx, reply) = futures::channel::oneshot::channel();
@@ -1923,14 +2768,6 @@ impl UiHost for MockUiHost {
         let (answer, reply) = futures::channel::oneshot::channel();
         let _ = answer.send(themes);
         reply
-    }
-
-    fn open_path(&self, path: String) {
-        self.record(HostCall::OpenPath(path));
-    }
-
-    fn open_download(&self, path: String) {
-        self.record(HostCall::OpenDownload(path));
     }
 
     fn move_to_trash(
@@ -1951,39 +2788,10 @@ impl UiHost for MockUiHost {
             .any(|id| id == download_id)
     }
 
-    fn toggle_open_when_done(&self, download_id: String) {
-        self.record(HostCall::OpenWhenDone(download_id.clone()));
-        let mut recorded = self.recorded.lock();
-        if let Some(at) = recorded
-            .open_when_done
-            .iter()
-            .position(|id| *id == download_id)
-        {
-            recorded.open_when_done.remove(at);
-        } else {
-            recorded.open_when_done.push(download_id);
-        }
-    }
-
-    fn show_devtools_panel(&self, tab_id: TabId, panel: crate::host::DevToolsPanel) {
-        self.record(HostCall::DevToolsPanel(tab_id, panel));
-    }
-
-    fn jump_to_selection(&self, tab_id: TabId) {
-        self.record(HostCall::JumpToSelection(tab_id));
-    }
-
     fn run_app_command(&self, window_id: WindowId, command: &str) {
         self.record(HostCall::AppCommand {
             window: window_id,
             command: command.to_owned(),
-        });
-    }
-
-    fn page_command(&self, tab_id: TabId, command: PageCommand) {
-        self.record(HostCall::PageCommand {
-            tab: tab_id,
-            command,
         });
     }
 
@@ -1996,24 +2804,12 @@ impl UiHost for MockUiHost {
             .unwrap_or_default()
     }
 
-    fn toggle_reader(&self, tab_id: TabId) {
-        self.record(HostCall::ToggleReader(tab_id));
+    fn installed_app(&self, tab_id: &TabId) -> Option<String> {
+        self.recorded.lock().installed_apps.get(tab_id).cloned()
     }
 
-    fn toggle_page_engine(&self, tab_id: TabId) {
-        self.record(HostCall::TogglePageEngine(tab_id));
-    }
-
-    fn reset_page_engine(&self, tab_id: TabId) {
-        self.record(HostCall::ResetPageEngine(tab_id));
-    }
-
-    fn open_page_in(&self, tab_id: TabId, engine: ardia_state::model::PageEngine) {
-        self.record(HostCall::OpenPageIn(tab_id, engine));
-    }
-
-    fn set_engine_mode(&self, mode: ardia_state::settings::EngineMode) {
-        self.record(HostCall::SetEngineMode(mode));
+    fn page_engine_command(&self, command: PageEngineCommand) {
+        self.record(HostCall::PageEngine(command));
     }
 
     fn engine_mode_switching(&self) -> bool {
@@ -2026,6 +2822,14 @@ impl UiHost for MockUiHost {
 
     fn offers_engine_choice(&self) -> bool {
         self.recorded.lock().webkit
+    }
+
+    fn offers_calendar(&self) -> bool {
+        !self.recorded.lock().no_calendar_source
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        !self.recorded.lock().no_global_shortcut
     }
 
     fn site_page(&self, tab_id: &TabId) -> Option<crate::site::SitePage> {
@@ -2041,10 +2845,6 @@ impl UiHost for MockUiHost {
             .unwrap_or_default()
     }
 
-    fn refresh_site_panel(&self, tab_id: TabId) {
-        self.record(HostCall::RefreshSitePanel(tab_id));
-    }
-
     fn translate_view(&self, tab_id: &TabId) -> crate::site::model::TranslateView {
         self.recorded
             .lock()
@@ -2052,10 +2852,6 @@ impl UiHost for MockUiHost {
             .get(tab_id)
             .map(|panel| panel.translate.clone())
             .unwrap_or_default()
-    }
-
-    fn site_answer(&self, tab_id: TabId, answer: crate::site::SiteAnswer) {
-        self.record(HostCall::SiteAnswer(tab_id, answer));
     }
 
     fn page_selection(&self, tab_id: &TabId) -> Option<crate::site::model::PageSelection> {
@@ -2087,16 +2883,7 @@ impl UiHost for MockUiHost {
         &self,
         tab_id: TabId,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        let (answer, reply) = futures::channel::oneshot::channel();
-        let recorded = self.recorded.lock();
-        let text = recorded.live_selections.get(&tab_id).cloned().or_else(|| {
-            recorded
-                .selections
-                .get(&tab_id)
-                .map(|selection| selection.text.clone())
-        });
-        let _ = answer.send(text);
-        reply
+        self.selection_for_find_impl(tab_id)
     }
 
     fn content_blocker(&self) -> Option<crate::site::model::ContentBlockerView> {
@@ -2107,8 +2894,13 @@ impl UiHost for MockUiHost {
         self.record(HostCall::ContentBlocker(command));
     }
 
+    #[cfg(any(test, feature = "preview"))]
+    fn onboarding_record(&self) -> Option<crate::host::OnboardingRecord> {
+        self.recorded.lock().onboarding_record.clone()
+    }
+
     fn save_onboarding(&self, record: crate::host::OnboardingRecord) {
-        self.record(HostCall::SaveOnboarding(record));
+        self.save_onboarding_impl(record);
     }
 
     fn apply_onboarding_system(&self, choice: crate::host::OnboardingSystemChoice) {
@@ -2123,13 +2915,41 @@ impl UiHost for MockUiHost {
     ) {
         self.record(HostCall::Sharing(on));
     }
+}
 
-    fn set_profile_synced(&self, profile: ProfileId, on: bool) {
-        self.record(HostCall::ProfileSynced(profile, on));
-    }
+#[cfg(test)]
+mod test_hooks {
+    use super::*;
+    use crate::window::swipe_overlay::SwipeList;
 
-    fn set_profile_tabs_synced(&self, profile: ProfileId, on: bool) {
-        self.record(HostCall::ProfileTabsSynced(profile, on));
+    impl MockUiHost {
+        pub(crate) fn measured_page_holes(&self) -> Vec<ardia_engine::PageHole> {
+            self.recorded
+                .lock()
+                .page_holes
+                .iter()
+                .map(|(_, hole)| *hole)
+                .collect()
+        }
+
+        pub(crate) fn page_is_inert(&self, window: &WindowId) -> bool {
+            self.recorded.lock().inert_pages.contains(window)
+        }
+
+        pub(crate) fn press_page(&self, window: &WindowId) {
+            self.recorded.lock().page_presses.insert(window.clone());
+            self.signal.emit(HostTopics::PAGE_PRESSED);
+        }
+
+        pub(crate) fn take_devtools_sizes(&self) -> Vec<[f32; 2]> {
+            std::mem::take(&mut self.recorded.lock().devtools_sizes)
+        }
+
+        pub(crate) fn swipe_list_notes(&self, window: &WindowId) -> Vec<SwipeList> {
+            let recorded = self.recorded.lock();
+            let notes = recorded.swipe_lists.iter().filter(|(w, _)| w == window);
+            notes.map(|(_, list)| *list).collect()
+        }
     }
 }
 
@@ -2138,32 +2958,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zoom_steps_walk_chrome_levels() {
+    fn host_commands_preserve_recovery_and_player_fallbacks() {
+        let mock = MockUiHost::fresh();
+        let host: &dyn UiHost = mock.as_ref();
+        let tab = TabId::from("tab");
+        host.send(HostCommand::Reload(tab.clone(), true));
+        host.send(HostCommand::RecoverCrashedPage(tab.clone()));
+        host.send(HostCommand::ToggleMediaPip(tab.clone()));
+        assert_eq!(
+            mock.calls(),
+            vec![
+                HostCall::Reload {
+                    tab: tab.clone(),
+                    hard: true
+                },
+                HostCall::Reload {
+                    tab: tab.clone(),
+                    hard: false
+                },
+                HostCall::Pip(tab),
+            ]
+        );
+    }
+
+    #[test]
+    fn zoom_steps_and_mock_host_updates() {
         assert_eq!(zoom_after(1.0, 1), 1.1);
         assert_eq!(zoom_after(1.0, -1), 0.9);
         assert_eq!(zoom_after(5.0, 1), 5.0);
         assert_eq!(zoom_after(0.25, -1), 0.25);
         assert_eq!(zoom_after(1.3, 0), 1.0);
-    }
-
-    #[test]
-    fn the_mock_host_records_engine_calls_and_updates_the_store() {
+        assert_eq!(zoom_after(zoom_after(2.0 / 3.0, 1), -1), 2.0 / 3.0);
+        assert_eq!(zoom_after(0.75, -1), 2.0 / 3.0);
         let host = MockUiHost::fresh();
         let window = host
             .open_window(WindowKind::Main, Some("https://example.com"))
             .expect("a window");
         let tab = host
             .store()
-            .read(|state| state.active_tab(window.as_str()).map(|t| t.id.clone()))
+            .read(|s| s.active_tab(window.as_str()).map(|t| t.id.clone()))
             .expect("a tab");
-        host.zoom_step(tab.clone(), 1);
-        host.set_muted(tab.clone(), true);
-        host.find_in_page(tab.clone(), "ardia".into(), true);
+        host.send(HostCommand::ZoomStep(tab.clone(), 1));
+        host.send(HostCommand::SetMuted(tab.clone(), true));
+        host.send(HostCommand::FindInPage {
+            tab: tab.clone(),
+            query: "ardia".into(),
+            forward: true,
+        });
         let state = host.store().snapshot();
         let shown = state.tab(tab.as_str()).expect("the tab");
-        assert_eq!(shown.zoom, 1.1);
-        assert!(shown.muted);
-        assert_eq!(shown.live.find.count, Some(3));
+        assert_eq!(
+            (shown.zoom, shown.muted, shown.live.find.count),
+            (1.1, true, Some(3))
+        );
         assert_eq!(host.calls().len(), 3);
         host.request_window_close(window.clone());
         assert!(host.store().snapshot().window(window.as_str()).is_none());

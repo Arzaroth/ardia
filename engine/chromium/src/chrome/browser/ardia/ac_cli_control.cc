@@ -29,6 +29,7 @@
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_control_file.h"
 #include "chrome/browser/ardia/ac_cli_devtools_sessions.h"
+#include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "chrome/browser/ardia/ac_cli_token_grants.h"
@@ -155,6 +156,7 @@ class ControlServer {
     status.Set("tokenCommands", TokenCommandTotals());
     status.Set("pageSignals", PageSignalTotals());
     status.Set("consoleRing", ConsoleRingTotals());
+    status.Set("networkRing", NetworkRingTotals());
     status.Set("engineCli", EngineCliTotals());
     if (ardiacore::TestFlag("nativeDragRefused")) {
       status.Set("nativeDragsRefused", true);
@@ -179,7 +181,7 @@ class ControlServer {
     }
     status.Set("connections", static_cast<int>(connections_));
     status.Set("generation", static_cast<int>(generation_));
-    status.Set("file", file_path_.value());
+    status.Set("file", PathToUTF8(file_path_));
     if (!error_.empty()) {
       status.Set("reason", error_);
     }

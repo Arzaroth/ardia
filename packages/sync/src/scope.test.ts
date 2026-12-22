@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { canonical } from "./canon.ts";
 import { Clock } from "./hlc.ts";
 import { compact, restoreJournal, startRebase, syncScope } from "./scope.ts";
 import { emptyScope, type Adapter, type Listing, type LogFile, type ScopeOptions, type ScopeState, type Transport } from "./scopeState.ts";
@@ -23,9 +24,10 @@ class Folder {
       },
       read: async (scope, known): Promise<Listing> => {
         const listing: Listing = { files: [], pending: [], damaged: [], present: [] };
+        const knownSet = new Set(known);
         for (const [id, e] of this.scope(scope)) {
           listing.present.push(id);
-          if (known.includes(id)) continue;
+          if (knownSet.has(id)) continue;
           if (e.hiddenFrom.has(device)) listing.pending.push(id);
           else if (e.partialFor.has(device)) listing.damaged.push({ id, age: 0 });
           else listing.files.push({ id, payload: e.payload });
@@ -41,6 +43,61 @@ class Folder {
     return this.scope(scope).size;
   }
 }
+
+test("a bounded transport journals split logs with the record origins they actually publish", async () => {
+  const folder = new Folder();
+  const device = new Device("writer", folder, { maxPayloadBytes: 1550 });
+  const reader = new Device("reader", folder);
+  for (const key of ["x:a", "x:b", "x:c"]) device.store.set(key, "é".repeat(110));
+  await device.sync();
+  await reader.sync();
+  assert.equal(reader.store.size, 3);
+  assert.deepEqual([...reader.store], [...device.store]);
+  const logs = [...folder.scope("s").values()].map((file) => JSON.parse(file.payload) as LogFile)
+    .filter((file) => file.device === "writer" && file.kind === "log");
+  assert.ok(logs.length > 1);
+  for (const log of logs) {
+    assert.ok(Buffer.byteLength(JSON.stringify(log)) <= 1550);
+    for (const op of log.ops) assert.deepEqual(device.state.records[op.k]?.o, ["writer", log.seq]);
+  }
+});
+
+test("a large record stays local while later edits sync and a smaller replacement can leave", async () => {
+  const folder = new Folder();
+  const skipped: number[] = [];
+  const device = new Device("writer", folder, { maxPayloadBytes: 1500, countOversized: (count) => skipped.push(count) });
+  const reader = new Device("reader", folder);
+  device.store.set("x:big", "A".repeat(900));
+  device.store.set("x:small", "yes");
+  await device.sync();
+  await reader.sync();
+  assert.equal(reader.store.get("x:small"), "yes");
+  assert.equal(reader.store.get("x:big"), undefined);
+  assert.equal(device.state.outbox.length, 0);
+  assert.equal(device.state.skippedOversized?.["x:big"], device.state.records["x:big"]?.h);
+  assert.deepEqual(skipped, [1]);
+  device.state = JSON.parse(JSON.stringify(device.state)) as ScopeState;
+  const uploadedBeforeCrash: LogFile = {
+    v: 1, kind: "log", device: "writer", seq: device.state.seq + 1, at: folder.now,
+    ops: [{ k: "x:later", h: device.clock.tick(), v: "after" }],
+  };
+  device.store.set("x:later", "after");
+  await folder.transport("writer").write("s", JSON.stringify(uploadedBeforeCrash));
+  restoreJournal(device.state, [uploadedBeforeCrash], device.clock, uploadedBeforeCrash.seq);
+  assert.equal(device.state.outbox.length, 0);
+  await reader.sync();
+  await compact(reader.state, folder.transport("reader"), "s", "reader", folder.now, {}, true);
+  await device.sync();
+  assert.equal(String(device.store.get("x:big") ?? "").length, 900);
+  assert.equal(device.state.outbox.length, 0);
+  assert.deepEqual(skipped, [1]);
+  device.store.set("x:big", "short");
+  await device.sync();
+  await reader.sync();
+  assert.equal(reader.store.get("x:big"), "short");
+  assert.equal(device.state.outbox.length, 0);
+  assert.equal(device.state.skippedOversized?.["x:big"], undefined);
+});
 
 class Device {
   store = new Map<string, unknown>();
@@ -512,6 +569,23 @@ test("an apply held while quitting leaves what it pulled unapplied, and a joinin
 test("steady browsing doesn't rewrite a large snapshot every few minutes", async () => {
   const folder = new Folder();
   const a = new Device("devA", folder, { pruneGrace: 60 * 60_000 });
+  const cachedJson = new WeakMap<object, string>();
+  const baseAdapters = a.adapters();
+  a.adapters = () => [
+    {
+      ...baseAdapters[0]!,
+      extract: () => ({
+        values: a.store,
+        json: (_k, v) => {
+          if (v === null || typeof v !== "object") return undefined;
+          let hit = cachedJson.get(v);
+          if (hit === undefined) cachedJson.set(v, (hit = canonical(v)));
+          return hit;
+        },
+      }),
+    },
+    baseAdapters[1]!,
+  ];
   for (let i = 0; i < 3000; i++) a.store.set(`x:h${i}`, { t: `https://example.com/page/${i}`, n: 3, vt: Array.from({ length: 20 }, (_, j) => 1_790_000_000_000 + i * 1000 + j) });
   await a.sync();
   let snapshots = 0;
@@ -610,7 +684,7 @@ test("Macs compacting and pruning at the same moment never empty the folder, wit
 
 test("a cycle whose apply is held keeps 200,000 pulled keys for later, where a call with one argument per key would overflow", async () => {
   const count = 200_000;
-  const ops = Array.from({ length: count }, (_, i) => ({ k: `h:${i}`, h: "000000000001000.0000.devB", v: i }));
+  const ops = Array.from({ length: count }, (_, i) => ({ k: `h:${i}`, h: "000001000.0000.devB", v: i }));
   const remote: LogFile = { v: 1, kind: "log", device: "devB", seq: 1, at: 1000, ops };
   const transport: Transport = {
     write: async () => "own",
@@ -982,4 +1056,47 @@ test("outside a rebase a value the adapter would keep isn't republished just for
   assert.equal(b.store.get("x:1"), "two", "the newer record applies as usual");
   await a.sync();
   assert.equal(a.store.get("x:1"), "two");
+});
+
+test("a failed snapshot write during compact keeps expired tombstones intact", async () => {
+  const folder = new Folder();
+  const a = new Device("a", folder);
+  a.store.set("x:1", "one");
+  await a.sync();
+  folder.now += 10;
+  a.store.delete("x:1");
+  await a.sync();
+  assert.equal(a.state.records["x:1"]?.v, null);
+  folder.now += 40 * 86_400_000;
+  const failing = {
+    ...folder.transport("a"),
+    write: async () => {
+      throw new Error("disk full");
+    },
+  };
+  await assert.rejects(() => compact(a.state, failing, "s", "a", folder.now, {}, true), /disk full/);
+  assert.equal(a.state.records["x:1"]?.v, null);
+});
+
+test("compact preserves a record updated concurrently while snapshot write is in flight", async () => {
+  const folder = new Folder();
+  const a = new Device("a", folder);
+  a.store.set("x:1", "one");
+  await a.sync();
+  folder.now += 10;
+  a.store.delete("x:1");
+  await a.sync();
+  assert.equal(a.state.records["x:1"]?.v, null);
+  folder.now += 40 * 86_400_000;
+  const base = folder.transport("a");
+  const racing = {
+    ...base,
+    write: async (scope: string, payload: string) => {
+      assert.equal(a.state.records["x:1"]?.v, null);
+      a.state.records["x:1"] = { h: `${folder.now + 5}:0:a`, v: "recreated", o: ["a", 3] };
+      return base.write(scope, payload);
+    },
+  };
+  assert.equal(await compact(a.state, racing, "s", "a", folder.now, {}, true), true);
+  assert.equal(a.state.records["x:1"]?.v, "recreated");
 });

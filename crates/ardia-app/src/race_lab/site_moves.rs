@@ -12,6 +12,8 @@ use ardia_state::settings::SettingsPatch;
 use serde_json::{Map, Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::webkit::swap::SWAP_DEADLINE;
+use crate::webkit::tabs::{OPENER_GIVE_UP, OPENER_RETRY, SITE_MOVE_SPACING};
 
 use super::{
     Broken, Invariant, Lab, LabOptions, Scenario, expect_only, explore, set_offers_webkit,
@@ -395,6 +397,7 @@ fn site_moves_a_queued_move_the_tab_navigated_away_from_is_dropped() {
 #[test]
 fn site_moves_a_protected_video_refusal_waits_out_the_spacing_after_a_move() {
     let (_offered, lab) = webkit_lab(json!({}));
+    let time = lab.hold_time();
     let run = moves_on(&lab, "{search}/");
     lab.app.toggle_engine_of(&run.tab);
     lab.settle();
@@ -425,6 +428,10 @@ fn site_moves_a_protected_video_refusal_waits_out_the_spacing_after_a_move() {
         PageEngine::Chromium,
         "the video's move waits for the same spacing"
     );
+    time.advance(&lab, SITE_MOVE_SPACING - Duration::from_millis(1));
+    assert_eq!(engine(&lab, &run), PageEngine::Chromium);
+    time.advance(&lab, Duration::from_millis(2));
+    assert_eq!(engine(&lab, &run), PageEngine::Webkit);
 }
 
 struct HoldRun {
@@ -690,6 +697,7 @@ fn opener_counts(counts: &Map<String, Value>) -> [u64; 4] {
 fn site_moves_a_tab_a_page_opened_moves_to_webkit_once_no_opener_holds_it_and_one_its_opener_can_reach_stays()
  {
     let (_offered, lab, opener, answers) = streaming_lab(json!({}));
+    let time = lab.hold_time();
     let _ = counts();
     let film = opened_tab(
         &lab,
@@ -698,6 +706,7 @@ fn site_moves_a_tab_a_page_opened_moves_to_webkit_once_no_opener_holds_it_and_on
         &answers,
         &[Opener::NotReady, Opener::Gone],
     );
+    time.advance(&lab, OPENER_RETRY);
     assert!(
         wait_for(&lab, Duration::from_secs(3), |lab| engine_of(lab, &film)
             == PageEngine::Webkit),
@@ -883,7 +892,9 @@ fn site_moves_a_chromium_rule_added_while_the_opener_check_waits_keeps_the_tab_i
 #[test]
 fn site_moves_an_opener_check_the_page_never_answers_counts_dropped_not_kept_for_its_opener() {
     let (_offered, lab, opener, answers) = streaming_lab(json!({}));
+    let time = lab.hold_time();
     let _ = counts();
+    hold_opener_checks(&lab);
     let silent = opened_tab(
         &lab,
         &opener,
@@ -891,6 +902,12 @@ fn site_moves_an_opener_check_the_page_never_answers_counts_dropped_not_kept_for
         &answers,
         &[Opener::NotReady],
     );
+    assert!(
+        !lab.held_replies().is_empty(),
+        "the opener check started on the held clock"
+    );
+    lab.engine.gate().stop_holding();
+    lab.drain();
     let seen = parking_lot::Mutex::new([0u64; 4]);
     let tally = |_: &Lab| {
         let mut seen = seen.lock();
@@ -899,7 +916,13 @@ fn site_moves_an_opener_check_the_page_never_answers_counts_dropped_not_kept_for
         }
         seen[3] > 0
     };
-    assert!(wait_for(&lab, Duration::from_secs(6), tally));
+    time.advance(&lab, OPENER_GIVE_UP - OPENER_RETRY * 2);
+    assert!(
+        !tally(&lab),
+        "the opener check keeps asking while its time isn't up"
+    );
+    time.advance(&lab, OPENER_RETRY * 2);
+    lab.settle_until("the opener check gives up", tally);
     assert_eq!(engine_of(&lab, &silent), PageEngine::Chromium);
     let seen = *seen.lock();
     assert_eq!([seen[2], seen[3]], [0, 1]);
@@ -1253,7 +1276,10 @@ fn site_moves_a_switch_waiting_on_its_prompt_stands_down_when_the_page_reloads()
         .state()
         .tab(run.tab.as_str())
         .and_then(|t| t.page.navigation_seq());
-    ardia_ui::UiHost::reload(&*lab.app, run.tab.clone(), false);
+    ardia_ui::UiHost::send(
+        &*lab.app,
+        ardia_ui::HostCommand::Reload(run.tab.clone(), false),
+    );
     lab.settle();
     assert_ne!(
         lab.state()
@@ -1460,6 +1486,7 @@ fn site_moves_a_mode_switch_asks_again_for_a_tab_whose_page_changed_while_it_ask
 #[test]
 fn site_moves_a_mode_switch_holds_its_pages_from_after_its_last_prompt() {
     let (_offered, lab, opener, answers) = streaming_lab(json!({ "engineMode": "chromium" }));
+    let time = lab.hold_time();
     let _popup = opened_tab(
         &lab,
         &opener,
@@ -1479,8 +1506,7 @@ fn site_moves_a_mode_switch_holds_its_pages_from_after_its_last_prompt() {
     lab.settle();
     lab.app.answer_confirm(1, true);
     settle_a_while(&lab);
-    let past_the_deadline = crate::webkit::swap::SWAP_DEADLINE + Duration::from_millis(500);
-    wait_for(&lab, past_the_deadline, |_| false);
+    time.advance(&lab, SWAP_DEADLINE + Duration::from_millis(500));
     lab.app.answer_confirm(2, true);
     lab.settle();
     assert_eq!(
@@ -1490,6 +1516,11 @@ fn site_moves_a_mode_switch_holds_its_pages_from_after_its_last_prompt() {
     assert!(
         crate::webkit::swap::swapping(&ruled),
         "the old page still covers the move, because nothing was held while the second prompt was open"
+    );
+    time.advance(&lab, SWAP_DEADLINE);
+    assert!(
+        !crate::webkit::swap::swapping(&ruled),
+        "the held clock passing the deadline ends the swap, as it would have ended one held before the second prompt"
     );
 }
 

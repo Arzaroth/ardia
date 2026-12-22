@@ -1,4 +1,5 @@
 #include "ardia/core/ac_permissions.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 
 #include <map>
 #include <memory>
@@ -58,7 +59,6 @@ NSString* KindName(permissions::RequestType type) {
     case RequestType::kIdleDetection:
       return @"idleDetection";
     case RequestType::kStorageAccess:
-    case RequestType::kTopLevelStorageAccess:
       return @"storageAccess";
     case RequestType::kWindowManagement:
       return @"windowManagement";
@@ -306,6 +306,11 @@ std::unique_ptr<permissions::PermissionPrompt> CreatePrompt(
     content::WebContents* contents,
     permissions::PermissionPrompt::Delegate* delegate,
     bool* default_handling) {
+  if (auto agent_prompt =
+          ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
+    *default_handling = false;
+    return agent_prompt;
+  }
   if (!WindowHost::ForContents(contents)) {
     *default_handling = true;
     return nullptr;

@@ -6,7 +6,7 @@ use ardia_state::model::LiveItem as TabLiveItem;
 use ardia_state::tabs::Tab;
 
 pub const PAGE_SIZE: usize = 8;
-pub const COMPLETION_MS: u64 = 2600;
+pub const COMPLETION_WINDOW: std::time::Duration = std::time::Duration::from_millis(2600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveSource {
@@ -185,7 +185,7 @@ pub struct FolderData {
     pub items: Vec<Item>,
     pub unread: HashSet<String>,
     pub hidden: HashSet<String>,
-    pub show_all: HashSet<Section>,
+    pub show_all: HashSet<(String, Section)>,
     pub collapsed_stacks: HashSet<String>,
     pub completing: HashMap<String, Completion>,
     pub completed_shown: usize,
@@ -222,17 +222,52 @@ impl Row {
     }
 }
 
+fn stack_home_sections(items: &[Item]) -> HashMap<&str, Section> {
+    let mut bottoms: HashMap<&str, (u32, Section)> = HashMap::new();
+    for it in items {
+        let Some(stack) = it.pr.as_ref().and_then(|pr| pr.stack.as_ref()) else {
+            continue;
+        };
+        let section = it.section.unwrap_or(Section::Authored);
+        bottoms
+            .entry(stack.id.as_str())
+            .and_modify(|bottom| {
+                if stack.position < bottom.0 {
+                    *bottom = (stack.position, section);
+                }
+            })
+            .or_insert((stack.position, section));
+    }
+    bottoms
+        .into_iter()
+        .map(|(id, (_, section))| (id, section))
+        .collect()
+}
+
+fn listed_section(it: &Item, stack_homes: &HashMap<&str, Section>) -> Section {
+    it.pr
+        .as_ref()
+        .and_then(|pr| pr.stack.as_ref())
+        .and_then(|stack| stack_homes.get(stack.id.as_str()).copied())
+        .unwrap_or_else(|| it.section.unwrap_or(Section::Authored))
+}
+
 pub fn folder_rows(folder: &Folder, items: &[Item], show_all: &HashSet<Section>) -> Vec<Row> {
     let sections: Vec<Section> = match folder.kind {
         FolderKind::PullRequests => vec![Section::Authored, Section::Review, Section::Team],
         FolderKind::Documents => vec![Section::Documents],
+    };
+    let stack_homes = if folder.group_stacks && folder.kind == FolderKind::PullRequests {
+        stack_home_sections(items)
+    } else {
+        HashMap::new()
     };
     let mut rows = Vec::new();
     for section in sections {
         let members: Vec<&Item> = items
             .iter()
             .filter(|it| {
-                section == Section::Documents || it.section.unwrap_or(Section::Authored) == section
+                section == Section::Documents || listed_section(it, &stack_homes) == section
             })
             .collect();
         if members.is_empty() {
@@ -622,6 +657,61 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_spanning_multiple_sections_shows_once_in_its_bottom_prs_section() {
+        let items = vec![
+            pr("bottom", Section::Review, Some(("s:1", 1))),
+            pr("mid", Section::Team, Some(("s:1", 2))),
+            pr("top", Section::Team, Some(("s:1", 3))),
+            pr("solo-team", Section::Team, None),
+        ];
+        let rows = folder_rows(&folder(FolderKind::PullRequests), &items, &HashSet::new());
+        let stacks: Vec<(&str, Vec<&str>)> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Stack { id, items, .. } => {
+                    Some((id.as_str(), items.iter().map(|i| i.id.as_str()).collect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stacks, vec![("s:1", vec!["bottom", "mid", "top"])]);
+        assert!(matches!(
+            rows[0],
+            Row::Header {
+                section: Section::Review,
+                ..
+            }
+        ));
+        assert!(matches!(rows[1], Row::Stack { .. }));
+        assert!(matches!(
+            rows[2],
+            Row::Header {
+                section: Section::Team,
+                ..
+            }
+        ));
+        assert!(matches!(&rows[3], Row::Item(item) if item.id == "solo-team"));
+
+        let mut ungrouped = folder(FolderKind::PullRequests);
+        ungrouped.group_stacks = false;
+        let flat = folder_rows(&ungrouped, &items, &HashSet::new());
+        assert_eq!(
+            flat.iter()
+                .filter(|r| matches!(r, Row::Stack { .. }))
+                .count(),
+            0
+        );
+        assert!(matches!(
+            flat[2],
+            Row::Header {
+                section: Section::Team,
+                ..
+            }
+        ));
+        assert_eq!(flat.len(), 6);
+    }
+
+    #[test]
     fn badges_follow_the_github_precedence() {
         let mut p = pr("1", Section::Authored, None).pr.expect("pr");
         assert_eq!(pr_badge(&p), Some(PrBadge::Passed));
@@ -690,7 +780,7 @@ pub fn entry_anchor(
     }
 }
 
-pub fn place_live<T>(entries: Vec<(String, T)>, folders: &[(Folder, T)]) -> Vec<T>
+pub fn place_live<T>(entries: Vec<(String, T)>, folders: &[(Folder, T)]) -> (Vec<T>, usize)
 where
     T: Clone,
 {
@@ -719,8 +809,9 @@ where
         out.push(value);
         out.extend(at(Some(key.as_str())));
     }
+    let tail_from = out.len();
     out.extend(tail);
-    out
+    (out, tail_from)
 }
 
 #[cfg(test)]
@@ -736,7 +827,7 @@ mod place_tests {
         after_a.after = Some(Some("t:a".into()));
         let mut lost = folder(FolderKind::Documents);
         lost.after = Some(Some("t:gone".into()));
-        let order = place_live(
+        let (order, tail_from) = place_live(
             vec![("t:a".into(), "a"), ("t:b".into(), "b")],
             &[
                 (top, "top"),
@@ -746,5 +837,6 @@ mod place_tests {
             ],
         );
         assert_eq!(order, vec!["top", "a", "after-a", "b", "lost", "unset"]);
+        assert_eq!(tail_from, 4);
     }
 }

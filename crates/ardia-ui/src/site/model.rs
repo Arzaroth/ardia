@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use ardia_engine::PermissionResult;
 use ardia_state::omnibox::url::{display_host, host_of};
 use ardia_state::tabs::{AutofillKind, PermissionKind, SitePrompt, Tab};
 use gpui::Image;
@@ -135,6 +134,51 @@ pub struct SitePage {
 impl SitePage {
     pub fn is_empty(&self) -> bool {
         *self == SitePage::default()
+    }
+
+    pub fn on_screen(&self, new_tab_page: bool, new_tab_over_page: bool) -> SitePage {
+        let SitePage {
+            permission,
+            password,
+            autofill,
+            external_app,
+            verification,
+            device,
+            engine_offer,
+            popups,
+        } = self;
+        SitePage {
+            permission: permission.clone().filter(|_| !new_tab_page),
+            password: password.clone(),
+            autofill: autofill.clone(),
+            external_app: external_app
+                .clone()
+                .filter(|_| !(new_tab_page && new_tab_over_page)),
+            verification: verification.clone(),
+            device: device.clone().filter(|_| !new_tab_page),
+            engine_offer: engine_offer.clone().filter(|_| !new_tab_page),
+            popups: popups.clone(),
+        }
+    }
+
+    pub fn waits_for_answer(&self) -> bool {
+        let SitePage {
+            permission,
+            password,
+            autofill,
+            external_app,
+            verification,
+            device,
+            engine_offer,
+            popups: _,
+        } = self;
+        permission.is_some()
+            || password.is_some()
+            || autofill.is_some()
+            || external_app.is_some()
+            || verification.is_some()
+            || device.is_some()
+            || engine_offer.is_some()
     }
 
     pub fn from_prompts(tab: &Tab) -> SitePage {
@@ -458,6 +502,7 @@ pub enum PopupsAnswer {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SiteAnswer {
     ExternalApp {
+        id: String,
         open: bool,
         remember: bool,
     },
@@ -481,6 +526,8 @@ pub enum SiteAnswer {
         kind: String,
         value: SettingValue,
     },
+    AutoPipOffOnlyHere,
+    AutoPipOffEverywhere,
     SetBlocking(bool),
     ClearData,
     RestoreHidden(Vec<String>),
@@ -656,6 +703,152 @@ pub fn featured_permissions(settings: &SiteSettings, in_use: InUse) -> Vec<&'sta
         })
         .map(|p| p.kind)
         .collect()
+}
+
+pub fn adaptive_dark_offered(state: &ardia_state::BrowserState, tab: &Tab, app_dark: bool) -> bool {
+    app_dark
+        && !tab.profile_id.is_incognito()
+        && ardia_state::engines::tab_engine(state, tab.id.as_str())
+            == ardia_state::model::PageEngine::Chromium
+        && ardia_state::adaptive_dark::site_of(&tab.url).is_some()
+}
+
+pub(super) fn toggle_adaptive_dark(
+    state: &ardia_state::BrowserState,
+    tab: &Tab,
+    window: &ardia_state::WindowId,
+) -> Vec<crate::msg::Msg> {
+    use crate::msg::Msg;
+    use ardia_state::adaptive_dark::ToggleSiteError;
+    use ardia_state::windows::ToastKind;
+
+    let (patch, on) = match ardia_state::adaptive_dark::toggle_site_patch(state, &tab.url) {
+        Ok(change) => change,
+        Err(ToggleSiteError::InvalidSite) => return Vec::new(),
+        Err(ToggleSiteError::LimitReached) => {
+            let toast = crate::popovers::toast::toast(
+                crate::i18n::t("Adaptive Dark Mode has reached its site limit."),
+                ToastKind::Error,
+                None,
+                crate::sidebar::motion_clock::now_ms(),
+            );
+            return vec![Msg::Store(ardia_state::Action::PushToast {
+                window: window.clone(),
+                toast,
+            })];
+        }
+    };
+    vec![
+        Msg::Store(ardia_state::Action::UpdateSettings {
+            patch,
+            from_sync: false,
+        }),
+        Msg::Count(if on {
+            "adaptive_dark_mode_site_turned_on"
+        } else {
+            "adaptive_dark_mode_site_turned_off"
+        }),
+    ]
+}
+
+pub const AUTO_PIP: &str = "autoPictureInPicture";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoPip {
+    On,
+    OffForSite,
+    OffEverywhere,
+}
+
+pub const AUTO_PIP_CHOICES: [AutoPip; 3] =
+    [AutoPip::On, AutoPip::OffForSite, AutoPip::OffEverywhere];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteAutoPip {
+    pub everywhere: bool,
+    pub site_off: bool,
+}
+
+impl SiteAutoPip {
+    pub fn of(everywhere: bool, settings: Option<&SiteSettings>) -> SiteAutoPip {
+        SiteAutoPip {
+            everywhere,
+            site_off: settings
+                .and_then(|s| s.get(AUTO_PIP))
+                .is_some_and(|s| !s.is_default && s.value == SettingValue::Block),
+        }
+    }
+
+    pub fn current(self) -> AutoPip {
+        if !self.everywhere {
+            AutoPip::OffEverywhere
+        } else if self.site_off {
+            AutoPip::OffForSite
+        } else {
+            AutoPip::On
+        }
+    }
+
+    pub fn site_value_for(self, choice: AutoPip) -> Option<SettingValue> {
+        if self.blocks_here_before_turning_on(choice) {
+            return None;
+        }
+        match choice {
+            AutoPip::On if self.site_off => Some(SettingValue::Default),
+            AutoPip::OffForSite if !self.site_off => Some(SettingValue::Block),
+            _ => None,
+        }
+    }
+
+    pub fn everywhere_for(self, choice: AutoPip) -> Option<bool> {
+        if self.blocks_here_before_turning_on(choice) {
+            return None;
+        }
+        let wanted = choice != AutoPip::OffEverywhere;
+        (wanted != self.everywhere).then_some(wanted)
+    }
+
+    pub fn blocks_here_before_turning_on(self, choice: AutoPip) -> bool {
+        choice == AutoPip::OffForSite && !self.everywhere
+    }
+
+    pub fn offered_by(settings: Option<&SiteSettings>) -> bool {
+        settings.is_some_and(|s| s.get(AUTO_PIP).is_some())
+    }
+}
+
+impl AutoPip {
+    pub fn id(self) -> &'static str {
+        match self {
+            AutoPip::On => "on",
+            AutoPip::OffForSite => "offForSite",
+            AutoPip::OffEverywhere => "offEverywhere",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoPip::On => "On",
+            AutoPip::OffForSite => "Off for this site",
+            AutoPip::OffEverywhere => "Off everywhere",
+        }
+    }
+
+    pub fn menu_title(self) -> &'static str {
+        match self {
+            AutoPip::On => "On",
+            AutoPip::OffForSite => "Off for This Site",
+            AutoPip::OffEverywhere => "Off Everywhere",
+        }
+    }
+
+    pub fn count(self) -> &'static str {
+        match self {
+            AutoPip::On => "site_auto_pip_turned_on",
+            AutoPip::OffForSite => "site_auto_pip_turned_off_for_site",
+            AutoPip::OffEverywhere => "site_auto_pip_turned_off_everywhere",
+        }
+    }
 }
 
 pub fn blocker_label(blocker: Option<SiteBlocker>, blocked: u32) -> String {
@@ -1068,9 +1261,9 @@ pub fn quoted_selection(text: &str) -> String {
     }
 }
 
-pub const SELECTION_BAR_HEIGHT: f32 = 26.0 + 2.0 * 4.0;
-pub const SELECTION_GAP: f32 = 6.0;
-pub const SELECTION_SHOW_DELAY_MS: u64 = 150;
+pub const SELECTION_BAR_HEIGHT: f32 = crate::primitives::controls::PUSH_HEIGHT + 2.0 * 4.0;
+pub const SELECTION_GAP: f32 = ardia_theme::tokens::space::S;
+pub const SELECTION_SETTLE_MS: u64 = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionPlace {
@@ -1101,7 +1294,34 @@ pub fn selection_place(
     Some(SelectionPlace { x, y, above })
 }
 
-pub const PROMPT_INPUT_DELAY_MS: u64 = 500;
+pub fn selection_place_clear_of(
+    rect: SelectionRect,
+    zoom: f32,
+    area: (f32, f32),
+    width: f32,
+    plate: Option<crate::window::layout::Rect>,
+) -> Option<SelectionPlace> {
+    let place = selection_place(rect, zoom, area, width)?;
+    let Some(plate) = plate.filter(|plate| {
+        place.x < plate.right()
+            && place.x + width > plate.x
+            && place.y < plate.bottom()
+            && place.y + SELECTION_BAR_HEIGHT > plate.y
+    }) else {
+        return Some(place);
+    };
+    let below = (rect.y + rect.height) * zoom + SELECTION_GAP;
+    let y = below
+        .max(plate.bottom() + SELECTION_GAP)
+        .min(area.1 - SELECTION_BAR_HEIGHT - 4.0);
+    Some(SelectionPlace {
+        x: place.x,
+        y,
+        above: false,
+    })
+}
+
+pub const PROMPT_INPUT_GUARD_MS: u64 = 500;
 
 pub fn prompt_input_allowed(
     visible_at_ms: u64,
@@ -1109,32 +1329,14 @@ pub fn prompt_input_allowed(
     previous_input_ms: u64,
     now_ms: u64,
 ) -> bool {
-    let settled = visible_at_ms.max(activated_at_ms) + PROMPT_INPUT_DELAY_MS;
-    now_ms >= settled && now_ms.saturating_sub(previous_input_ms) >= PROMPT_INPUT_DELAY_MS
+    let settled = visible_at_ms.max(activated_at_ms) + PROMPT_INPUT_GUARD_MS;
+    now_ms >= settled && now_ms.saturating_sub(previous_input_ms) >= PROMPT_INPUT_GUARD_MS
 }
 
-pub const ZOOM_BUBBLE_CLOSE_MS: u64 = 1500;
-
-pub fn zoom_icon(zoom: f64) -> &'static str {
-    if (zoom - 1.0).abs() < 0.001 {
-        "magnifyingglass"
-    } else if zoom > 1.0 {
-        "plus.magnifyingglass"
-    } else {
-        "minus.magnifyingglass"
-    }
-}
+pub const ZOOM_BUBBLE_TIMEOUT_MS: u64 = 1500;
 
 pub fn zoom_percent(zoom: f64) -> String {
     format!("{}%", (zoom * 100.0).round() as i64)
-}
-
-pub fn permission_result(accept: bool) -> PermissionResult {
-    if accept {
-        PermissionResult::Accept
-    } else {
-        PermissionResult::Deny
-    }
 }
 
 #[cfg(test)]
@@ -1400,7 +1602,81 @@ mod tests {
             "Set Up Verification Code in 1Password?"
         );
         assert_eq!(zoom_percent(1.1), "110%");
-        assert_eq!(zoom_icon(0.9), "minus.magnifyingglass");
         assert_eq!(certificate_fingerprint("ab:cd:ef"), "ab cd ef…".to_owned());
+    }
+
+    #[test]
+    fn auto_pip_reads_the_site_rule_under_the_global_switch() {
+        let blocked = SiteSettings::from_json(&serde_json::json!({
+            AUTO_PIP: {"value": "block", "isDefault": false}
+        }));
+        let globally_blocked = SiteSettings::from_json(&serde_json::json!({
+            AUTO_PIP: {"value": "block", "isDefault": true}
+        }));
+        assert_eq!(SiteAutoPip::of(true, None).current(), AutoPip::On);
+        assert_eq!(
+            SiteAutoPip::of(true, Some(&globally_blocked)).current(),
+            AutoPip::On
+        );
+        assert_eq!(
+            SiteAutoPip::of(true, Some(&blocked)).current(),
+            AutoPip::OffForSite
+        );
+        assert_eq!(
+            SiteAutoPip::of(false, Some(&blocked)).current(),
+            AutoPip::OffEverywhere
+        );
+        assert_eq!(
+            AUTO_PIP_CHOICES.map(|choice| choice.label()),
+            ["On", "Off for this site", "Off everywhere"]
+        );
+    }
+
+    #[test]
+    fn auto_pip_choices_change_only_what_differs() {
+        let on = SiteAutoPip {
+            everywhere: true,
+            site_off: false,
+        };
+        let site_off = SiteAutoPip {
+            everywhere: true,
+            site_off: true,
+        };
+        let all_off = SiteAutoPip {
+            everywhere: false,
+            site_off: false,
+        };
+        assert_eq!(
+            on.site_value_for(AutoPip::OffForSite),
+            Some(SettingValue::Block)
+        );
+        assert_eq!(on.everywhere_for(AutoPip::OffForSite), None);
+        assert_eq!(on.everywhere_for(AutoPip::OffEverywhere), Some(false));
+        assert_eq!(on.site_value_for(AutoPip::OffEverywhere), None);
+        assert_eq!(
+            site_off.site_value_for(AutoPip::On),
+            Some(SettingValue::Default)
+        );
+        assert_eq!(site_off.everywhere_for(AutoPip::On), None);
+        assert_eq!(all_off.everywhere_for(AutoPip::On), Some(true));
+        assert_eq!(all_off.site_value_for(AutoPip::On), None);
+        assert!(all_off.blocks_here_before_turning_on(AutoPip::OffForSite));
+        assert!(!on.blocks_here_before_turning_on(AutoPip::OffForSite));
+        assert!(!all_off.blocks_here_before_turning_on(AutoPip::On));
+        assert_eq!(all_off.everywhere_for(AutoPip::OffForSite), None);
+        assert_eq!(all_off.site_value_for(AutoPip::OffForSite), None);
+    }
+
+    #[test]
+    fn auto_pip_is_offered_only_when_the_engine_reports_it() {
+        let reported = SiteSettings::from_json(&serde_json::json!({
+            AUTO_PIP: {"value": "allow", "isDefault": true}
+        }));
+        let older_engine = SiteSettings::from_json(&serde_json::json!({
+            "javascript": {"value": "allow", "isDefault": true}
+        }));
+        assert!(SiteAutoPip::offered_by(Some(&reported)));
+        assert!(!SiteAutoPip::offered_by(Some(&older_engine)));
+        assert!(!SiteAutoPip::offered_by(None));
     }
 }

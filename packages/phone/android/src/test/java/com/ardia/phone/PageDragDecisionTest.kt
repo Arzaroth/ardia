@@ -1,9 +1,13 @@
 package com.ardia.phone
 
 import com.ardia.browser.TouchScrollers
+import com.ardia.browsing.PageSwipe
 import com.ardia.browsing.SwipeDirection
+import com.ardia.browsing.SwipeSettle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageDragDecisionTest {
@@ -21,7 +25,11 @@ class PageDragDecisionTest {
         isLoading: Boolean = false,
         closesPastBack: Boolean = false,
         reopensPastForward: Boolean = false,
-    ) = PageDragDecision.decide(mode, pull, dx, dy, startX, 1080f, 72f, canGoBack, canGoForward, canScrollLeft, canScrollRight, canScrollUp, isLoading, closesPastBack, reopensPastForward)
+        systemLeft: Float = 0f,
+        systemRight: Float = 0f,
+        width: Float = 1080f,
+        edge: Float = 72f,
+    ) = PageDragDecision.decide(mode, pull, dx, dy, startX, width, edge, canGoBack, canGoForward, canScrollLeft, canScrollRight, canScrollUp, isLoading, closesPastBack, reopensPastForward, systemLeft, systemRight)
 
     @Test
     fun aSidewaysDragGoesBackOrForwardOnlyWhenThePageCannotScrollThatWay() {
@@ -34,13 +42,64 @@ class PageDragDecisionTest {
     }
 
     @Test
-    fun edgesModeTakesOnlyDragsThatStartAtAnEdgeAndOffTakesNone() {
+    fun edgesModeTakesOnlyDragsThatStartAtAnEdgeOffTakesNoneAndAMissingModeIsEdges() {
         assertNull(decide(mode = SwipeMode.Edges, dx = 60f, startX = 500f))
         assertEquals(SwipeDirection.Back, decide(mode = SwipeMode.Edges, dx = 60f, startX = 20f)?.direction)
         assertEquals(SwipeDirection.Forward, decide(mode = SwipeMode.Edges, dx = -60f, startX = 1070f)?.direction)
         assertNull(decide(mode = SwipeMode.Off, dx = 60f))
-        assertEquals(SwipeMode.Off, SwipeMode.of("unknown"))
+        assertEquals(SwipeMode.Edges, SwipeMode.of("unknown"))
+        assertEquals(SwipeMode.Edges, SwipeMode.of(null))
+        assertEquals(SwipeMode.Off, SwipeMode.of("off"))
         assertEquals(SwipeMode.Edges, SwipeMode.of("edges"))
+    }
+
+    @Test
+    fun bothSystemBackStripsRejectBothSwipeDirectionsInEitherMode() {
+        for (mode in listOf(SwipeMode.Edges, SwipeMode.Anywhere)) {
+            for (startX in listOf(0f, 86f, 994f, 1080f)) {
+                for (dx in listOf(60f, -60f)) {
+                    assertNull("$mode from $startX with dx $dx", decide(mode = mode, dx = dx, startX = startX, systemLeft = 87f, systemRight = 87f))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun edgesStartAtEachSystemStripAndIncludeExactlyTwentyFourDpInward() {
+        for (density in listOf(1f, 2.75f, 3f)) {
+            for ((leftDp, rightDp) in listOf(29f to 29f, 18f to 42f, 42f to 18f, 0f to 29f, 29f to 0f, 0f to 0f)) {
+                val width = 360f * density
+                val left = leftDp * density
+                val right = rightDp * density
+                for ((dx, boundary, inward) in listOf(Triple(60f, left, 1f), Triple(-60f, width - right, -1f))) {
+                    val wanted = if (dx > 0) SwipeDirection.Back else SwipeDirection.Forward
+                    for ((offsetDp, expected) in listOf(-0.25f to null, 0f to wanted, 0.25f to wanted, 24f to wanted, 24.25f to null)) {
+                        val startX = boundary + inward * offsetDp * density
+                        for (mode in listOf(SwipeMode.Edges, SwipeMode.Anywhere)) {
+                            val expectedDirection = if (mode == SwipeMode.Anywhere && offsetDp >= 0f) wanted else expected
+                            assertEquals(
+                                "$mode density $density strips $leftDp/$rightDp dx $dx offset $offsetDp",
+                                expectedDirection,
+                                decide(mode = mode, dx = dx, startX = startX, systemLeft = left, systemRight = right, width = width, edge = 24f * density)?.direction,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun touchingOverlappingAndOversizedSystemStripsLeaveNoSwipeZone() {
+        for ((left, right) in listOf(540f to 540f, 200f to 880f, 600f to 600f, 2000f to 0f, 0f to 2000f, Float.MAX_VALUE to Float.MAX_VALUE)) {
+            for (mode in listOf(SwipeMode.Edges, SwipeMode.Anywhere)) {
+                for (startX in listOf(0f, 199f, 200f, 540f, 600f, 880f, 1080f)) {
+                    for (dx in listOf(60f, -60f)) {
+                        assertNull("$mode strips $left/$right from $startX dx $dx", decide(mode = mode, dx = dx, startX = startX, systemLeft = left, systemRight = right))
+                    }
+                }
+            }
+        }
     }
 
     @Test
@@ -136,5 +195,13 @@ class PageDragDecisionTest {
         assertNull(TouchScrollers.parseInnerScroll("innerScroll:a:12:2"))
         assertNull(TouchScrollers.parseInnerScroll("innerScroll:a:12"))
         assertNull(TouchScrollers.parseInnerScroll("touchScroller:100"))
+    }
+
+    @Test
+    fun aSwipeChainsOnlyWhileTheLastInHistorySwipeSettles() {
+        assertTrue(PageSwipe.takesTouch(busy = false, settling = null))
+        assertTrue(PageSwipe.takesTouch(busy = true, settling = SwipeSettle.InHistory))
+        assertFalse(PageSwipe.takesTouch(busy = true, settling = SwipeSettle.PastHistory))
+        assertFalse(PageSwipe.takesTouch(busy = true, settling = null))
     }
 }

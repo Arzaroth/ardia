@@ -6,7 +6,6 @@
 #include <string_view>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include "ardia/core/ac_fatal_note.h"
 #include "ardia/core/ac_feature_switches.h"
@@ -28,6 +27,8 @@
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
+#include "chrome/browser/ardia/ac_cli_lean_mode.h"
+#include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/common/chrome_paths.h"
@@ -69,7 +70,7 @@ namespace {
 
 bool g_browser_started = false;
 
-constexpr char kBundledContentBlockerId[] = "fajbdaomknpkicfjcpipdmcpoamdmilh";
+constexpr char kBundledContentBlockerId[] = "blockjmkbacgjkknlgpkjjiijinjdanf";
 
 bool IsBundledComponentExtension(const extensions::ExtensionId& extension_id) {
   return extension_id == kBundledContentBlockerId;
@@ -165,6 +166,7 @@ class ACBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
     StartLifetimeObservers();
     ardia::InstallCliConsoleRing();
+    ardia::InstallCliNetworkRing();
   }
   void PostBrowserStart() override {
     g_browser_started = true;
@@ -245,6 +247,33 @@ class ACContentBrowserClient : public ChromeContentBrowserClient {
     MaybeAddNavigationHoldThrottle(registry);
     ardia::AddScriptsPagesThrottle(registry);
   }
+  void WillCreateURLLoaderFactory(
+      content::BrowserContext* browser_context,
+      content::RenderFrameHost* frame,
+      int render_process_id,
+      URLLoaderFactoryType type,
+      const url::Origin& request_initiator,
+      const net::IsolationInfo& isolation_info,
+      std::optional<int64_t> navigation_id,
+      ukm::SourceIdObj ukm_source_id,
+      network::URLLoaderFactoryBuilder& factory_builder,
+      mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>*
+          header_client,
+      bool* bypass_redirect_checks,
+      bool* disable_secure_dns,
+      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+      bool is_for_network_service) override {
+    ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+        browser_context, frame, render_process_id, type, request_initiator,
+        isolation_info, navigation_id, ukm_source_id, factory_builder,
+        header_client, bypass_redirect_checks, disable_secure_dns,
+        factory_override, std::move(navigation_response_task_runner),
+        is_for_network_service);
+    if (type == URLLoaderFactoryType::kDocumentSubResource && frame) {
+      ardia::MaybeProxyLeanURLLoaderFactory(frame, factory_builder);
+    }
+  }
   std::optional<base::TimeDelta> GetSpareRendererDelayForSiteURL(
       const GURL& site_url) override {
     std::optional<base::TimeDelta> delay =
@@ -297,31 +326,29 @@ ACMainDelegate::~ACMainDelegate() = default;
 
 namespace {
 
-void KeepMemoryReducer(base::CommandLine* command_line) {
-  const std::string flags = command_line->GetSwitchValueASCII(blink::switches::kJavaScriptFlags);
-  std::vector<std::string> kept;
-  bool dropped = false;
-  for (const std::string& flag :
-       base::SplitString(flags, " ,", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
-    if (flag == "--no-memory-reducer" || flag == "--no_memory_reducer") {
-      dropped = true;
-    } else {
-      kept.push_back(flag);
-    }
-  }
-  if (!dropped) {
-    return;
-  }
+void UseIdleMemoryReducerInExtensions(base::CommandLine* command_line) {
+  auto flags = base::SplitString(
+      command_line->GetSwitchValueASCII(blink::switches::kJavaScriptFlags),
+      " ,\t\n\r\f\v", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  SetExtensionMemoryDefaults(flags);
   command_line->RemoveSwitch(blink::switches::kJavaScriptFlags);
-  if (!kept.empty()) {
-    command_line->AppendSwitchASCII(blink::switches::kJavaScriptFlags, base::JoinString(kept, " "));
+  command_line->AppendSwitchASCII(blink::switches::kJavaScriptFlags,
+                                  base::JoinString(flags, " "));
+}
+
+void MergeUnlessDecided(base::CommandLine* command_line,
+                        const char* list,
+                        std::string_view feature) {
+  if (!CommandLineDecidesFeature(*command_line, feature)) {
+    MergeFeatures(command_line, list, feature);
   }
 }
 
 constexpr int kDiskSpaceCheckSeconds = 60;
 
 void QuietIdleTimers(base::CommandLine* command_line) {
-  MergeFeatures(command_line, switches::kEnableFeatures, "PartitionAllocAdaptiveMemoryReclaimInterval");
+  MergeUnlessDecided(command_line, switches::kEnableFeatures,
+                     "PartitionAllocAdaptiveMemoryReclaimInterval");
   g_ardia_skip_cpu_health_sampling = true;
   g_ardia_disk_space_check_seconds = kDiskSpaceCheckSeconds;
   g_ardia_lazy_storage_usage = true;
@@ -331,13 +358,25 @@ void QuietIdleTimers(base::CommandLine* command_line) {
   g_ardia_hybrid_scan_on_demand = true;
 }
 
+void TrimStartupAndSwitchWork(base::CommandLine* command_line) {
+  MergeUnlessDecided(command_line, switches::kDisableFeatures,
+                     "SettingsGlowupJourneys");
+  MergeUnlessDecided(command_line, switches::kDisableFeatures,
+                     "TabHoverCardImages");
+  MergeUnlessDecided(command_line, switches::kEnableFeatures,
+                     "DeferSpellcheckInitialization");
+  MergeUnlessDecided(command_line, switches::kEnableFeatures,
+                     "OnlyUseWindowResizeHelperOnResize");
+  ConfigureLazyKeyedServices(command_line);
+}
+
 }
 
 std::optional<int> ACMainDelegate::BasicStartupComplete() {
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
   MergeFeatures(command_line, switches::kDisableFeatures,
                 "Glic,GlicActor,GlicActorUi,ApiGlicPrivate,ContextualCueing,"
-                "GlicZeroStateSuggestions,SettingsGlowupJourneys");
+                "GlicZeroStateSuggestions");
   if (!command_line->HasSwitch(switches::kProcessType)) {
     NoteFatalMessagesInCrashReports();
     g_ardia_background_instance = BackgroundInstance();
@@ -349,12 +388,16 @@ std::optional<int> ACMainDelegate::BasicStartupComplete() {
     command_line->AppendSwitch(switches::kNoDefaultBrowserCheck);
     command_line->AppendSwitch("keep-old-history");
     command_line->RemoveSwitch(switches::kMakeDefaultBrowser);
-    MergeFeatures(command_line, switches::kEnableFeatures, "WebContentsDiscard");
+    MergeUnlessDecided(command_line, switches::kEnableFeatures,
+                       "WebContentsDiscard");
     ReportDanglingUnretainedWithoutCrashing(command_line);
     QuietIdleTimers(command_line);
+    TrimStartupAndSwitchWork(command_line);
   }
-  if (command_line->HasSwitch(extensions::switches::kExtensionProcess)) {
-    KeepMemoryReducer(command_line);
+  if (command_line->HasSwitch(extensions::switches::kExtensionProcess) &&
+      command_line->GetSwitchValueASCII(switches::kProcessType) ==
+          switches::kRendererProcess) {
+    UseIdleMemoryReducerInExtensions(command_line);
   }
   return ChromeMainDelegate::BasicStartupComplete();
 }

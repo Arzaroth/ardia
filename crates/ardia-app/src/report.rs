@@ -88,6 +88,15 @@ impl Uploader<'_> {
     fn retrying(&self, retries: &mut u32, call: &dyn Fn() -> JsonReply) -> (JsonReply, u32) {
         let mut attempts = 1;
         loop {
+            if (self.cancelled)() {
+                return (
+                    JsonReply {
+                        status: 0,
+                        json: Value::Null,
+                    },
+                    attempts,
+                );
+            }
             let reply = call();
             let delay = RETRY_DELAYS_MS.get(attempts as usize - 1).copied();
             if succeeded(reply.status)
@@ -99,9 +108,6 @@ impl Uploader<'_> {
             }
             *retries += 1;
             (self.sleep)(Duration::from_millis(delay.unwrap_or(0)));
-            if (self.cancelled)() {
-                return (reply, attempts);
-            }
             attempts += 1;
         }
     }
@@ -135,6 +141,9 @@ impl Uploader<'_> {
             (self.on_state)(state.clone());
             state
         };
+        if (self.cancelled)() {
+            return finish(UploadState::Idle);
+        }
         let mut retries = 0;
         let key = (INGEST_KEY_HEADER, APP_INGEST_KEY.to_owned());
         let mut created = match resume {
@@ -374,13 +383,43 @@ pub struct ReportHub {
     transport: Option<Arc<dyn Transport>>,
     store: Option<Arc<BrowserStore>>,
     notify: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
-    cancelled: Arc<AtomicBool>,
+    send_cancelled: Mutex<Arc<AtomicBool>>,
     identity: Mutex<Option<String>>,
     local: Mutex<Option<crate::report_local::Exported>>,
     data_dir: Option<PathBuf>,
     draft_restored: AtomicBool,
-    last_saved_draft: Mutex<Option<String>>,
-    draft_saver: Mutex<Option<std::sync::mpsc::Sender<Option<String>>>>,
+    draft_saver: Mutex<DraftSaver>,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+struct DraftSaver {
+    last: Option<String>,
+    queue: Option<std::sync::mpsc::Sender<DraftWrite>>,
+}
+
+enum DraftWrite {
+    Save(Option<String>),
+    #[cfg(test)]
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+fn write_saved_draft(data: &ardia_state::persistence::DataDir, json: Option<String>) {
+    let written = match json {
+        Some(json) => data
+            .write_atomic(crate::report_draft::SAVED_DRAFT_DOC, json.as_bytes())
+            .map_err(|e| e.to_string()),
+        None => data
+            .path(crate::report_draft::SAVED_DRAFT_DOC)
+            .map_err(|e| e.to_string())
+            .and_then(|path| match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }),
+    };
+    if let Err(problem) = written {
+        log::debug!("report draft couldn't be saved: {problem}");
+    }
 }
 
 pub fn system_line() -> String {
@@ -413,14 +452,43 @@ impl ReportHub {
             transport,
             store,
             notify: Mutex::new(Vec::new()),
-            cancelled: Arc::new(AtomicBool::new(false)),
+            send_cancelled: Mutex::new(Arc::new(AtomicBool::new(false))),
             identity: Mutex::new(None),
             local: Mutex::new(None),
             data_dir,
             draft_restored: AtomicBool::new(false),
-            last_saved_draft: Mutex::new(None),
-            draft_saver: Mutex::new(None),
+            draft_saver: Mutex::new(DraftSaver::default()),
+            workers: Mutex::new(Vec::new()),
         })
+    }
+
+    fn track_worker(&self, worker: std::thread::JoinHandle<()>) {
+        let mut workers = self.workers.lock();
+        workers.retain(|running| !running.is_finished());
+        workers.push(worker);
+    }
+
+    #[cfg(test)]
+    fn settle(&self) {
+        loop {
+            let running = std::mem::take(&mut *self.workers.lock());
+            if running.is_empty() {
+                break;
+            }
+            for worker in running {
+                worker.join().expect("a report worker finished");
+            }
+        }
+        let (done, flushed) = std::sync::mpsc::channel();
+        let queued = self
+            .draft_saver
+            .lock()
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.send(DraftWrite::Flush(done)).is_ok());
+        if queued {
+            flushed.recv().expect("the draft saver wrote its queue");
+        }
     }
 
     fn restore_draft_once(&self) -> Option<bool> {
@@ -435,7 +503,7 @@ impl ReportHub {
             )
             .ok()
             .flatten();
-        *self.last_saved_draft.lock() = bytes
+        self.draft_saver.lock().last = bytes
             .as_deref()
             .and_then(|b| std::str::from_utf8(b).ok())
             .map(str::to_owned);
@@ -462,6 +530,7 @@ impl ReportHub {
         if !self.draft_restored.load(Ordering::Acquire) {
             return;
         }
+        let mut saver = self.draft_saver.lock();
         let view = self.view();
         let identity_id = match &view.upload {
             UploadState::Failed {
@@ -480,53 +549,46 @@ impl ReportHub {
                 .as_deref()
                 .map(|id| crate::report_draft::SavedIdentity { id, install }),
         );
-        {
-            let mut last = self.last_saved_draft.lock();
-            if *last == json {
-                return;
-            }
-            last.clone_from(&json);
+        if saver.last == json {
+            return;
         }
-        let mut saver = self.draft_saver.lock();
-        if saver.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        if saver.queue.is_none() {
+            let (queue, writes) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new()
                 .name("ardia-report-draft".into())
                 .spawn(move || {
                     let data = ardia_state::persistence::DataDir::new(dir);
-                    while let Ok(mut latest) = rx.recv() {
-                        while let Ok(newer) = rx.try_recv() {
-                            latest = newer;
-                        }
-                        let written = match latest {
-                            Some(json) => data
-                                .write_atomic(crate::report_draft::SAVED_DRAFT_DOC, json.as_bytes())
-                                .map_err(|e| e.to_string()),
-                            None => data
-                                .path(crate::report_draft::SAVED_DRAFT_DOC)
-                                .map_err(|e| e.to_string())
-                                .and_then(|path| match std::fs::remove_file(path) {
-                                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                                        Err(e.to_string())
+                    while let Ok(first) = writes.recv() {
+                        let mut latest = None;
+                        for write in std::iter::once(first).chain(writes.try_iter()) {
+                            match write {
+                                DraftWrite::Save(json) => latest = Some(json),
+                                #[cfg(test)]
+                                DraftWrite::Flush(done) => {
+                                    if let Some(json) = latest.take() {
+                                        write_saved_draft(&data, json);
                                     }
-                                    _ => Ok(()),
-                                }),
-                        };
-                        if let Err(problem) = written {
-                            log::debug!("report draft couldn't be saved: {problem}");
+                                    let _ = done.send(());
+                                }
+                            }
+                        }
+                        if let Some(json) = latest {
+                            write_saved_draft(&data, json);
                         }
                     }
                 });
             match spawned {
-                Ok(_) => *saver = Some(tx),
+                Ok(_) => saver.queue = Some(queue),
                 Err(problem) => {
                     log::debug!("report draft saver couldn't start: {problem}");
                     return;
                 }
             }
         }
-        if let Some(tx) = saver.as_ref() {
-            let _ = tx.send(json);
+        if let Some(queue) = saver.queue.as_ref()
+            && queue.send(DraftWrite::Save(json.clone())).is_ok()
+        {
+            saver.last = json;
         }
     }
 
@@ -567,19 +629,26 @@ impl ReportHub {
     }
 
     fn close_now(self: &Arc<Self>) {
-        if self.view().upload.busy() {
-            self.cancelled.store(true, Ordering::Release);
-            self.set(|v| v.upload = UploadState::Idle);
-        }
-        if self.view().sent.is_some() {
-            self.reset();
-            return;
-        }
+        let mut sent = false;
         self.set(|v| {
-            v.window = None;
-            v.attached_open = false;
-            v.preview = false;
+            if v.upload.busy() {
+                self.cancel_send();
+                v.upload = UploadState::Idle;
+            }
+            sent = v.sent.is_some();
+            if !sent {
+                v.window = None;
+                v.attached_open = false;
+                v.preview = false;
+            }
         });
+        if sent {
+            self.reset();
+        }
+    }
+
+    fn cancel_send(&self) {
+        self.send_cancelled.lock().store(true, Ordering::Release);
     }
 
     pub fn subscribe(&self, notify: Arc<dyn Fn() + Send + Sync>) {
@@ -592,7 +661,8 @@ impl ReportHub {
             change(Arc::make_mut(&mut view));
         }
         self.save_draft();
-        for listener in self.notify.lock().clone() {
+        let listeners = self.notify.lock().clone();
+        for listener in listeners {
             listener();
         }
     }
@@ -604,7 +674,10 @@ impl ReportHub {
     }
 
     fn files(&self) -> Vec<ReportFile> {
-        let view = self.view();
+        self.files_of(&self.view())
+    }
+
+    fn files_of(&self, view: &ReportView) -> Vec<ReportFile> {
         let mut files = Vec::new();
         let measured = |path: &str, bytes: u64| {
             std::fs::metadata(path)
@@ -663,7 +736,8 @@ impl ReportHub {
                         v.local_events = lines;
                     }
                 });
-            });
+            })
+            .map(|handle| self.track_worker(handle));
         if let Err(problem) = spawned {
             log::debug!("local events couldn't be read: {problem}");
         }
@@ -825,6 +899,7 @@ impl ReportHub {
     }
 
     fn reset(self: &Arc<Self>) {
+        self.cancel_send();
         *self.identity.lock() = None;
         if self.view().recording.hides_sheet()
             && let Some(backend) = self.backend.lock().take()
@@ -1041,7 +1116,8 @@ impl ReportHub {
                 let worker = Arc::clone(&hub);
                 let spawned = std::thread::Builder::new()
                     .name("ardia-report-trace".into())
-                    .spawn(move || worker.save_trace(raw, &dir, seconds));
+                    .spawn(move || worker.save_trace(raw, &dir, seconds))
+                    .map(|handle| hub.track_worker(handle));
                 if spawned.is_err() {
                     hub.set(|v| v.trace = TraceState::Failed);
                 }
@@ -1120,7 +1196,18 @@ impl ReportHub {
         let Some(transport) = self.transport.clone() else {
             return;
         };
-        self.cancelled.store(false, Ordering::Release);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut claimed = None;
+        self.set(|v| {
+            if let Some(failed) = v.claim_send() {
+                *self.send_cancelled.lock() = Arc::clone(&cancelled);
+                claimed = Some((failed, v.clone()));
+            }
+        });
+        let Some((failed, view)) = claimed else {
+            return;
+        };
+        let before_send = failed.clone();
         let consent = crate::counted::token();
         let hub = Arc::clone(self);
         let carried = crate::counted::carried();
@@ -1128,50 +1215,77 @@ impl ReportHub {
             .name("ardia-report".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                let files = hub.files();
-                let failed = hub.view().upload.clone();
+                let is_cancelled = || cancelled.load(Ordering::Acquire);
+                let files = hub.files_of(&view);
                 let restart = restart_reason(&failed, &files);
                 let resume = match (&failed, restart) {
                     (UploadState::Failed { created, .. }, None) => created.clone(),
                     _ => None,
                 };
+                let install = (view.sharing || view.draft.watch)
+                    .then(|| hub.install_id())
+                    .flatten();
                 let id = {
                     let mut identity = hub.identity.lock();
+                    if is_cancelled() {
+                        return;
+                    }
                     if resume.is_none() || identity.is_none() {
-                        let view = hub.view();
-                        let install = (view.sharing || view.draft.watch)
-                            .then(|| hub.install_id())
-                            .flatten();
                         *identity =
                             Some(install.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
                     }
                     identity.clone().unwrap_or_default()
                 };
-                let view = hub.view();
                 let payload = build_payload(&view.draft, &hub.context(&view, &id, files.clone()));
-                let cancelled = Arc::clone(&hub.cancelled);
-                let state_hub = Arc::clone(&hub);
                 let uploader = Uploader {
                     transport: transport.as_ref(),
                     endpoint: endpoint(),
                     sleep: &|d| std::thread::sleep(d),
-                    cancelled: &move || cancelled.load(Ordering::Acquire),
-                    on_state: &move |state| {
-                        if !state_hub.cancelled.load(Ordering::Acquire) {
-                            state_hub.set(|v| v.upload = state);
+                    cancelled: &is_cancelled,
+                    on_state: &|state| {
+                        if !matches!(state, UploadState::Sent(_)) {
+                            hub.set(|v| {
+                                if !is_cancelled() {
+                                    v.upload = state;
+                                }
+                            });
                         }
                     },
                 };
                 let resumed = resume.is_some();
                 let result = uploader.send(&payload, &files, resume);
                 let days = watch_days(&view.draft, view.sharing);
+                let mut committed = false;
+                if let UploadState::Sent(sent) = &result {
+                    let shown = anonymous_identity(&id);
+                    let report = SentReport {
+                        id: sent.id.clone(),
+                        issue_url: sent.issue_url.clone(),
+                        issue_number: sent.issue_number,
+                        name: sent.name.clone().unwrap_or(shown.name),
+                        colors: shown.colors,
+                        angle: shown.angle,
+                        watch_until: (days > 0).then(|| watch_end_date(now_ms())),
+                        watch_turns_off: !view.sharing,
+                    };
+                    hub.set(|v| {
+                        if !is_cancelled() {
+                            v.upload = result.clone();
+                            v.sent = Some(report);
+                            committed = true;
+                        }
+                    });
+                }
                 if let UploadState::Sent(sent) = &result
+                    && committed
                     && days > 0
                     && let Some(client) = ardia_telemetry::client()
                 {
                     client.start_watch(&sent.id, days);
                 }
-                if let UploadState::Sent(sent) = &result {
+                if let UploadState::Sent(sent) = &result
+                    && committed
+                {
                     let mut props = serde_json::Map::new();
                     props.insert("kind".into(), serde_json::json!(view.draft.kind.value()));
                     props.insert(
@@ -1210,7 +1324,7 @@ impl ReportHub {
                     attempts,
                     ..
                 } = &result
-                    && !hub.cancelled.load(Ordering::Acquire)
+                    && !is_cancelled()
                 {
                     let failure = crate::report_telemetry::Failure {
                         stage: *stage,
@@ -1230,24 +1344,11 @@ impl ReportHub {
                         consent.as_ref(),
                     );
                 }
-                if let UploadState::Sent(sent) = result {
-                    let shown = anonymous_identity(&id);
-                    hub.set(|v| {
-                        v.sent = Some(SentReport {
-                            id: sent.id,
-                            issue_url: sent.issue_url,
-                            issue_number: sent.issue_number,
-                            name: sent.name.unwrap_or(shown.name),
-                            colors: shown.colors,
-                            angle: shown.angle,
-                            watch_until: (days > 0).then(|| watch_end_date(now_ms())),
-                            watch_turns_off: !view.sharing,
-                        })
-                    });
-                }
-            });
+            })
+            .map(|handle| self.track_worker(handle));
         if let Err(problem) = spawned {
             log::warn!("report couldn't send: {problem}");
+            self.set(|v| v.upload = before_send);
         }
     }
 }
@@ -1461,14 +1562,6 @@ mod tests {
         hub
     }
 
-    fn eventually(what: &str, check: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !check() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     #[test]
     fn recording_walks_the_old_state_machine() {
         let dir = tempfile::tempdir().expect("dir");
@@ -1598,23 +1691,23 @@ mod tests {
                 .and_then(|v| v.as_bool())
                 == Some(true)
         };
-        eventually("tracing to begin", tracing);
+        assert!(tracing(), "tracing began");
         let backend = MockBackend::new();
         hub.recording_started(false, backend);
         hub.recording_tick(5.0);
         assert_eq!(hub.view().trace, TraceState::Tracing);
         hub.recording_tick(f64::from(TRACE_MAX_SECONDS));
-        eventually("the trace to settle", || {
-            !matches!(hub.view().trace, TraceState::Tracing | TraceState::Saving)
-        });
+        hub.settle();
         assert_eq!(hub.view().trace, TraceState::Failed);
         assert!(!tracing());
         hub.command(ReportCommand::DiscardRecording);
         let _ = futures::executor::block_on(engine.begin_tracing());
         hub.plan_recording().expect("plan while busy");
-        eventually("a busy engine to fail the trace", || {
-            hub.view().trace == TraceState::Failed
-        });
+        assert_eq!(
+            hub.view().trace,
+            TraceState::Failed,
+            "a busy engine fails the trace"
+        );
     }
 
     #[test]
@@ -1681,10 +1774,7 @@ mod tests {
         ));
         hub.command(ReportCommand::SetWatch(true));
         hub.command(ReportCommand::Send);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while hub.view().sent.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        hub.settle();
         let sent = hub.view().sent.clone().expect("sent");
         assert!(sent.watch_until.is_some());
         let (report, _, turned_on) = started.client.watch_status().expect("the watch started");
@@ -1692,6 +1782,337 @@ mod tests {
         assert!(turned_on);
         assert!(started.client.is_sharing());
         started.client.stop_watch();
+    }
+
+    const SEND_WAIT: Duration = Duration::from_secs(10);
+
+    #[derive(Default)]
+    struct Gate {
+        state: std::sync::Mutex<(bool, bool)>,
+        bell: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn pass(&self) {
+            let mut state = self.state.lock().expect("gate");
+            state.0 = true;
+            self.bell.notify_all();
+            let (state, _) = self
+                .bell
+                .wait_timeout_while(state, SEND_WAIT, |(_, open)| !*open)
+                .expect("gate");
+            assert!(state.1, "the gate opened");
+        }
+
+        fn open(&self) {
+            self.state.lock().expect("gate").1 = true;
+            self.bell.notify_all();
+        }
+
+        fn reached(&self) {
+            let state = self.state.lock().expect("gate");
+            let (state, _) = self
+                .bell
+                .wait_timeout_while(state, SEND_WAIT, |(arrived, _)| !*arrived)
+                .expect("gate");
+            assert!(state.0, "the create call arrived");
+        }
+    }
+
+    struct Sending {
+        hub: Arc<ReportHub>,
+        stub: Arc<StubTransport>,
+        gates: Arc<Vec<Gate>>,
+        torn: Arc<AtomicBool>,
+    }
+
+    impl Sending {
+        fn new(failed_completes: usize) -> Sending {
+            let gates: Arc<Vec<Gate>> = Arc::new((0..4).map(|_| Gate::default()).collect());
+            let held = Arc::clone(&gates);
+            let arrivals = std::sync::atomic::AtomicUsize::new(0);
+            let completes = std::sync::atomic::AtomicUsize::new(0);
+            let stub = StubTransport::new(Box::new(move |method, url, _| {
+                if method == "POST" && url.ends_with("/feedback") {
+                    let n = arrivals.fetch_add(1, Ordering::SeqCst);
+                    if let Some(gate) = held.get(n) {
+                        gate.pass();
+                    }
+                    reply(
+                        201,
+                        json!({"id": format!("FB-{}", n + 1), "upload_token": "tok"}),
+                    )
+                } else if url.ends_with("/complete")
+                    && completes.fetch_add(1, Ordering::SeqCst) < failed_completes
+                {
+                    reply(422, json!({"error": "invalid", "message": "Try once more"}))
+                } else {
+                    reply(200, json!({}))
+                }
+            }));
+            let hub = ReportHub::new(Some(stub.clone() as Arc<dyn Transport>), None, None, None);
+            let torn = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&torn);
+            let watched = Arc::downgrade(&hub);
+            hub.subscribe(Arc::new(move || {
+                if let Some(hub) = watched.upgrade() {
+                    let view = hub.view();
+                    if matches!(view.upload, UploadState::Sent(_)) != view.sent.is_some() {
+                        seen.store(true, Ordering::SeqCst);
+                    }
+                }
+            }));
+            Sending {
+                hub,
+                stub,
+                gates,
+                torn,
+            }
+        }
+
+        fn open_all(&self) {
+            self.gates.iter().for_each(Gate::open);
+        }
+
+        fn draft(&self, title: &str) {
+            self.hub.command(ReportCommand::Open {
+                window: WindowId::new("w"),
+                source: ReportSource::Menu,
+            });
+            self.hub.command(ReportCommand::SetTitle(title.into()));
+            self.hub.command(ReportCommand::SetDescription(
+                "They vanish after a restart.".into(),
+            ));
+        }
+
+        fn listen(&self) -> std::sync::mpsc::Receiver<()> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.hub.subscribe(Arc::new(move || {
+                let _ = tx.send(());
+            }));
+            rx
+        }
+
+        fn wait_for(&self, done: impl Fn(&ReportView) -> bool) -> Arc<ReportView> {
+            let changed = self.listen();
+            let deadline = Instant::now() + SEND_WAIT;
+            loop {
+                let view = self.hub.view();
+                assert!(
+                    !self.torn.load(Ordering::SeqCst),
+                    "Sent and its confirmation arrive in one update"
+                );
+                if done(&view) {
+                    return view;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "timed out at {:?}", view.upload);
+                let _ = changed.recv_timeout(left);
+            }
+        }
+
+        fn created_bodies(&self) -> Vec<String> {
+            self.stub
+                .calls
+                .lock()
+                .iter()
+                .filter(|(method, url, _, _)| method == "POST" && url.ends_with("/feedback"))
+                .map(|(_, _, _, body)| {
+                    String::from_utf8_lossy(body.as_deref().unwrap_or_default()).into_owned()
+                })
+                .collect()
+        }
+
+        fn posts(&self, suffix: &str) -> usize {
+            self.stub
+                .calls
+                .lock()
+                .iter()
+                .filter(|(method, url, _, _)| method == "POST" && url.ends_with(suffix))
+                .count()
+        }
+
+        fn sent_id(view: &ReportView) -> Option<String> {
+            view.sent.as_ref().map(|sent| sent.id.clone())
+        }
+    }
+
+    #[test]
+    fn rapid_sends_create_one_report() {
+        let sending = Sending::new(0);
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        assert!(
+            sending.hub.view().upload.busy(),
+            "the sheet shows Sending the moment Send is pressed"
+        );
+        assert!(!sending.hub.view().may_start_sending());
+        sending.hub.command(ReportCommand::Send);
+        sending.hub.command(ReportCommand::Send);
+        sending.open_all();
+        let view = sending.wait_for(|v| matches!(v.upload, UploadState::Sent(_)));
+        assert!(
+            view.sent.is_some(),
+            "the upload and the confirmation arrive together"
+        );
+        sending.hub.command(ReportCommand::Send);
+        assert!(
+            matches!(sending.hub.view().upload, UploadState::Sent(_)),
+            "a Send after Sent claims nothing"
+        );
+        assert_eq!(sending.posts("/feedback"), 1);
+        assert_eq!(sending.posts("/complete"), 1);
+    }
+
+    #[test]
+    fn try_again_after_a_failed_upload_sends_it() {
+        let sending = Sending::new(1);
+        sending.open_all();
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        let failed = sending.wait_for(|v| matches!(v.upload, UploadState::Failed { .. }));
+        assert!(failed.sent.is_none());
+        assert!(failed.may_start_sending(), "Try Again is enabled");
+        sending.hub.command(ReportCommand::Send);
+        let view = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&view).as_deref(), Some("FB-2"));
+        assert_eq!(sending.posts("/complete"), 2);
+    }
+
+    #[test]
+    fn a_new_report_sends_after_a_sent_one() {
+        let sending = Sending::new(0);
+        sending.open_all();
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        let first = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&first).as_deref(), Some("FB-1"));
+        sending.hub.command(ReportCommand::Close);
+        sending.draft("Downloads stall");
+        let fresh = sending.hub.view();
+        assert!(fresh.sent.is_none() && fresh.may_start_sending());
+        assert_eq!(fresh.draft.title, "Downloads stall");
+        sending.hub.command(ReportCommand::Send);
+        let second = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&second).as_deref(), Some("FB-2"));
+        assert_eq!(sending.posts("/feedback"), 2);
+    }
+
+    #[test]
+    fn a_stopped_send_never_finishes_beside_the_next_one() {
+        let sending = Sending::new(0);
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        sending.gates[0].reached();
+        sending.hub.command(ReportCommand::Close);
+        assert_eq!(sending.hub.view().upload, UploadState::Idle);
+        assert_eq!(sending.hub.view().window, None);
+        sending.draft("Tabs vanish");
+        sending.hub.command(ReportCommand::Send);
+        sending.gates[1].reached();
+        let changed = sending.listen();
+        sending.gates[0].open();
+        changed
+            .recv_timeout(SEND_WAIT)
+            .expect("the stopped send ran to its next step");
+        assert_eq!(
+            sending.hub.view().upload,
+            UploadState::Creating,
+            "the stopped send left the new one alone"
+        );
+        assert_eq!(sending.posts("/complete"), 0);
+        sending.gates[1].open();
+        let view = sending.wait_for(|v| v.sent.is_some());
+        assert_eq!(Sending::sent_id(&view).as_deref(), Some("FB-2"));
+        assert_eq!(sending.posts("/feedback"), 2);
+        assert_eq!(sending.posts("/complete"), 1, "only the new send uploads");
+    }
+
+    #[test]
+    fn a_delayed_stopped_send_never_posts_the_reopened_draft() {
+        let sending = Sending::new(0);
+        sending.open_all();
+        sending.draft("First report");
+        let parked = sending.hub.identity.lock();
+        sending.hub.command(ReportCommand::Send);
+        sending.hub.command(ReportCommand::Close);
+        sending.draft("Second report");
+        sending.hub.command(ReportCommand::Send);
+        drop(parked);
+        let view = sending.wait_for(|v| matches!(v.upload, UploadState::Sent(_)));
+        assert!(view.sent.is_some());
+        let bodies = sending.created_bodies();
+        assert_eq!(bodies.len(), 1, "the stopped send never posted");
+        assert!(bodies[0].contains("Second report"));
+        let posted: Value = serde_json::from_str(&bodies[0]).expect("a JSON report");
+        assert_eq!(
+            sending.hub.identity.lock().as_deref(),
+            posted.get("install_id").and_then(Value::as_str),
+            "the retry identity belongs to the send that posted"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_upload_makes_no_request() {
+        let stub = StubTransport::new(Box::new(|_, _, _| reply(200, json!({}))));
+        let uploader = Uploader {
+            transport: stub.as_ref(),
+            endpoint: "http://stub/api/feedback".into(),
+            sleep: &|_| {},
+            cancelled: &|| true,
+            on_state: &|_| {},
+        };
+        let resumed = Created {
+            id: "FB-1".into(),
+            token: "tok".into(),
+            ..Created::default()
+        };
+        assert_eq!(uploader.send(&json!({}), &[], None), UploadState::Idle);
+        assert_eq!(
+            uploader.send(&json!({}), &[], Some(resumed)),
+            UploadState::Idle
+        );
+        assert!(stub.calls.lock().is_empty());
+    }
+
+    #[test]
+    fn stopping_while_a_state_is_published_makes_no_request() {
+        let created = Created {
+            id: "FB-1".into(),
+            token: "tok".into(),
+            ..Created::default()
+        };
+        let file = ReportFile {
+            name: "a".into(),
+            path: "/nonexistent/a".into(),
+            bytes: 3,
+            kind: "application/gzip".into(),
+        };
+        let cases: [(Option<Created>, Vec<ReportFile>); 3] = [
+            (None, Vec::new()),
+            (Some(created.clone()), vec![file]),
+            (Some(created), Vec::new()),
+        ];
+        for (resume, files) in cases {
+            let stub = StubTransport::new(Box::new(|_, _, _| reply(200, json!({}))));
+            let stopped = std::cell::Cell::new(false);
+            let uploader = Uploader {
+                transport: stub.as_ref(),
+                endpoint: "http://stub/api/feedback".into(),
+                sleep: &|_| {},
+                cancelled: &|| stopped.get(),
+                on_state: &|state| {
+                    if state.busy() {
+                        stopped.set(true);
+                    }
+                },
+            };
+            assert_eq!(uploader.send(&json!({}), &files, resume), UploadState::Idle);
+            assert!(
+                stub.calls.lock().is_empty(),
+                "Stop Sending during a published state sends nothing"
+            );
+        }
     }
 
     type Asked = Arc<Mutex<Vec<(Option<WindowId>, StopSendingAnswer)>>>;
@@ -1724,7 +2145,7 @@ mod tests {
         answer(false);
         assert!(hub.view().upload.busy());
         assert_eq!(hub.view().window, Some(WindowId::new("w")));
-        assert!(!hub.cancelled.load(Ordering::Acquire));
+        assert!(!hub.send_cancelled.lock().load(Ordering::Acquire));
         hub.command(ReportCommand::Close);
         assert_eq!(asked.lock().len(), 1, "it asks again after Keep Sending");
     }
@@ -1736,7 +2157,7 @@ mod tests {
         hub.command(ReportCommand::Close);
         let (_, answer) = asked.lock().remove(0);
         answer(true);
-        assert!(hub.cancelled.load(Ordering::Acquire));
+        assert!(hub.send_cancelled.lock().load(Ordering::Acquire));
         assert_eq!(hub.view().upload, UploadState::Idle);
         assert_eq!(hub.view().window, None);
         assert_eq!(hub.view().draft.title, "Tabs vanish");
@@ -1797,9 +2218,11 @@ mod tests {
         first.command(ReportCommand::SetKind(ReportKind::Idea));
         first.command(ReportCommand::SetTitle("Tabs vanish".into()));
         first.command(ReportCommand::SetDescription("After a restart.".into()));
-        eventually("the draft to be saved", || {
-            std::fs::read_to_string(&saved).is_ok_and(|t| t.contains("After a restart."))
-        });
+        first.settle();
+        assert!(
+            std::fs::read_to_string(&saved).is_ok_and(|t| t.contains("After a restart.")),
+            "the typed draft is saved"
+        );
         drop(first);
 
         let second = ReportHub::new(None, None, Some(dir.clone()), None);
@@ -1816,11 +2239,12 @@ mod tests {
             window: WindowId::new("w"),
             source: ReportSource::Menu,
         });
-        eventually("three sheet opens in the local copy", || {
-            started.client.persist_now(Duration::from_secs(1));
-            opened_events(&dir).len() == 3
-        });
+        assert!(
+            started.client.persist_now(SEND_WAIT),
+            "the sheet opens reached the local copy"
+        );
         let opened = opened_events(&dir);
+        assert_eq!(opened.len(), 3, "three sheet opens in the local copy");
         let shape = |e: &Value| {
             (
                 e["source"].as_str().unwrap_or_default().to_owned(),
@@ -1841,7 +2265,44 @@ mod tests {
         );
 
         second.command(ReportCommand::Finish);
-        eventually("the finished draft to be forgotten", || !saved.exists());
+        second.settle();
+        assert!(!saved.exists(), "the finished draft is forgotten");
+    }
+
+    #[test]
+    fn a_background_update_racing_finish_never_brings_the_draft_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let saved = dir.path().join(crate::report_draft::SAVED_DRAFT_DOC);
+        let hub = opened(dir.path(), None);
+        for round in 0..40 {
+            hub.command(ReportCommand::SetTitle(format!("Tabs vanish {round}")));
+            hub.settle();
+            assert!(saved.exists(), "round {round} saved the draft");
+            let start = Arc::new(std::sync::Barrier::new(5));
+            let racers: Vec<_> = (0..4)
+                .map(|n| {
+                    let hub = Arc::clone(&hub);
+                    let start = Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        for _ in 0..3 {
+                            hub.set(|v| v.local_events = Some(n));
+                        }
+                    })
+                })
+                .collect();
+            start.wait();
+            hub.command(ReportCommand::Finish);
+            for racer in racers {
+                racer.join().expect("racer");
+            }
+            hub.settle();
+            assert!(!saved.exists(), "round {round} forgot the finished draft");
+            hub.command(ReportCommand::Open {
+                window: WindowId::new("w"),
+                source: ReportSource::Menu,
+            });
+        }
     }
 
     #[test]

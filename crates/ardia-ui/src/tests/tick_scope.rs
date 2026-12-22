@@ -221,12 +221,9 @@ fn deliver_first(
         .ok()
         .and_then(|seen| seen.first().cloned())
         .expect("a recorded change");
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.on_store_change(first, window, cx)
-        })
-        .expect("the window is open");
+    browser.update(cx, |view, window, cx| {
+        view.on_store_change(first, window, cx)
+    });
     cx.run_until_parked();
     browser.redraw(cx);
 }
@@ -239,19 +236,50 @@ fn drawn_title(cx: &mut TestAppContext, browser: &Browser, tab: &TabId) -> Optio
 }
 
 #[gpui::test]
+fn opening_the_new_tab_bar_reuses_an_unchanged_sidebar(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    super::support::setting(&browser, cx, "newTabOpens", "commandBar");
+    browser.redraw(cx);
+    let before = browser.view(cx, |view| view.sidebar_drawn().unwrap());
+    browser.keys(cx, "cmd-t");
+    assert!(browser.bounds(cx, "command-panel").is_some());
+    browser.view(cx, |view| {
+        assert!(view.panel().is_open());
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            &view.sidebar_drawn().unwrap()
+        ));
+    });
+}
+
+#[gpui::test]
+fn opening_the_new_tab_bar_includes_a_pending_title_change(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser.redraw(cx);
+    browser.update(cx, |view, window, cx| {
+        title(&browser, &tab, "Renamed before opening");
+        view.open_panel(true, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        drawn_title(cx, &browser, &tab).as_deref(),
+        Some("Renamed before opening")
+    );
+}
+
+#[gpui::test]
 fn a_title_committed_while_a_progress_tick_waits_still_reaches_the_sidebar(
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
     let tab = browser.active();
-    browser.act(
+    browser.update_page(
         cx,
-        Action::UpdatePage {
-            tab: tab.clone(),
-            update: PageUpdate {
-                loading: Some(true),
-                ..PageUpdate::default()
-            },
+        &tab,
+        PageUpdate {
+            loading: Some(true),
+            ..PageUpdate::default()
         },
     );
     browser.redraw(cx);
@@ -295,4 +323,428 @@ fn a_title_committed_while_another_windows_change_waits_still_reaches_the_sideba
         Some("Here, renamed"),
         "a skipped change for another window doesn't swallow this window's title"
     );
+}
+
+fn download_tick(i: usize) -> Action {
+    Action::UpsertDownload {
+        download: Box::new(ardia_state::downloads::Download {
+            id: ardia_state::DownloadId::new("tick-download"),
+            url: "https://example.com/big.zip".into(),
+            filename: "big.zip".into(),
+            path: "/tmp/big.zip".into(),
+            state: ardia_state::downloads::DownloadState::Downloading,
+            failure_reason: None,
+            paused: false,
+            dangerous: None,
+            received: 1_000_000.0 * (i as f64 + 1.0),
+            total: 100_000_000.0,
+            speed: 1_000_000.0,
+            mime_type: "application/zip".into(),
+            profile: None,
+            off_the_record: None,
+            staging: None,
+            start_time: None,
+            file: None,
+            extra: Default::default(),
+        }),
+    }
+}
+
+fn library_run(
+    cx: &mut TestAppContext,
+    two: &Two,
+    name: &str,
+    action: impl Fn(usize) -> Action,
+) -> Run {
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let mut rows = 0;
+    let mut spent = Vec::new();
+    let sections_before = crate::sidebar::model::sections_built();
+    for i in 0..TICKS {
+        let before = crate::sidebar::tab_row::rows_built();
+        let at = Instant::now();
+        let _ = two.first.host.store().dispatch(action(i));
+        cx.run_until_parked();
+        rows += crate::sidebar::tab_row::rows_built() - before;
+        spent.push(at.elapsed());
+    }
+    let sections = crate::sidebar::model::sections_built() - sections_before;
+    println!(
+        "PERF\ttick_scope\t{name}\trows_built={rows}\tsections_built={sections}\tticks={TICKS}\tmedian_tick_us={:.0}",
+        median(spent).as_secs_f64() * 1e6
+    );
+    Run { rows, sections }
+}
+
+#[gpui::test]
+fn cached_tab_rows_release_old_sections_after_page_updates(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://second.test/");
+    browser.new_tab(cx, "https://third.test/");
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(point(px(900.), px(420.)), None, Modifiers::none());
+    visual.run_until_parked();
+    browser.settle_rows(cx);
+    title(&browser, &first, "Changed first");
+    cx.run_until_parked();
+    let old = std::rc::Rc::downgrade(&crate::sidebar::model::shared_sections(
+        &browser.state(),
+        browser.window.as_str(),
+    ));
+    assert!(
+        old.strong_count() > 1,
+        "the sidebar uses the memoized sections"
+    );
+    let before = crate::sidebar::tab_row::rows_built();
+    title(&browser, &second, "Changed second");
+    cx.run_until_parked();
+    assert_eq!(crate::sidebar::tab_row::rows_built() - before, 1);
+    assert_eq!(
+        drawn_title(cx, &browser, &second).as_deref(),
+        Some("Changed second")
+    );
+    assert!(
+        old.upgrade().is_none(),
+        "the first row kept the previous tab list alive"
+    );
+}
+
+#[gpui::test]
+fn cached_tab_rows_release_cleared_history(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = Browser::open_with(cx, |host| {
+        host.store()
+            .dispatch(Action::RecordVisit {
+                profile: super::support::default_profile(host),
+                url: "https://visited.test/".into(),
+                title: "Visited".into(),
+                favicon: None,
+            })
+            .unwrap();
+    });
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(point(px(900.), px(420.)), None, Modifiers::none());
+    visual.run_until_parked();
+    browser.settle_rows(cx);
+    let tab = browser.active();
+    let row = super::support::tab_row(&browser, cx, &tab);
+    let profile = super::support::active_profile(&browser);
+    let history = std::sync::Arc::downgrade(browser.state().history_of(&profile).unwrap());
+    assert!(!history.upgrade().unwrap().is_empty());
+    let before = crate::sidebar::tab_row::rows_built();
+    browser.act(
+        cx,
+        Action::ClearHistory {
+            profile: profile.clone(),
+            since: None,
+            until: i64::MAX,
+        },
+    );
+    assert_eq!(super::support::tab_row(&browser, cx, &tab), row);
+    assert_eq!(crate::sidebar::tab_row::rows_built(), before);
+    assert!(browser.view(cx, |view| {
+        view.sidebar_drawn()
+            .unwrap()
+            .history_of(&profile)
+            .unwrap()
+            .is_empty()
+    }));
+    assert!(history.upgrade().is_none());
+}
+
+#[gpui::test]
+fn download_progress_and_history_visits_rebuild_no_sidebar_rows(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let profile = two
+        .first
+        .state()
+        .window(two.first.window.as_str())
+        .expect("the first window")
+        .profile_id
+        .clone();
+    let downloads = library_run(cx, &two, "download progress", download_tick);
+    let visits = library_run(cx, &two, "history visit", |i| Action::RecordVisit {
+        profile: profile.clone(),
+        url: format!("https://visited{i}.test/"),
+        title: format!("Visited {i}"),
+        favicon: None,
+    });
+    let drawn_received = two.first.view(cx, |view| {
+        view.sidebar_drawn()
+            .and_then(|state| state.downloads.items().first().map(|d| d.received))
+    });
+    assert_eq!(
+        drawn_received,
+        Some(1_000_000.0 * TICKS as f64),
+        "the sidebar draws the latest download progress"
+    );
+    assert_eq!(
+        (downloads.rows, visits.rows),
+        (0, 0),
+        "download progress and history visits redraw no tab rows in either window"
+    );
+    assert_eq!(
+        (downloads.sections, visits.sections),
+        (0, 0),
+        "download progress and history visits build no sidebar sections"
+    );
+}
+
+#[gpui::test]
+fn a_window_notify_sharing_an_update_with_a_library_change_redraws_panes_and_keeps_rows(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.redraw(cx);
+    let (_subscription, seen) = recorder(&browser);
+    let _ = browser.host.store().dispatch(download_tick(0));
+    let change = seen
+        .lock()
+        .ok()
+        .and_then(|seen| seen.first().cloned())
+        .expect("a recorded change");
+    let panes =
+        |cx: &mut TestAppContext| browser.update(cx, |view, _, cx| view.pane_render_counts(cx));
+    let drawn = panes(cx);
+    let before = crate::sidebar::tab_row::rows_built();
+    browser.update(cx, |view, window, cx| {
+        view.on_store_change(change, window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        panes(cx)[0].0 > drawn[0].0,
+        "a window notify redraws the sidebar pane"
+    );
+    assert_eq!(
+        crate::sidebar::tab_row::rows_built(),
+        before,
+        "rows whose props and deps are unchanged stay cached through a window notify"
+    );
+}
+
+fn detail_tick(i: usize) -> PageUpdate {
+    match i % 3 {
+        0 => PageUpdate {
+            title: Some(format!("Inbox ({i})")),
+            ..PageUpdate::default()
+        },
+        1 => PageUpdate {
+            unread_count: Some(i as u32),
+            ..PageUpdate::default()
+        },
+        _ => PageUpdate {
+            audible: Some(i.is_multiple_of(2)),
+            ..PageUpdate::default()
+        },
+    }
+}
+
+#[gpui::test]
+fn a_background_tab_changing_rebuilds_only_its_own_row(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let tab = two.first_tabs[1].clone();
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let mut rows = 0;
+    let mut spent = Vec::new();
+    for i in 0..TICKS {
+        let (built, took) = tick(cx, &two, &tab, detail_tick(i));
+        rows += built;
+        spent.push(took);
+    }
+    println!(
+        "PERF\ttick_scope\tbackground tab details in the 200-tab window\trows_built={rows}\tticks={TICKS}\tmedian_tick_us={:.0}",
+        median(spent).as_secs_f64() * 1e6
+    );
+    title(&two.first, &tab, "Renamed in place");
+    cx.run_until_parked();
+    assert_eq!(
+        drawn_title(cx, &two.first, &tab).as_deref(),
+        Some("Renamed in place"),
+        "the sidebar draws the tab's new title"
+    );
+    assert_eq!(
+        rows, TICKS as u64,
+        "a shown background tab's title, unread count or sound rebuilds its own row, and only it, each tick"
+    );
+}
+
+#[gpui::test]
+fn pinning_a_tab_still_rebuilds_the_other_rows(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let tab = two.first_tabs[1].clone();
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    let _ = two.first.host.store().dispatch(Action::SetPin {
+        tab,
+        pin: Some(ardia_state::model::TabPin::Row),
+    });
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows > 1,
+        "a pin moves rows between lanes, so every row's drag tables are built again ({rows} rows)"
+    );
+}
+
+#[gpui::test]
+fn a_peek_tab_s_favicon_redraws_its_source_row(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let source = two.first_tabs[1].clone();
+    let _ = two.first.host.store().dispatch(Action::OpenPeek {
+        window: two.first.window.clone(),
+        url: "https://peeked.test/".into(),
+        source: Some(source),
+    });
+    cx.run_until_parked();
+    let peek = two
+        .first
+        .state()
+        .window(two.first.window.as_str())
+        .and_then(|w| w.chrome.peek.as_ref().map(|p| p.tab_id.clone()))
+        .expect("a Peek opens");
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    let _ = two.first.host.store().dispatch(Action::UpdatePage {
+        tab: peek,
+        update: PageUpdate {
+            favicon: Some(Some("data:image/png;base64,AAAA".into())),
+            ..PageUpdate::default()
+        },
+    });
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows >= 1,
+        "the source row draws the Peek's icon, so a Peek favicon rebuilds the rows ({rows} rows)"
+    );
+}
+
+#[gpui::test]
+fn a_structural_change_skipped_for_another_window_still_rebuilds_rows_later(
+    cx: &mut TestAppContext,
+) {
+    let two = two_windows(cx);
+    let local = two.first_tabs[1].clone();
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let _ = two.first.host.store().dispatch(Action::SetEngine {
+        tab: two.second_tab.clone(),
+        engine: Some(ardia_state::model::PageEngine::Chromium),
+    });
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    title(&two.first, &local, "After an engine change elsewhere");
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows > 1,
+        "a change another window absorbed quietly can still change rows here, so the next tick rebuilds them ({rows} rows)"
+    );
+}
+
+#[gpui::test]
+fn a_redraw_after_a_skipped_change_still_leaves_the_next_tick_to_rebuild_rows(
+    cx: &mut TestAppContext,
+) {
+    let two = two_windows(cx);
+    let local = two.first_tabs[1].clone();
+    let _ = two.first.host.store().dispatch(Action::RenameTab {
+        tab: two.second_tab.clone(),
+        title: Some("Renamed elsewhere".into()),
+    });
+    cx.run_until_parked();
+    let _ = cx.update_window(two.first.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    title(&two.first, &local, "After a redraw");
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows > 1,
+        "rows are reused only against the state they were built from, whatever was drawn in between ({rows} rows)"
+    );
+}
+
+#[test]
+fn the_page_details_comparison_lets_cleared_history_go() {
+    use std::sync::Arc;
+
+    use crate::window::panes::page_details_only;
+
+    let host = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+        crate::mock::fresh_state(),
+        ardia_state::IdGen::with_launch("page-details-history"),
+    )));
+    let store = host.store();
+    let profile = store.snapshot().profile_order[0].clone();
+    let before = store.snapshot();
+    store
+        .dispatch(Action::RecordVisit {
+            profile: profile.clone(),
+            url: "https://github.com/".into(),
+            title: "GitHub".into(),
+            favicon: None,
+        })
+        .unwrap();
+    let after = store.snapshot();
+    let history = Arc::downgrade(after.history_of(&profile).unwrap());
+    store
+        .dispatch(Action::AddBookmark {
+            profile: profile.clone(),
+            parent: None,
+            title: "GitHub".into(),
+            url: "https://github.com/".into(),
+        })
+        .unwrap();
+    let marked = store.snapshot();
+    assert!(page_details_only(&before, &after));
+    assert!(page_details_only(&before, &after));
+    assert!(!page_details_only(&after, &marked));
+    assert!(!page_details_only(&after, &marked));
+    assert!(page_details_only(&before, &after));
+    drop((after, marked));
+    store
+        .dispatch(Action::ClearHistory {
+            profile: profile.clone(),
+            since: None,
+            until: i64::MAX,
+        })
+        .unwrap();
+    assert!(store.snapshot().history_of(&profile).unwrap().is_empty());
+    assert_eq!(history.strong_count(), 0);
 }

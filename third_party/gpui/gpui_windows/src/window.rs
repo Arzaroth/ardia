@@ -55,6 +55,7 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    pub(crate) fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -62,6 +63,7 @@ pub struct WindowsWindowState {
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
+    pub(crate) fast_teardown: crate::fast::teardown::Teardown,
     pub direct_manipulation: DirectManipulationHandler,
 
     pub renderer: RefCell<DirectXRenderer>,
@@ -90,13 +92,17 @@ pub struct WindowsWindowState {
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
+    pub(crate) window_icon: crate::window_icon::WindowIcon,
     pub mouse_position: Cell<Point<Pixels>>,
+    pub exited: Cell<bool>,
+    pub exit_after_capture: Cell<bool>,
+    pub releasing_capture_for_mouse_up: Cell<bool>,
 }
 
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
-    drop_target_helper: IDropTargetHelper,
+    drop_target_helper: crate::fast::drop_target_helper::LazyDropTargetHelper,
     pub(crate) state: WindowsWindowState,
     system_settings: WindowsSystemSettings,
     pub(crate) handle: AnyWindowHandle,
@@ -104,12 +110,15 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) is_movable: bool,
     pub(crate) is_resizable: bool,
     pub(crate) is_minimizable: bool,
+    rounds_corners: bool,
+    extends_frame: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
     pub(crate) platform_window_handle: HWND,
     pub(crate) parent_hwnd: Option<HWND>,
     pub(crate) native_views: NativeViews,
+    pub(crate) foreign_shades: crate::foreign_window_shade::ForeignShades,
 }
 
 impl WindowsWindowState {
@@ -157,8 +166,10 @@ impl WindowsWindowState {
         let fullscreen = None;
         let initial_placement = None;
 
-        let direct_manipulation = DirectManipulationHandler::new(hwnd, scale_factor)
-            .context("initializing Direct Manipulation")?;
+        let fast_frame_request = crate::fast::frame_schedule::new_request(&draw_coordinator);
+        let direct_manipulation =
+            DirectManipulationHandler::new(hwnd, scale_factor, Arc::clone(&fast_frame_request))
+                .context("initializing Direct Manipulation")?;
 
         Ok(Self {
             origin: Cell::new(origin),
@@ -172,6 +183,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            fast_frame_request,
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -179,6 +191,7 @@ impl WindowsWindowState {
             last_reported_capslock: Cell::new(last_reported_capslock),
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
+            fast_teardown: crate::fast::teardown::Teardown::default(),
             renderer: RefCell::new(renderer),
             force_render_pending: Cell::new(false),
             click_state,
@@ -193,7 +206,11 @@ impl WindowsWindowState {
             draw_coordinator,
             direct_manipulation,
             a11y: RefCell::new(None),
+            window_icon: crate::window_icon::WindowIcon::default(),
             mouse_position: Cell::new(Point::default()),
+            exited: Cell::new(false),
+            exit_after_capture: Cell::new(false),
+            releasing_capture_for_mouse_up: Cell::new(false),
         })
     }
 
@@ -225,13 +242,15 @@ impl WindowsWindowState {
                 .log_err();
             placement
         };
+        let minimized_from_maximized = placement.showCmd == SW_SHOWMINIMIZED.0 as u32
+            && placement.flags.contains(WPF_RESTORETOMAXIMIZED);
         (
             calculate_client_rect(
                 placement.rcNormalPosition,
                 &self.border_offset,
                 self.scale_factor.get(),
             ),
-            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32 || minimized_from_maximized,
         )
     }
 
@@ -286,6 +305,7 @@ impl WindowsWindowInner {
             context.invalidate_devices.clone(),
             context.draw_coordinator.clone(),
         )?;
+        crate::fast::frame_schedule::watch_idle(&context.directx_devices, &context.executor);
 
         Ok(Rc::new(Self {
             hwnd,
@@ -297,6 +317,8 @@ impl WindowsWindowInner {
             is_movable: context.is_movable,
             is_resizable: context.is_resizable,
             is_minimizable: context.is_minimizable,
+            rounds_corners: context.rounds_corners,
+            extends_frame: context.extends_frame,
             executor: context.executor.clone(),
             validation_number: context.validation_number,
             main_receiver: context.main_receiver.clone(),
@@ -304,6 +326,7 @@ impl WindowsWindowInner {
             system_settings: WindowsSystemSettings::new(),
             parent_hwnd: context.parent_hwnd,
             native_views: NativeViews::default(),
+            foreign_shades: Default::default(),
         }))
     }
 
@@ -353,6 +376,10 @@ impl WindowsWindowInner {
                     }
                 };
                 set_non_rude_hwnd(this.hwnd, !this.state.is_fullscreen());
+                set_corner_preference(
+                    this.hwnd,
+                    window_corner_preference(this.rounds_corners, this.state.is_fullscreen()),
+                );
                 unsafe { set_window_long(this.hwnd, GWL_STYLE, style.0 as isize) };
                 unsafe {
                     SetWindowPos(
@@ -366,6 +393,9 @@ impl WindowsWindowInner {
                     )
                 }
                 .log_err();
+                if this.extends_frame && !this.state.is_fullscreen() {
+                    extend_frame(this.hwnd);
+                }
             })
             .detach();
     }
@@ -424,11 +454,13 @@ struct WindowCreateContext {
     is_movable: bool,
     is_resizable: bool,
     is_minimizable: bool,
+    rounds_corners: bool,
+    extends_frame: bool,
     min_size: Option<Size<Pixels>>,
     executor: ForegroundExecutor,
     current_cursor: Option<HCURSOR>,
     cursor_visible: Arc<AtomicBool>,
-    drop_target_helper: IDropTargetHelper,
+    drop_target_helper: crate::fast::drop_target_helper::LazyDropTargetHelper,
     validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
     platform_window_handle: HWND,
@@ -495,27 +527,12 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
-        let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
-        } else {
-            let mut dwstyle = WS_SYSMENU;
-
-            if params.is_resizable {
-                dwstyle |= WS_THICKFRAME | WS_MAXIMIZEBOX;
-            }
-
-            if params.is_minimizable {
-                dwstyle |= WS_MINIMIZEBOX;
-            }
-            let dwexstyle = if params.kind == WindowKind::Dialog {
-                dwstyle |= WS_POPUP | WS_CAPTION;
-                WS_EX_DLGMODALFRAME
-            } else {
-                WS_EX_APPWINDOW
-            };
-
-            (dwexstyle, dwstyle)
-        };
+        let (mut dwexstyle, dwstyle) = crate::window_frame::window_styles(
+            &params.kind,
+            params.is_resizable,
+            params.is_minimizable,
+            hide_title_bar,
+        );
         if !disable_direct_composition {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -537,6 +554,8 @@ impl WindowsWindow {
             is_movable: params.is_movable,
             is_resizable: params.is_resizable,
             is_minimizable: params.is_minimizable,
+            rounds_corners: rounds_corners(&params.kind),
+            extends_frame: hide_title_bar && crate::window_frame::keeps_system_frame(&params.kind),
             min_size: params.window_min_size,
             executor,
             current_cursor,
@@ -552,16 +571,17 @@ impl WindowsWindow {
             draw_coordinator,
             parent_hwnd,
         };
+        let fast_rect = crate::fast::initial_placement::create_rect(display, params.bounds);
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                fast_rect.0,
+                fast_rect.1,
+                fast_rect.2,
+                fast_rect.3,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -577,7 +597,11 @@ impl WindowsWindow {
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
-        configure_dwm_dark_mode(hwnd, appearance);
+        configure_dwm_dark_mode(hwnd, appearance, crate::window_frame::windows_build());
+        if this.extends_frame {
+            extend_frame(hwnd);
+        }
+        set_corner_preference(hwnd, window_corner_preference(this.rounds_corners, false));
         this.state.border_offset.update(hwnd)?;
         let placement =
             retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
@@ -592,6 +616,9 @@ impl WindowsWindow {
                 placement,
                 state: WindowOpenState::Windowed,
             }));
+        }
+        if params.icon.is_some() {
+            this.state.window_icon.show(hwnd, params.icon);
         }
 
         Ok(Self(this))
@@ -616,9 +643,11 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        crate::fast::teardown::clear_bounds_callbacks(&self.0.state.callbacks);
         self.0.dialog_owner.close();
         self.0.native_views.detach_all(self.0.hwnd);
-        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
+        self.0.foreign_shades.clear();
+        crate::fast::teardown::hide_window(&self.0.state.fast_teardown, self.0.hwnd);
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
         self.0.state.callbacks.visibility_change.take();
@@ -631,11 +660,64 @@ impl Drop for WindowsWindow {
                 let handle = this.hwnd;
                 if unsafe { IsWindow(Some(handle)) }.as_bool() {
                     this.native_views.release_owned_host_windows(handle);
-                    unsafe { DestroyWindow(handle).log_err() };
+                    crate::fast::teardown::destroy_window(&this.state.fast_teardown, handle);
                 }
             })
             .detach();
     }
+}
+
+fn rounds_corners(kind: &WindowKind) -> bool {
+    matches!(
+        kind,
+        WindowKind::Normal | WindowKind::Floating | WindowKind::Dialog
+    )
+}
+
+fn window_corner_preference(
+    rounds_corners: bool,
+    is_fullscreen: bool,
+) -> Option<DWM_WINDOW_CORNER_PREFERENCE> {
+    rounds_corners.then_some(if is_fullscreen {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    })
+}
+
+fn extend_frame(hwnd: HWND) {
+    crate::window_frame::extend_frame(hwnd)
+        .context("failed to extend the DWM frame into the client area")
+        .log_err();
+}
+
+fn set_corner_preference(hwnd: HWND, preference: Option<DWM_WINDOW_CORNER_PREFERENCE>) {
+    crate::window_frame::set_corner_preference(hwnd, preference)
+        .context("failed to set the window corner preference")
+        .log_err();
+}
+
+fn zoom_show_command(is_maximized: bool) -> SHOW_WINDOW_CMD {
+    if is_maximized { SW_NORMAL } else { SW_MAXIMIZE }
+}
+
+fn window_move_command(is_movable: bool, is_fullscreen: bool) -> Option<u32> {
+    (is_movable && !is_fullscreen).then_some(SC_MOVE | HTCAPTION)
+}
+
+fn titlebar_double_click_command(
+    is_resizable: bool,
+    is_fullscreen: bool,
+    is_maximized: bool,
+) -> Option<u32> {
+    if !is_resizable || is_fullscreen {
+        return None;
+    }
+    Some(if is_maximized {
+        SC_RESTORE
+    } else {
+        SC_MAXIMIZE
+    })
 }
 
 impl PlatformWindow for WindowsWindow {
@@ -703,7 +785,7 @@ impl PlatformWindow for WindowsWindow {
             GetCursorPos(&mut point)
                 .context("unable to get cursor position")
                 .log_err();
-            ScreenToClient(self.0.hwnd, &mut point).ok().log_err();
+            crate::fast::teardown::to_client(&self.0.state.fast_teardown, self.0.hwnd, &mut point);
             point
         };
         logical_point(point.x as f32, point.y as f32, scale_factor)
@@ -743,7 +825,7 @@ impl PlatformWindow for WindowsWindow {
                 unsafe {
                     let mut config = TASKDIALOGCONFIG::default();
                     config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as _;
-                    config.hwndParent = handle;
+                    config.hwndParent = handle.unwrap_or_default();
                     config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
                     let title;
                     let main_icon;
@@ -791,6 +873,10 @@ impl PlatformWindow for WindowsWindow {
                     }
                     config.cButtons = buttons.len() as _;
                     config.pButtons = buttons.as_ptr();
+                    config.nDefaultButton = button_id_map
+                        .get(default_prompt_answer(level, &answers))
+                        .copied()
+                        .unwrap_or_default();
 
                     config.pfCallback = Some(crate::dialog::task_dialog_callback);
                     config.lpCallbackData = button_id_map.contains(&IDCANCEL.0) as isize;
@@ -914,6 +1000,10 @@ impl PlatformWindow for WindowsWindow {
         true
     }
 
+    fn set_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
+        self.state.window_icon.show(self.0.hwnd, icon)
+    }
+
     fn set_title(&mut self, title: &str) {
         unsafe { SetWindowTextW(self.0.hwnd, &HSTRING::from(title)) }
             .inspect_err(|e| log::error!("Set title failed: {e}"))
@@ -929,12 +1019,14 @@ impl PlatformWindow for WindowsWindow {
         match background_appearance {
             WindowBackgroundAppearance::Opaque => {
                 set_window_composition_attribute(hwnd, None, 0);
+                crate::fast::backdrop::clear(hwnd);
             }
             WindowBackgroundAppearance::Transparent => {
                 set_window_composition_attribute(hwnd, None, 2);
+                crate::fast::backdrop::clear(hwnd);
             }
             WindowBackgroundAppearance::Blurred => {
-                set_window_composition_attribute(hwnd, Some((0, 0, 0, 0)), 4);
+                crate::fast::backdrop::blur(hwnd);
             }
             WindowBackgroundAppearance::MicaBackdrop => {
                 // DWMSBT_MAINWINDOW => MicaBase
@@ -959,10 +1051,45 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.0.hwnd).as_bool() {
-                ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
+                ShowWindowAsync(self.0.hwnd, zoom_show_command(self.state.is_maximized()))
+                    .ok()
+                    .log_err();
             } else if let Some(mut status) = self.state.initial_placement.take() {
                 status.state = WindowOpenState::Maximized;
                 self.state.initial_placement.set(Some(status));
+            }
+        }
+    }
+
+    fn start_window_move(&self) {
+        if let Some(command) = window_move_command(self.0.is_movable, self.state.is_fullscreen()) {
+            unsafe {
+                ReleaseCapture().log_err();
+                PostMessageW(
+                    Some(self.0.hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM(command as usize),
+                    LPARAM(0),
+                )
+                .log_err();
+            }
+        }
+    }
+
+    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
+        if let Some(command) = titlebar_double_click_command(
+            is_resizable,
+            self.state.is_fullscreen(),
+            self.state.is_maximized(),
+        ) {
+            unsafe {
+                PostMessageW(
+                    Some(self.0.hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM(command as usize),
+                    LPARAM(0),
+                )
+                .log_err();
             }
         }
     }
@@ -980,12 +1107,30 @@ impl PlatformWindow for WindowsWindow {
         self.state.is_fullscreen()
     }
 
+    fn set_keep_on_top(&self, on: bool) -> bool {
+        crate::window_frame::set_kept_on_top(self.0.hwnd, on)
+            .log_err()
+            .is_some()
+    }
+
+    fn is_kept_on_top(&self) -> bool {
+        crate::window_frame::is_kept_on_top(self.0.hwnd)
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        crate::fast::frame_schedule::frame_waker(self)
+    }
+
+    fn schedule_frame(&self) {
+        crate::fast::frame_schedule::schedule_frame(self)
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.state.callbacks.request_frame.set(Some(callback));
     }
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
-        self.state.callbacks.input.set(Some(callback));
+        crate::fast::frame_schedule::on_input(self, callback)
     }
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
@@ -1055,7 +1200,7 @@ impl PlatformWindow for WindowsWindow {
             })
             .log_err();
         self.native_views.scene_drawn(scene);
-        match rendered {
+        let presented = match rendered {
             Some(Some(frame)) => {
                 let presented = self
                     .state
@@ -1073,7 +1218,9 @@ impl PlatformWindow for WindowsWindow {
                 self.state.force_render_pending.set(true);
                 false
             }
-        }
+        };
+        crate::fast::frame_schedule::schedule_frame(self);
+        presented
     }
 
     unsafe fn attach_native_view(
@@ -1095,12 +1242,47 @@ impl PlatformWindow for WindowsWindow {
         self.native_views.set_hit_test_callback(callback);
     }
 
+    fn shades_foreign_windows(&self) -> bool {
+        true
+    }
+
+    fn set_foreign_window_shades(&self, shades: &[gpui::ForeignWindowShade]) {
+        self.foreign_shades.set(self.hwnd, shades);
+    }
+
     fn on_native_view_focused(&self, callback: Box<dyn FnMut(NativeViewId)>) {
         self.native_views.set_focused_callback(callback);
     }
 
     fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
         self.native_views.set_key_down_before_callback(callback);
+    }
+
+    fn draw_composed(&self, scene: ComposedScene<'_>) {
+        if !crate::fast::composition::composes(self) {
+            PlatformWindow::draw(self, scene.scene());
+            return;
+        }
+        let full_scene = scene.scene();
+        crate::fast::composition::draw_composed(self, scene);
+        self.native_views.scene_drawn(full_scene);
+        crate::fast::frame_schedule::schedule_frame(self);
+    }
+
+    fn enable_window_composition(&self) -> anyhow::Result<()> {
+        crate::fast::composition::enable_window_composition(self)
+    }
+
+    fn create_native_surface(&self) -> anyhow::Result<Rc<dyn PlatformSurfaceAttachment>> {
+        crate::fast::composition::create_native_surface(self)
+    }
+
+    fn set_composition_order(&self, surfaces: &[PlatformCompositionSurface]) -> anyhow::Result<()> {
+        crate::fast::composition::set_composition_order(self, surfaces)
+    }
+
+    fn popup_host(&self) -> Option<&dyn gpui::PlatformPopupHost> {
+        crate::fast::popup_host::host(self)
     }
 
     #[cfg(feature = "test-support")]
@@ -1196,6 +1378,22 @@ pub(crate) struct A11yState {
     pub(crate) activation_handler: A11yActivationHandler,
 }
 
+pub(crate) fn release_a11y(a11y: &RefCell<Option<A11yState>>, hwnd: HWND) -> bool {
+    let Some(released) = a11y.try_borrow_mut().ok().and_then(|mut slot| slot.take()) else {
+        return false;
+    };
+    drop(released);
+    unsafe {
+        windows::Win32::UI::Accessibility::UiaReturnRawElementProvider(
+            hwnd,
+            WPARAM(0),
+            LPARAM(0),
+            None::<&windows::Win32::UI::Accessibility::IRawElementProviderSimple>,
+        );
+    }
+    true
+}
+
 pub(crate) struct A11yActivationHandler {
     callback: Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send + 'static>,
 }
@@ -1278,10 +1476,13 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
             } else {
                 *pdweffect = DROPEFFECT_NONE;
             }
-            self.0
-                .drop_target_helper
-                .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
-                .log_err();
+            crate::fast::drop_target_helper::drag_enter(
+                &self.0.drop_target_helper,
+                self.0.hwnd,
+                idata_obj,
+                &cursor_position,
+                *pdweffect,
+            );
         }
         Ok(())
     }
@@ -1295,10 +1496,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             *pdweffect = DROPEFFECT_COPY;
-            self.0
-                .drop_target_helper
-                .DragOver(&cursor_position, *pdweffect)
-                .log_err();
+            crate::fast::drop_target_helper::drag_over(
+                &self.0.drop_target_helper,
+                &cursor_position,
+                *pdweffect,
+            );
             ScreenToClient(self.0.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();
@@ -1317,9 +1519,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        unsafe {
-            self.0.drop_target_helper.DragLeave().log_err();
-        }
+        crate::fast::drop_target_helper::drag_leave(&self.0.drop_target_helper);
         let input = PlatformInput::FileDrop(FileDropEvent::Exited);
         self.handle_drag_drop(input);
 
@@ -1337,10 +1537,12 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             *pdweffect = DROPEFFECT_COPY;
-            self.0
-                .drop_target_helper
-                .Drop(idata_obj, &cursor_position, *pdweffect)
-                .log_err();
+            crate::fast::drop_target_helper::drop(
+                &self.0.drop_target_helper,
+                idata_obj,
+                &cursor_position,
+                *pdweffect,
+            );
             ScreenToClient(self.0.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();
@@ -1494,7 +1696,7 @@ enum WindowOpenState {
     Windowed,
 }
 
-const WINDOW_CLASS_NAME: PCWSTR = w!("Zed::Window");
+pub(crate) const WINDOW_CLASS_NAME: PCWSTR = crate::fast::class_names::WINDOW;
 
 fn register_window_class(icon_handle: HICON) {
     static ONCE: Once = Once::new();
@@ -1518,6 +1720,7 @@ unsafe extern "system" fn window_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let _turn = gpui::main_loop::main_loop_turn();
     if msg == WM_NCCREATE {
         let window_params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
         let window_creation_context = window_params.lpCreateParams as *mut WindowCreateContext;
@@ -1545,7 +1748,10 @@ unsafe extern "system" fn window_procedure(
         if msg == WM_NCDESTROY {
             inner.dialog_owner.close();
         }
-        inner.handle_msg(hwnd, msg, wparam, lparam)
+        match inner.handle_msg(hwnd, msg, wparam, lparam) {
+            Some(result) => LRESULT(result),
+            None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
     } else {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     };
@@ -1695,7 +1901,7 @@ fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) -> bool 
     }
 }
 
-fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32) {
+pub(crate) fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32) {
     let mut version = unsafe { std::mem::zeroed() };
     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
 
@@ -1757,7 +1963,11 @@ fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
 /// minimized, and not cloaked by DWM, which hides windows on other virtual
 /// desktops without changing their visible state.
 pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
-    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
+    is_shown_and_not_minimized(hwnd) && !is_cloaked(hwnd)
+}
+
+pub(crate) fn is_shown_and_not_minimized(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
 }
 
 fn is_cloaked(hwnd: HWND) -> bool {
@@ -1775,9 +1985,63 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::ClickState;
-    use gpui::{DevicePixels, MouseButton, point};
+    use super::{
+        ClickState, rounds_corners, titlebar_double_click_command, window_corner_preference,
+        window_move_command, zoom_show_command,
+    };
+    use gpui::{DevicePixels, MouseButton, WindowKind, point};
     use std::time::Duration;
+    use windows::Win32::Graphics::Dwm::{DWMWCP_DONOTROUND, DWMWCP_ROUND};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SW_MAXIMIZE, SW_NORMAL,
+    };
+
+    #[test]
+    fn a_destroyed_window_releases_its_accessibility_tree_exactly_once() {
+        use super::{A11yActionHandler, A11yActivationHandler, A11yState, release_a11y};
+        use std::cell::RefCell;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IsWindow, WINDOW_EX_STYLE, WS_OVERLAPPED,
+        };
+        use windows::core::w;
+
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("a11y"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let a11y = RefCell::new(Some(A11yState {
+            adapter: accesskit_windows::Adapter::new(
+                accesskit_windows::HWND(hwnd.0),
+                false,
+                A11yActionHandler(Box::new(|_| {})),
+            ),
+            activation_handler: A11yActivationHandler {
+                callback: Box::new(|| None),
+            },
+        }));
+        let held = a11y.borrow_mut();
+        assert!(!release_a11y(&a11y, hwnd));
+        drop(held);
+        unsafe { DestroyWindow(hwnd) }.unwrap();
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        assert!(release_a11y(&a11y, hwnd));
+        assert!(a11y.borrow().is_none());
+        assert!(!release_a11y(&a11y, HWND::default()));
+    }
 
     #[test]
     fn test_double_click_interval() {
@@ -1826,5 +2090,51 @@ mod tests {
             state.update(MouseButton::Right, point(DevicePixels(10), DevicePixels(0))),
             1
         );
+    }
+
+    #[test]
+    fn a_drag_moves_only_a_movable_window_that_is_not_full_screen() {
+        assert_eq!(window_move_command(true, false), Some(SC_MOVE | HTCAPTION));
+        assert_eq!(window_move_command(false, false), None);
+        assert_eq!(window_move_command(true, true), None);
+    }
+
+    #[test]
+    fn a_titlebar_double_click_maximizes_or_restores_like_the_system_caption() {
+        assert_eq!(
+            titlebar_double_click_command(true, false, false),
+            Some(SC_MAXIMIZE)
+        );
+        assert_eq!(
+            titlebar_double_click_command(true, false, true),
+            Some(SC_RESTORE)
+        );
+        assert_eq!(titlebar_double_click_command(false, false, false), None);
+        assert_eq!(titlebar_double_click_command(true, true, false), None);
+    }
+
+    #[test]
+    fn app_windows_ask_for_rounded_corners_and_popups_keep_the_system_shape() {
+        assert!(rounds_corners(&WindowKind::Normal));
+        assert!(rounds_corners(&WindowKind::Floating));
+        assert!(rounds_corners(&WindowKind::Dialog));
+        assert!(!rounds_corners(&WindowKind::PopUp));
+    }
+
+    #[test]
+    fn a_rounded_window_turns_square_only_while_full_screen() {
+        assert_eq!(window_corner_preference(true, false), Some(DWMWCP_ROUND));
+        assert_eq!(
+            window_corner_preference(true, true),
+            Some(DWMWCP_DONOTROUND)
+        );
+        assert_eq!(window_corner_preference(false, false), None);
+        assert_eq!(window_corner_preference(false, true), None);
+    }
+
+    #[test]
+    fn zoom_restores_a_maximized_window_and_maximizes_any_other() {
+        assert_eq!(zoom_show_command(true), SW_NORMAL);
+        assert_eq!(zoom_show_command(false), SW_MAXIMIZE);
     }
 }

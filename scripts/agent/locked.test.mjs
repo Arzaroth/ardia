@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { groupAlive } from "../lib/pid.mjs";
 
 const locked = join(dirname(fileURLToPath(import.meta.url)), "locked");
 const canLock = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v lockf || command -v flock"]).status === 0;
@@ -48,15 +49,6 @@ function signalGroup(pid, sig) {
   } catch {}
 }
 
-function groupAlive(pid) {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
 function openGate(gate) {
   const fd = openSync(gate, constants.O_WRONLY | constants.O_NONBLOCK);
   try {
@@ -66,11 +58,11 @@ function openGate(gate) {
   }
 }
 
-async function holdLock({ root, env, cleanup }) {
+async function holdLock({ root, env, cleanup }, name = "pod") {
   const ready = join(root, "ready");
   const gate = join(root, "gate");
   assert.equal(spawnSync("mkfifo", [gate]).status, 0);
-  const holder = spawn(locked, ["pod", "--wait", "10", "--", "bash", "-c", `touch "${ready}"; read -r _ < "${gate}"`], { env, stdio: "ignore", detached: true });
+  const holder = spawn(locked, [name, "--wait", "10", "--", "bash", "-c", `touch "${ready}"; read -r _ < "${gate}"`], { env, stdio: "ignore", detached: true });
   const exited = new Promise((resolve) => holder.once("exit", (code, signal) => resolve(code ?? signal)));
   let released;
   const release = () =>
@@ -95,7 +87,7 @@ async function holdLock({ root, env, cleanup }) {
       }
     })());
   cleanup(release);
-  await until(() => existsSync(ready), 10_000, "the holder to take the pod lock");
+  await until(() => existsSync(ready), 10_000, `the holder to take the ${name} lock`);
   return release;
 }
 
@@ -177,8 +169,8 @@ async function holdCargoSlot({ root, env, cleanup }, name, args = []) {
 }
 
 function cargoEnv(env) {
-  const out = { ...env, AC_CARGO_BUILD_SLOTS: "2", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", AC_OWNER_MAC_MARKER: join(tmpdir(), "no-owner-mac-marker-here") };
-  for (const name of ["AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY"]) delete out[name];
+  const out = { ...env, AC_CARGO_BUILD_SLOTS: "2", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", AC_OWNER_MAC_MARKER: join(tmpdir(), "no-owner-mac-marker-here") };
+  for (const name of ["AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "AC_CARGO_FLOOR_GB", "ARDIA_DISK_GUARDED", "CI"]) delete out[name];
   return out;
 }
 
@@ -203,6 +195,25 @@ test("cargo slots: two builds run at once at half the cores, a third gives up wi
   assert.equal(check.stdout.trim(), "cargo-check-1", "a check never queues behind builds");
   assert.equal(await first.release(), 0);
   assert.equal(await second.release(), 0);
+});
+
+test("cargo slots: a non-interactive shell whose PATH lacks the tool dirs still finds sccache", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const lock = lockRoot(t);
+  const home = join(lock.root, "home");
+  const cargoBin = join(home, ".cargo", "bin");
+  const onPath = join(lock.root, "on-path");
+  mkdirSync(cargoBin, { recursive: true });
+  mkdirSync(onPath);
+  writeFileSync(join(cargoBin, "sccache"), "#!/bin/bash\n", { mode: 0o755 });
+  writeFileSync(join(onPath, "cargo"), "#!/bin/bash\n", { mode: 0o755 });
+  const lockDir = dirname(spawnSync("bash", ["-c", "command -v lockf || command -v flock"], { encoding: "utf8" }).stdout.trim());
+  const env = { ...cargoEnv(lock.env), HOME: home, PATH: `${onPath}:${lockDir}:/usr/bin:/bin:/usr/sbin:/sbin` };
+  delete env.RUSTC_WRAPPER;
+  const run = spawnSync(locked, ["cargo", "--wait", "5", "--", "/bin/bash", "-c", 'echo "$RUSTC_WRAPPER"; echo "$PATH"'], { env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(run.status, 0, run.stderr);
+  const [wrapper, path] = run.stdout.trim().split("\n");
+  assert.equal(wrapper, join(cargoBin, "sccache"));
+  assert.equal(path, env.PATH, "the build keeps the caller's PATH");
 });
 
 test("cargo slots: a nested call runs straight through, and a command's own exit 75 isn't mistaken for a busy slot", { skip: !canLock && "needs lockf or flock" }, (t) => {
@@ -259,7 +270,7 @@ test("a hold whose command is gone is broken by the next caller, not waited out 
   process.kill(inner, "SIGSTOP");
   process.kill(recorded, "SIGKILL");
   const started = Date.now();
-  const next = spawnSync(locked, ["perflab", "--wait", "40", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 60_000 });
+  const next = spawnSync(locked, ["perflab", "--wait", "40", "--", "echo", "GOT-IT"], { env: { ...env, AC_LOCKED_SLICE: "1" }, encoding: "utf8", timeout: 60_000 });
   assert.equal(next.status, 0, next.stderr);
   assert.match(next.stdout, /GOT-IT/);
   assert.match(next.stderr, new RegExp(`still held for a command that is gone \\(pid ${recorded}\\)`));
@@ -276,7 +287,7 @@ test("a busy lock whose command is alive is waited for, never broken", { skip: !
     } catch {}
   });
   await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
-  const next = spawnSync(locked, ["perflab", "--wait", "12", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 60_000 });
+  const next = spawnSync(locked, ["perflab", "--wait", "3", "--", "echo", "GOT-IT"], { env: { ...env, AC_LOCKED_SLICE: "1" }, encoding: "utf8", timeout: 60_000 });
   assert.equal(next.status, 75, next.stderr);
   assert.doesNotMatch(next.stdout, /GOT-IT/);
 });
@@ -311,19 +322,43 @@ test("a cargo slot held for a command that is gone is broken by the next caller 
 });
 
 test("--take keeps waiting past one slice for a lock a live command holds", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  const { root, env } = lockRoot(t);
-  const holderFile = join(root, "ac-perflab.holder");
-  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "9"], { env, stdio: "ignore", detached: true });
-  t.after(() => {
-    try {
-      process.kill(-holder.pid, "SIGKILL");
-    } catch {}
+  const lock = lockRoot(t);
+  const { env } = lock;
+  const release = await holdLock(lock, "perflab");
+  const take = spawn(locked, ["perflab", "--take", "waiter", "--wait", "40"], { env: { ...env, AC_LOCKED_SLICE: "1" }, stdio: ["ignore", "ignore", "pipe"], detached: true });
+  const exited = new Promise((resolve) => take.once("exit", (code, signal) => resolve(code ?? signal)));
+  lock.cleanup(async () => {
+    signalGroup(take.pid, "SIGKILL");
+    await exited;
+    await until(() => !groupAlive(take.pid), 5_000, "the waiter's process group to exit");
   });
-  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
-  const take = spawnSync(locked, ["perflab", "--take", "waiter", "--wait", "40"], { env, encoding: "utf8", timeout: 60_000 });
-  assert.equal(take.status, 0, take.stderr);
-  assert.match(take.stderr, /taken by waiter/);
+  let stderr = "";
+  take.stderr.on("data", (chunk) => (stderr += chunk));
+  const attempts = new Set();
+  await until(
+    () => {
+      for (const tool of ["lockf", "flock"]) {
+        for (const pid of spawnSync("pgrep", ["-P", String(take.pid), "-x", tool], { encoding: "utf8" }).stdout.split(/\s+/).filter(Boolean)) attempts.add(pid);
+      }
+      return attempts.size >= 2;
+    },
+    20_000,
+    "the waiter's first slice to time out and a second to start",
+  );
+  await release();
+  assert.equal(await exited, 0, stderr);
+  assert.match(stderr, /taken by waiter/);
   spawnSync(locked, ["perflab", "--release", "waiter"], { env, encoding: "utf8", timeout: 20_000 });
+});
+
+test("AC_LOCKED_SLICE is whole seconds from 1, written without leading zeros", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { env } = lockRoot(t);
+  for (const slice of ["", "0", "00", "08", "1.5", "x"]) {
+    const result = spawnSync(locked, ["perflab", "--wait", "1", "--", "true"], { env: { ...env, AC_LOCKED_SLICE: slice }, encoding: "utf8", timeout: 20_000 });
+    assert.equal(result.status, 64, `AC_LOCKED_SLICE=${slice}: ${result.stderr}`);
+    assert.match(result.stderr, /AC_LOCKED_SLICE is whole seconds, 1 or more/);
+  }
+  assert.equal(spawnSync(locked, ["perflab", "--wait", "1", "--", "true"], { env: { ...env, AC_LOCKED_SLICE: "2" }, encoding: "utf8", timeout: 20_000 }).status, 0);
 });
 
 test("recovery leaves alone a holder that took the lock after the dead one", { skip: !canLock && "needs lockf or flock" }, async (t) => {
@@ -363,4 +398,181 @@ test("recovery ignores a holder file it doesn't own or that is a symlink", { ski
   assert.match(result.stdout, /^rc=1$/m);
   const state = spawnSync("ps", ["-o", "stat=", "-p", String(decoy.pid)], { encoding: "utf8" }).stdout.trim();
   assert.ok(state && !state.startsWith("Z"), `the process the planted record names is untouched (state ${state || "gone"})`);
+});
+
+test("locked cargo finds Homebrew's keg-only rustup cargo when neither PATH nor ~/.cargo/bin has one", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const home = join(root, "home");
+  const brew = join(root, "brew");
+  const rustup = join(brew, "opt", "rustup", "bin");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(rustup, { recursive: true });
+  writeFileSync(join(rustup, "cargo"), "#!/bin/bash\necho rustup-cargo\n", { mode: 0o755 });
+  const lockDir = dirname(spawnSync("bash", ["-c", "command -v lockf || command -v flock"], { encoding: "utf8" }).stdout.trim());
+  const bare = { ...cargoEnv(env), HOME: home, HOMEBREW_PREFIX: brew, PATH: `${lockDir}:/usr/bin:/bin:/usr/sbin:/sbin` };
+  delete bare.CARGO_HOME;
+  const result = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", "cargo"], { cwd: root, env: bare, encoding: "utf8", timeout: 20_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "rustup-cargo");
+});
+
+function recordlessDir(root, name, ageSeconds) {
+  const dir = join(root, `ac-${name}.lock`);
+  mkdirSync(dir);
+  const born = Math.floor(Date.now() / 1000) - ageSeconds;
+  utimesSync(dir, born, born);
+  return dir;
+}
+
+test("an empty lock dir with no holder record, a minute old, is removed and doesn't block the lock (#12140)", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  for (const record of [null, "", "garbage\n"]) {
+    const dir = recordlessDir(root, "perflab", 120);
+    if (record !== null) writeFileSync(join(root, "ac-perflab.holder"), record);
+    const result = spawnSync(locked, ["perflab", "--wait", "0", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 20_000 });
+    assert.equal(result.status, 0, `record ${JSON.stringify(record)}: ${result.stderr}`);
+    assert.match(result.stdout, /GOT-IT/);
+    assert.match(result.stderr, /removed stale .*ac-perflab\.lock: it had no holder record for 1[0-9]{2}s/);
+    assert.equal(existsSync(dir), false, "the run cleans up after itself");
+    assert.equal(existsSync(join(root, "ac-perflab.holder")), false);
+  }
+});
+
+test("an empty lock dir with no holder record younger than a minute is still being taken, and is waited for", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const dir = recordlessDir(root, "perflab", 30);
+  const result = spawnSync(locked, ["perflab", "--wait", "0", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(result.status, 75, result.stderr);
+  assert.doesNotMatch(result.stdout, /GOT-IT/);
+  assert.match(result.stderr, /no holder record; the next caller removes it once it is 60s old/);
+  assert.equal(existsSync(dir), true);
+});
+
+test("an old lock dir with no holder record that has files in it is never removed", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const dir = join(root, "ac-perflab.lock");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "owner"), "someone\n");
+  const born = Math.floor(Date.now() / 1000) - 3600;
+  utimesSync(dir, born, born);
+  const result = spawnSync(locked, ["perflab", "--wait", "0", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(result.status, 75, result.stderr);
+  assert.doesNotMatch(result.stdout, /GOT-IT/);
+  assert.match(result.stderr, /no holder record and has files in it; if nothing is building, the owner can remove it/);
+  assert.doesNotMatch(result.stderr, /the next caller removes it/);
+  assert.equal(readFileSync(join(dir, "owner"), "utf8"), "someone\n");
+});
+
+test("a live holder is never evicted, even when its lock dir is old and its holder record is gone", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const lock = lockRoot(t);
+  const { root, env } = lock;
+  const release = await holdLock(lock, "perflab");
+  const dir = join(root, "ac-perflab.lock");
+  assert.equal(existsSync(dir), true);
+  const born = Math.floor(Date.now() / 1000) - 3600;
+  utimesSync(dir, born, born);
+  rmSync(join(root, "ac-perflab.holder"), { force: true });
+  const next = spawnSync(locked, ["perflab", "--wait", "2", "--", "echo", "GOT-IT"], { env: { ...env, AC_LOCKED_SLICE: "1" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(next.status, 75, next.stderr);
+  assert.doesNotMatch(next.stdout, /GOT-IT/);
+  assert.doesNotMatch(next.stderr, /removed stale/);
+  assert.equal(existsSync(dir), true, "the live holder keeps its lock dir");
+  assert.equal(await release(), 0);
+});
+
+test("callers racing for a lock blocked by a stale empty lock dir take it one at a time", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  recordlessDir(root, "perflab", 120);
+  const log = join(root, "log");
+  const callers = Array.from({ length: 6 }, (_, i) => {
+    const child = spawn(locked, ["perflab", "--wait", "60", "--", "bash", "-c", `echo "in ${i}" >> "${log}"; sleep 0.2; echo "out ${i}" >> "${log}"`], { env: { ...env, AC_LOCKED_SLICE: "1" }, stdio: ["ignore", "ignore", "pipe"], detached: true });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    t.after(() => signalGroup(child.pid, "SIGKILL"));
+    return new Promise((resolve) => child.once("exit", (code) => resolve({ code, stderr: () => stderr })));
+  });
+  const results = await Promise.all(callers);
+  for (const { code, stderr } of results) assert.equal(code, 0, stderr());
+  assert.equal(results.filter(({ stderr }) => /removed stale/.test(stderr())).length, 1, "exactly one caller removes the stale dir");
+  const lines = readFileSync(log, "utf8").trim().split("\n");
+  assert.equal(lines.length, 12);
+  for (let i = 0; i < lines.length; i += 2) {
+    const who = lines[i].split(" ")[1];
+    assert.deepEqual([lines[i], lines[i + 1]], [`in ${who}`, `out ${who}`], "no two callers ever hold the lock at once");
+  }
+  assert.equal(existsSync(join(root, "ac-perflab.lock")), false);
+});
+
+test("a cargo slot blocked by a stale empty lock dir shows up in --who and is taken by the next build (#12140)", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const slotEnv = { ...cargoEnv(env), AC_CARGO_BUILD_SLOTS: "1" };
+  recordlessDir(root, "cargo-build-1", 120);
+  const who = spawnSync(locked, ["cargo", "--who"], { env: slotEnv, encoding: "utf8", timeout: 20_000 });
+  assert.equal(who.status, 0, who.stderr);
+  assert.match(who.stdout, /cargo-build-1 .* blocked since .* by .*ac-cargo-build-1\.lock, which has no holder record; the next caller removes it once it is 60s old/);
+  assert.doesNotMatch(who.stdout, /cargo-build-1 .* free/);
+  const build = spawnSync(locked, ["cargo", "--wait", "0", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"'], { env: slotEnv, encoding: "utf8", timeout: 20_000 });
+  assert.equal(build.status, 0, build.stderr);
+  assert.equal(build.stdout.trim(), "cargo-build-1");
+  assert.match(spawnSync(locked, ["cargo", "--who"], { env: slotEnv, encoding: "utf8", timeout: 20_000 }).stdout, /cargo-build-1 .* free/);
+  writeFileSync(join(recordlessDir(root, "cargo-build-1", 120), "owner"), "someone\n");
+  const full = spawnSync(locked, ["cargo", "--who"], { env: slotEnv, encoding: "utf8", timeout: 20_000 });
+  assert.match(full.stdout, /cargo-build-1 .* which has no holder record and has files in it; if nothing is building, the owner can remove it/);
+  assert.doesNotMatch(full.stdout, /the next caller removes it/);
+});
+
+test("a holder's cleanup leaves alone the lock dir and record of a caller that took over after it", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const lock = lockRoot(t);
+  const { root } = lock;
+  const release = await holdLock(lock, "perflab");
+  const dir = join(root, "ac-perflab.lock");
+  const holderFile = join(root, "ac-perflab.holder");
+  await until(() => existsSync(holderFile) && /^keeper /m.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record itself");
+  rmSync(holderFile);
+  rmSync(dir, { recursive: true });
+  mkdirSync(dir);
+  const successor = `pid ${process.pid} since 00:00:00 in /: successor\nkeeper ${process.pid} ${process.pid} ${process.ppid}\n`;
+  writeFileSync(holderFile, successor);
+  assert.equal(await release(), 0);
+  assert.equal(existsSync(dir), true, "the successor's lock dir is kept");
+  assert.equal(readFileSync(holderFile, "utf8"), successor, "the successor's record is kept");
+});
+
+test("cargo slots: a build below the disk floor isn't started, and the message says how to get space back", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { env } = lockRoot(t);
+  const at = (floor, extra = {}) => spawnSync(locked, ["cargo", "--", "bash", "-c", 'echo "RAN guarded=${ARDIA_DISK_GUARDED:-no}"; exit 7'], { env: { ...cargoEnv(env), AC_CARGO_FLOOR_GB: floor, ...extra }, encoding: "utf8", timeout: 20_000 });
+  const low = at("99999999");
+  assert.equal(low.status, 113, low.stderr);
+  assert.equal(low.stdout, "");
+  assert.match(low.stderr, /didn't start bash .+ GiB free .+ must leave 99999999\.0 GiB\. scripts\/agent\/build-folders shows/);
+  const outcome = ({ status, stdout }) => [status, stdout.trim()];
+  assert.deepEqual(outcome(at("1")), [7, "RAN guarded=1"]);
+  assert.deepEqual(outcome(at("0")), [7, "RAN guarded=no"]);
+  assert.deepEqual(outcome(at("99999999", { CI: "true" })), [7, "RAN guarded=no"]);
+  assert.deepEqual(outcome(at("99999999", { ARDIA_DISK_GUARDED: "1" })), [7, "RAN guarded=1"], "the warm sync's own guard isn't doubled");
+  assert.equal(at("some").status, 64);
+});
+
+test("cargo slots: a build ends with its caller, whether the public pid alone or the whole group is signalled", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const cases = [
+    ["TERM to the public pid", "1", (pid) => process.kill(pid, "SIGTERM"), 143],
+    ["INT to the public pid", "1", (pid) => process.kill(pid, "SIGINT"), 130],
+    ["TERM to the public pid with no disk floor", "0", (pid) => process.kill(pid, "SIGTERM"), 143],
+    ["KILL to the whole group", "1", (pid) => process.kill(-pid, "SIGKILL"), null],
+  ];
+  await Promise.all(cases.map(async ([how, floor, kill, status]) => {
+    const { root, env } = lockRoot(t);
+    const pidFile = join(root, "build.pid");
+    const caller = spawn(locked, ["cargo", "--", "bash", "-c", 'echo $$ >"$0"; while :; do sleep 0.2; done', pidFile], { env: { ...cargoEnv(env), AC_CARGO_FLOOR_GB: floor }, stdio: "ignore", detached: true });
+    const ended = new Promise((done) => caller.on("exit", (code) => done(code)));
+    t.after(() => signalGroup(caller.pid, "SIGKILL"));
+    const holderFile = join(root, "ac-cargo-build-1.holder");
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() && existsSync(holderFile) && /^keeper/m.test(readFileSync(holderFile, "utf8")), 15_000, "the build to start");
+    const build = readFileSync(pidFile, "utf8").trim();
+    assert.match(readFileSync(holderFile, "utf8"), /: bash -c echo/, "the holder names the build, not the guard");
+    kill(caller.pid);
+    assert.equal(await ended, status, how);
+    await until(() => !/^[^Z]/.test(spawnSync("ps", ["-o", "stat=", "-p", build], { encoding: "utf8" }).stdout.trim()), 15_000, `the build to end after ${how}`);
+    if (status !== null) assert.equal(existsSync(holderFile), false, `the slot is free when the call returns after ${how}`);
+  }));
 });

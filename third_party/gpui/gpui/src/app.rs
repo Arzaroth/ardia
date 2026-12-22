@@ -13,7 +13,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use derive_more::{Deref, DerefMut};
 use futures::{Future, FutureExt, channel::oneshot, future::LocalBoxFuture};
 use itertools::Itertools;
 use parking_lot::RwLock;
@@ -25,7 +24,7 @@ pub use bench_context::{
     BenchAppContext, BenchMeasurement, BenchReport, BenchWindowContext, CountingAllocator,
     MetricReport, bench_platform,
 };
-use collections::{FxHashMap, FxHashSet, HashMap, TypeIdHashMap, TypeIdHashSet, VecDeque};
+use collections::{FxHashMap, FxHashSet, HashMap, TypeIdHashMap, VecDeque};
 pub use context::*;
 pub use entity_map::*;
 use gpui_util::{ResultExt, debug_panic};
@@ -49,14 +48,14 @@ use crate::{
     AnyWindowHandle, AppContext, AppLifecyclePhase, Arena, ArenaBox, Asset, AssetSource,
     BackgroundExecutor, Bounds, ClipboardItem, ClipboardReadError, CursorStyle, DispatchPhase,
     DisplayChanges, DisplayEvent, DisplayId, EventEmitter, ExternalDragPayload, FocusHandle,
-    FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext, Keymap, Keystroke, LayoutId,
-    Menu, MenuItem, MissingGlyph, OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority, PromptBuilder,
-    PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
-    Reservation, ScreenCaptureSource, SharedString, SubscriberSet, Subscription, SvgRenderer,
-    SystemNotification, SystemNotificationResponse, Task, TextRenderingMode, TextSystem,
-    ThermalState, Window, WindowAppearance, WindowBounds, WindowButtonLayout, WindowHandle,
-    WindowId, WindowInvalidator, WindowingRequest,
+    FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext, KeyDownEvent, Keymap, Keystroke,
+    LayoutId, Menu, MenuItem, MissingGlyph, OwnedMenu, PathPromptOptions, Pixels, Platform,
+    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority,
+    PromptBuilder, PromptButton, PromptHandle, PromptLevel, Render, RenderImage,
+    RenderablePromptHandle, Reservation, ScreenCaptureSource, SharedString, SubscriberSet,
+    Subscription, SvgRenderer, SystemNotification, SystemNotificationResponse, Task,
+    TextRenderingMode, TextSystem, ThermalState, Window, WindowAppearance, WindowBounds,
+    WindowButtonLayout, WindowHandle, WindowId, WindowInvalidator, WindowingRequest,
     colors::{Colors, GlobalColors},
     hash, init_app_menus,
 };
@@ -83,8 +82,16 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
 /// Strongly consider removing after stabilization.
 #[doc(hidden)]
 pub struct AppCell {
-    app: RefCell<App>,
+    pub(crate) app: RefCell<App>,
     borrow_origin: Cell<Option<(&'static std::panic::Location<'static>, &'static str)>>,
+    work_after_borrow: RefCell<VecDeque<Box<dyn FnOnce(&mut App)>>>,
+    tasks_waiting_for_borrow: RefCell<SlotMap<WaitingTaskId, std::task::Waker>>,
+    has_work_after_borrow: Cell<bool>,
+    has_waiting_tasks: Cell<bool>,
+}
+
+slotmap::new_key_type! {
+    struct WaitingTaskId;
 }
 
 struct AppBorrowError {
@@ -147,7 +154,68 @@ impl AppCell {
             self.borrow_origin
                 .set(Some((std::panic::Location::caller(), "shared")));
         }
-        AppRef(borrow)
+        AppRef {
+            borrow: Some(borrow),
+            cell: self,
+        }
+    }
+
+    pub(crate) fn update_when_unborrowed(&self, work: impl FnOnce(&mut App) + 'static) {
+        self.work_after_borrow
+            .borrow_mut()
+            .push_back(Box::new(work));
+        self.has_work_after_borrow.set(true);
+        self.run_work_after_borrow();
+    }
+
+    fn wake_tasks_waiting_for_borrow(&self) {
+        if !self.has_waiting_tasks.get() || self.app.try_borrow_mut().is_err() {
+            return;
+        }
+        let wakers = self
+            .tasks_waiting_for_borrow
+            .borrow_mut()
+            .drain()
+            .map(|(_, waker)| waker)
+            .collect::<SmallVec<[_; 4]>>();
+        self.has_waiting_tasks.set(false);
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    fn run_work_after_borrow(&self) {
+        if std::thread::panicking() || !self.has_work_after_borrow.get() {
+            return;
+        }
+        loop {
+            if self.work_after_borrow.borrow().is_empty() {
+                self.has_work_after_borrow.set(false);
+                return;
+            }
+            let _wake_after_release = gpui_util::defer(|| {
+                if self.has_waiting_tasks.get() {
+                    self.wake_tasks_waiting_for_borrow();
+                }
+            });
+            let Ok(mut app) = self.app.try_borrow_mut() else {
+                return;
+            };
+            let work = {
+                let mut queue = self.work_after_borrow.borrow_mut();
+                let work = queue.pop_front();
+                if queue.is_empty() {
+                    self.has_work_after_borrow.set(false);
+                }
+                work
+            };
+            let Some(work) = work else {
+                return;
+            };
+            self.borrow_origin
+                .set(Some((std::panic::Location::caller(), "mutable")));
+            app.update(work);
+        }
     }
 
     #[doc(hidden)]
@@ -176,33 +244,163 @@ impl AppCell {
         };
         self.borrow_origin
             .set(Some((std::panic::Location::caller(), "mutable")));
-        Ok(AppRefMut(borrow))
+        Ok(AppRefMut {
+            borrow: Some(borrow),
+            cell: self,
+        })
     }
 }
 
 #[doc(hidden)]
-#[derive(Deref, DerefMut)]
-pub struct AppRef<'a>(Ref<'a, App>);
+pub struct AppRef<'a> {
+    borrow: Option<Ref<'a, App>>,
+    cell: &'a AppCell,
+}
+
+impl std::ops::Deref for AppRef<'_> {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        self.borrow.as_deref().expect("App borrow released")
+    }
+}
 
 impl Drop for AppRef<'_> {
+    #[inline]
     fn drop(&mut self) {
         if option_env!("TRACK_THREAD_BORROWS").is_some() {
             let thread_id = std::thread::current().id();
             eprintln!("dropped borrow from {thread_id:?}");
         }
+        drop(self.borrow.take());
+        if self.cell.has_waiting_tasks.get() {
+            self.cell.wake_tasks_waiting_for_borrow();
+        }
+        if self.cell.has_work_after_borrow.get() {
+            self.cell.run_work_after_borrow();
+        }
     }
 }
 
 #[doc(hidden)]
-#[derive(Deref, DerefMut)]
-pub struct AppRefMut<'a>(RefMut<'a, App>);
+pub struct AppRefMut<'a> {
+    borrow: Option<RefMut<'a, App>>,
+    cell: &'a AppCell,
+}
+
+impl std::ops::Deref for AppRefMut<'_> {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        self.borrow.as_deref().expect("App borrow released")
+    }
+}
+
+impl std::ops::DerefMut for AppRefMut<'_> {
+    fn deref_mut(&mut self) -> &mut App {
+        self.borrow.as_deref_mut().expect("App borrow released")
+    }
+}
 
 impl Drop for AppRefMut<'_> {
+    #[inline]
     fn drop(&mut self) {
         if option_env!("TRACK_THREAD_BORROWS").is_some() {
             let thread_id = std::thread::current().id();
             eprintln!("dropped {thread_id:?}");
         }
+        drop(self.borrow.take());
+        if self.cell.has_waiting_tasks.get() {
+            self.cell.wake_tasks_waiting_for_borrow();
+        }
+        if self.cell.has_work_after_borrow.get() {
+            self.cell.run_work_after_borrow();
+        }
+    }
+}
+
+pub(crate) fn update_app_when_unborrowed(
+    app: &Weak<AppCell>,
+    work: impl FnOnce(&mut App) + 'static,
+) {
+    if let Some(app) = app.upgrade() {
+        app.update_when_unborrowed(work);
+    }
+}
+
+struct BorrowWait {
+    app: Weak<AppCell>,
+    registration: Cell<Option<WaitingTaskId>>,
+}
+
+impl BorrowWait {
+    fn wait_while_borrowed(&self, waker: &std::task::Waker) -> bool {
+        let Some(app) = self.app.upgrade() else {
+            return false;
+        };
+        if app.app.try_borrow_mut().is_ok() {
+            self.forget();
+            return false;
+        }
+        let waker = waker.clone();
+        let mut waiting = app.tasks_waiting_for_borrow.borrow_mut();
+        let replaced = match self
+            .registration
+            .get()
+            .and_then(|registration| waiting.get_mut(registration))
+        {
+            Some(registered) => Some(std::mem::replace(registered, waker)),
+            None => {
+                self.registration.set(Some(waiting.insert(waker)));
+                None
+            }
+        };
+        app.has_waiting_tasks.set(true);
+        drop(waiting);
+        drop(replaced);
+        true
+    }
+
+    fn forget(&self) {
+        let Some(registration) = self.registration.take() else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let mut waiting = app.tasks_waiting_for_borrow.borrow_mut();
+        let removed = waiting.remove(registration);
+        if waiting.is_empty() {
+            app.has_waiting_tasks.set(false);
+        }
+        drop(waiting);
+        drop(removed);
+    }
+}
+
+impl Drop for BorrowWait {
+    fn drop(&mut self) {
+        self.forget();
+    }
+}
+
+pub(crate) fn poll_while_app_unborrowed<R>(
+    app: Weak<AppCell>,
+    future: impl Future<Output = R>,
+) -> impl Future<Output = R> {
+    async move {
+        let mut future = std::pin::pin!(future);
+        let wait = BorrowWait {
+            app,
+            registration: Cell::new(None),
+        };
+        std::future::poll_fn(move |task| {
+            if wait.wait_while_borrowed(task.waker()) {
+                return std::task::Poll::Pending;
+            }
+            future.as_mut().poll(task)
+        })
+        .await
     }
 }
 
@@ -341,6 +539,7 @@ impl Application {
         let this = self.0.clone();
         let platform = self.0.borrow().platform.clone();
         platform.run(Box::new(move || {
+            crate::fast::app_borrow::track_app(&this);
             let cx = &mut *this.borrow_mut();
             // Some platforms only connect to their display server in `run`.
             cx.displays_changed();
@@ -369,6 +568,7 @@ impl Application {
         let this = self.0.clone();
         let platform = self.0.borrow().platform.clone();
         platform.run(Box::new(move || {
+            crate::fast::app_borrow::track_app(&this);
             let cx = &mut *this.borrow_mut();
             // Some platforms only connect to their display server in `run`.
             cx.displays_changed();
@@ -391,15 +591,15 @@ impl Application {
 
     /// Invokes a handler when an already-running application is launched.
     /// On macOS, this can occur when the application icon is double-clicked or the app is launched via the dock.
-    pub fn on_reopen<F>(&self, mut callback: F) -> &Self
+    pub fn on_reopen<F>(&self, callback: F) -> &Self
     where
         F: 'static + FnMut(&mut App),
     {
         let this = Rc::downgrade(&self.0);
+        let callback = Rc::new(RefCell::new(callback));
         self.0.borrow_mut().platform.on_reopen(Box::new(move || {
-            if let Some(app) = this.upgrade() {
-                callback(&mut app.borrow_mut());
-            }
+            let callback = callback.clone();
+            update_app_when_unborrowed(&this, move |cx| (callback.borrow_mut())(cx));
         }));
         self
     }
@@ -484,6 +684,8 @@ type Listener = Box<dyn FnMut(&dyn Any, &mut App) -> bool + 'static>;
 type MissingGlyphCallback = Box<dyn FnMut(&[MissingGlyph], &mut App) + 'static>;
 pub(crate) type KeystrokeObserver =
     Box<dyn FnMut(&KeystrokeEvent, &mut Window, &mut App) -> bool + 'static>;
+pub(crate) type NativeViewKeyTaker =
+    Box<dyn FnMut(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static>;
 type QuitHandler = Box<dyn FnOnce(&mut App) -> LocalBoxFuture<'static, ()> + 'static>;
 type WindowClosedHandler = Box<dyn FnMut(&mut App, WindowId)>;
 type ReleaseListener = Box<dyn FnOnce(&mut dyn Any, &mut App) + 'static>;
@@ -928,6 +1130,10 @@ pub struct App {
     pub(crate) windows: SlotMap<WindowId, Option<Box<Window>>>,
     pub(crate) window_handles: FxHashMap<WindowId, AnyWindowHandle>,
     pub(crate) focus_handles: Arc<RwLock<FocusMap>>,
+    has_focus_handles: Cell<bool>,
+    has_entity_observers: Cell<bool>,
+    pub(crate) has_event_listeners: Cell<bool>,
+    has_new_entity_observers: Cell<bool>,
     pub(crate) keymap: Rc<RefCell<Keymap>>,
     pub(crate) keyboard_layout: Box<dyn PlatformKeyboardLayout>,
     pub(crate) keyboard_mapper: Rc<dyn PlatformKeyboardMapper>,
@@ -935,13 +1141,15 @@ pub struct App {
         TypeIdHashMap<Vec<Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Self)>>>,
     pending_effects: VecDeque<Effect>,
 
-    pub(crate) observers: SubscriberSet<EntityId, Handler>,
+    pub(crate) observers: SubscriberSet<EntityId, crate::fast::observers::Observer>,
     pub(crate) event_listeners: SubscriberSet<EntityId, (TypeId, Listener)>,
     pub(crate) keystroke_observers: SingleSubscriberSet<KeystrokeObserver>,
     pub(crate) keystroke_interceptors: SingleSubscriberSet<KeystrokeObserver>,
+    pub(crate) native_view_key_takers: SingleSubscriberSet<NativeViewKeyTaker>,
     pub(crate) keyboard_layout_observers: SingleSubscriberSet<Handler>,
     pub(crate) text_scale_factor_observers: SingleSubscriberSet<Handler>,
     missing_glyph_callback: Rc<MissingGlyphCallbackSlot>,
+    thermal_state: ThermalState,
     pub(crate) thermal_state_observers: SingleSubscriberSet<Handler>,
     pub(crate) display_observers: SingleSubscriberSet<DisplayHandler>,
     /// The connected displays, as of the platform's last display change
@@ -952,7 +1160,7 @@ pub struct App {
     app_lifecycle_observers: SingleSubscriberSet<AppLifecycleHandler>,
     memory_warning_observers: SingleSubscriberSet<Handler>,
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
-    pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
+    pub(crate) global_observers: SubscriberSet<TypeId, crate::fast::observers::Observer>,
     pub(crate) quit_observers: SingleSubscriberSet<QuitHandler>,
     pub(crate) restart_observers: SingleSubscriberSet<Handler>,
     pub(crate) window_closed_observers: SingleSubscriberSet<WindowClosedHandler>,
@@ -967,6 +1175,7 @@ pub struct App {
     pub(crate) element_arena: Rc<RefCell<Arena>>,
     /// Per-App event arena.
     pub(crate) event_arena: Arena,
+    pub(crate) event_arena_dirty: bool,
     pub(crate) frame_demand_listener: FrameDemandListener,
 
     // Drop globals last. We need to ensure all tasks owned by entities and
@@ -977,13 +1186,19 @@ pub struct App {
 
     // assets
     pub(crate) loading_assets: FxHashMap<(TypeId, u64), Box<dyn Any>>,
+    resource_images: FxHashMap<u64, SmallVec<[ResourceUse; 1]>>,
+    pub(crate) tracked_images: FxHashMap<u64, TrackedImage>,
+    pub(crate) orphaned_images: FxHashMap<u64, SmallVec<[WindowId; 2]>>,
+    pub(crate) last_image_drops: usize,
+    pub(crate) last_render_image_drops: usize,
     asset_source: Arc<dyn AssetSource>,
     pub(crate) svg_renderer: SvgRenderer,
     http_client: Arc<dyn HttpClient>,
 
     // below is plain data, the drop order is insignificant here
-    pub(crate) pending_notifications: FxHashSet<EntityId>,
-    pub(crate) pending_global_notifications: TypeIdHashSet,
+    pub(crate) pending_notifications: crate::fast::observers::EntityNotices,
+    pub(crate) pending_global_notifications: crate::fast::observers::GlobalNotices,
+    pub(crate) dependencies: crate::fast::dependencies::AppDependencies,
     pub(crate) restart_path: Option<PathBuf>,
     pub(crate) restart_arguments: Vec<OsString>,
     pub(crate) layout_id_buffer: Vec<LayoutId>, // We recycle this memory across layout requests.
@@ -1005,6 +1220,8 @@ pub struct App {
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
+    pub(crate) window_icon: Option<Arc<image::RgbaImage>>,
+    pub(crate) window_icon_generation: u64,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
     power_mode: PowerMode,
@@ -1019,6 +1236,64 @@ pub struct App {
     // Otherwise it may report false positives.
     #[cfg(any(test, gpui_leak_detection))]
     _ref_counts: Arc<RwLock<EntityRefCounts>>,
+}
+
+struct PendingUpdate<'a> {
+    app: &'a mut App,
+    finished: bool,
+}
+
+impl Drop for PendingUpdate<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.app.abandon_update();
+        }
+    }
+}
+
+struct ReturningWindow<'a> {
+    app: &'a mut App,
+    window_id: WindowId,
+    window: Option<Box<Window>>,
+}
+
+impl Drop for ReturningWindow<'_> {
+    fn drop(&mut self) {
+        if let Some(window) = self.window.take() {
+            self.app.window_update_stack.pop();
+            if let Some(slot) = self.app.windows.get_mut(self.window_id) {
+                slot.replace(window);
+            }
+        }
+    }
+}
+
+struct ReturningLease<'a> {
+    app: &'a mut App,
+    entity_id: EntityId,
+    lease: Option<entity_map::LeaseInner>,
+}
+
+impl Drop for ReturningLease<'_> {
+    fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            self.app.entities.end_lease_erased(self.entity_id, lease);
+        }
+    }
+}
+
+struct ResourceUse {
+    window: WindowId,
+    view: Option<EntityId>,
+    seen: bool,
+    painted: Option<usize>,
+    retained: Weak<crate::fast::retained::RetainedContext>,
+}
+
+#[derive(Default)]
+pub(crate) struct TrackedImage {
+    owners: SmallVec<[std::sync::Weak<crate::Image>; 1]>,
+    windows: SmallVec<[WindowId; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -1055,6 +1330,10 @@ impl App {
 
         let app = Rc::new_cyclic(|this| AppCell {
             borrow_origin: Cell::new(None),
+            work_after_borrow: RefCell::new(VecDeque::new()),
+            tasks_waiting_for_borrow: RefCell::new(SlotMap::with_key()),
+            has_work_after_borrow: Cell::new(false),
+            has_waiting_tasks: Cell::new(false),
             app: RefCell::new(App {
                 this: this.clone(),
                 platform: platform.clone(),
@@ -1073,6 +1352,11 @@ impl App {
                 hang_monitor: None,
                 svg_renderer: SvgRenderer::new(asset_source.clone()),
                 loading_assets: Default::default(),
+                resource_images: Default::default(),
+                tracked_images: Default::default(),
+                orphaned_images: Default::default(),
+                last_image_drops: crate::assets::IMAGE_DROPS.count(),
+                last_render_image_drops: crate::assets::RENDER_IMAGE_DROPS.count(),
                 asset_source,
                 http_client,
                 globals_by_type: Default::default(),
@@ -1082,13 +1366,18 @@ impl App {
                 window_update_stack: Vec::new(),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(FocusMap::default())),
+                has_focus_handles: Cell::new(false),
+                has_entity_observers: Cell::new(false),
+                has_event_listeners: Cell::new(false),
+                has_new_entity_observers: Cell::new(false),
                 keymap: Rc::new(RefCell::new(Keymap::default())),
                 keyboard_layout,
                 keyboard_mapper,
                 global_action_listeners: Default::default(),
                 pending_effects: VecDeque::new(),
-                pending_notifications: FxHashSet::default(),
-                pending_global_notifications: Default::default(),
+                pending_notifications: crate::fast::observers::EntityNotices::default(),
+                pending_global_notifications: crate::fast::observers::GlobalNotices::default(),
+                dependencies: crate::fast::dependencies::AppDependencies::default(),
                 observers: SubscriberSet::new(),
                 tracked_entities: FxHashMap::default(),
                 window_invalidators_by_entity: FxHashMap::default(),
@@ -1097,9 +1386,11 @@ impl App {
                 release_listeners: SubscriberSet::new(),
                 keystroke_observers: SingleSubscriberSet::new(),
                 keystroke_interceptors: SingleSubscriberSet::new(),
+                native_view_key_takers: SingleSubscriberSet::new(),
                 keyboard_layout_observers: SingleSubscriberSet::new(),
                 text_scale_factor_observers: SingleSubscriberSet::new(),
                 missing_glyph_callback: Rc::default(),
+                thermal_state: platform.thermal_state(),
                 thermal_state_observers: SingleSubscriberSet::new(),
                 display_observers: SingleSubscriberSet::new(),
                 displays: read_displays(platform.as_ref()),
@@ -1124,15 +1415,18 @@ impl App {
                 quitting: false,
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
+                window_icon: None,
+                window_icon_generation: 0,
                 synced_animation_epoch,
                 power_mode,
                 accessibility_force_disabled: false,
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
                 name: None,
-                element_arena: Rc::new(RefCell::new(Arena::new(1024 * 1024))),
+                element_arena: Rc::new(RefCell::new(Arena::new(256 * 1024))),
                 frame_demand_listener: FrameDemandListener::default(),
-                event_arena: Arena::new(1024 * 1024),
+                event_arena: Arena::new(64 * 1024),
+                event_arena_dirty: false,
 
                 #[cfg(any(test, gpui_leak_detection))]
                 _ref_counts,
@@ -1147,107 +1441,100 @@ impl App {
         platform.on_keyboard_layout_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.keyboard_layout = cx.platform.keyboard_layout();
                     cx.keyboard_mapper = cx.platform.keyboard_mapper();
                     cx.keyboard_layout_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_text_scale_factor_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.text_scale_factor_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_thermal_state_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
+                    cx.thermal_state = cx.platform.thermal_state();
                     cx.thermal_state_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_displays_changed(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().displays_changed();
-                }
+                update_app_when_unborrowed(&app, |cx| cx.displays_changed());
             }
         }));
 
         platform.on_system_sleep(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.system_sleep_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_system_wake(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.system_wake_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_app_lifecycle(Box::new({
             let app = Rc::downgrade(&app);
             move |phase| {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().update(|cx| {
+                update_app_when_unborrowed(&app, move |cx| {
+                    cx.update(|cx| {
                         cx.app_lifecycle_observers
                             .clone()
                             .retain(|callback| callback(phase, cx));
                     });
-                }
+                });
             }
         }));
 
         platform.on_memory_warning(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().update(|cx| {
+                update_app_when_unborrowed(&app, |cx| {
+                    cx.update(|cx| {
                         cx.memory_warning_observers
                             .clone()
                             .retain(|callback| callback(cx));
                     });
-                }
+                });
             }
         }));
 
         platform.on_power_mode_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let power_mode = app.borrow().platform.power_mode();
-                    app.borrow_mut().power_mode = power_mode;
-                }
+                update_app_when_unborrowed(&app, |cx| {
+                    cx.power_mode = cx.platform.power_mode();
+                });
             }
         }));
 
@@ -1476,10 +1763,51 @@ impl App {
         }
     }
 
+    #[allow(missing_docs)]
+    pub fn set_window_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> Option<bool> {
+        self.window_icon = icon;
+        self.window_icon_generation += 1;
+        let mut answer = None;
+        for window in self.windows.values_mut().flatten() {
+            window.icon_generation = self.window_icon_generation;
+            let taken = window.set_icon(self.window_icon.clone());
+            answer = Some(answer.unwrap_or(false) | taken);
+        }
+        answer
+    }
+
     /// Schedules all windows in the application to be redrawn. This can be called
     /// multiple times in an update cycle and still result in a single redraw.
     pub fn refresh_windows(&mut self) {
         self.pending_effects.push_back(Effect::RefreshWindows);
+    }
+
+    #[allow(missing_docs)]
+    pub fn hot_reload_windows(&mut self) -> u64 {
+        let generation = self
+            .globals_by_type
+            .get(&TypeId::of::<crate::HotReloadGeneration>())
+            .and_then(|global| global.downcast_ref::<crate::HotReloadGeneration>())
+            .map_or(0, |current| current.0)
+            .wrapping_add(1);
+        self.set_global(crate::HotReloadGeneration(generation));
+        let mut leased = SmallVec::<[WindowId; 2]>::new();
+        for (id, window) in self.windows.iter_mut() {
+            match window.as_deref_mut() {
+                Some(window) => window.hot_reload(),
+                None => leased.push(id),
+            }
+        }
+        if !leased.is_empty() {
+            self.defer(move |cx| {
+                for id in leased {
+                    if let Some(Some(window)) = cx.windows.get_mut(id) {
+                        window.hot_reload();
+                    }
+                }
+            });
+        }
+        generation
     }
 
     /// Returns whether a window's last frame read this entity without drawing it as a view.
@@ -1504,21 +1832,37 @@ impl App {
     #[inline(always)]
     pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
         self.start_update();
-        let result = update(self);
-        self.finish_update();
+        let mut pending = PendingUpdate {
+            app: self,
+            finished: false,
+        };
+        let result = update(&mut *pending.app);
+        pending.app.finish_update();
+        pending.finished = true;
         result
     }
 
+    #[inline(always)]
     pub(crate) fn start_update(&mut self) {
         self.pending_updates += 1;
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub(crate) fn finish_update(&mut self) {
         if self.pending_updates == 1 {
             self.flush_effects();
         }
         self.pending_updates -= 1;
+    }
+
+    fn abandon_update(&mut self) {
+        self.pending_updates = self.pending_updates.saturating_sub(1);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn pending_update_depth(&self) -> usize {
+        self.pending_updates
     }
 
     /// Arrange a callback to be invoked when the given entity calls `notify` on its respective context.
@@ -1530,10 +1874,17 @@ impl App {
     where
         W: 'static,
     {
-        self.observe_internal(entity, move |e, cx| {
-            on_notify(e, cx);
-            true
-        })
+        let observed = entity.downgrade();
+        self.new_observer(
+            entity.entity_id(),
+            Box::new(move |cx| {
+                let Some(entity) = observed.upgrade() else {
+                    return false;
+                };
+                on_notify(entity, cx);
+                true
+            }),
+        )
     }
 
     pub(crate) fn detect_accessed_entities<R>(
@@ -1551,55 +1902,17 @@ impl App {
         invalidator: WindowInvalidator,
         entities: &FxHashSet<EntityId>,
     ) {
-        let mut tracked_entities =
-            std::mem::take(self.tracked_entities.entry(window_handle.id).or_default());
-        for entity in tracked_entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .and_modify(|windows| {
-                    windows.remove(&window_handle.id);
-                });
-        }
-        for entity in entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .or_default()
-                .insert(window_handle.id, invalidator.clone());
-            self.current_window_by_entity
-                .insert(*entity, window_handle.id);
-        }
-        tracked_entities.clear();
-        tracked_entities.extend(entities.iter().copied());
-        self.tracked_entities
-            .insert(window_handle.id, tracked_entities);
+        crate::fast::tracked_entities::record_entities_accessed(
+            self,
+            window_handle,
+            invalidator,
+            entities,
+        );
     }
 
     pub(crate) fn new_observer(&mut self, key: EntityId, value: Handler) -> Subscription {
-        let (subscription, activate) = self.observers.insert_pending(key, value);
-        self.defer(move |_| activate());
-        subscription
-    }
-
-    pub(crate) fn observe_internal<W>(
-        &mut self,
-        entity: &Entity<W>,
-        mut on_notify: impl FnMut(Entity<W>, &mut App) -> bool + 'static,
-    ) -> Subscription
-    where
-        W: 'static,
-    {
-        let entity_id = entity.entity_id();
-        let handle = entity.downgrade();
-        self.new_observer(
-            entity_id,
-            Box::new(move |cx| {
-                if let Some(entity) = handle.upgrade() {
-                    on_notify(entity, cx)
-                } else {
-                    false
-                }
-            }),
-        )
+        self.has_entity_observers.set(true);
+        crate::fast::observers::observe_entity(self, key, value)
     }
 
     /// Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
@@ -1613,10 +1926,21 @@ impl App {
         T: 'static + EventEmitter<Event>,
         Event: 'static,
     {
-        self.subscribe_internal(entity, move |entity, event, cx| {
-            on_event(entity, event, cx);
-            true
-        })
+        let emitter = entity.downgrade();
+        self.new_subscription(
+            entity.entity_id(),
+            (
+                TypeId::of::<Event>(),
+                Box::new(move |event, cx| {
+                    let event = event.downcast_ref().expect("invalid event type");
+                    let Some(entity) = emitter.upgrade() else {
+                        return false;
+                    };
+                    on_event(entity, event, cx);
+                    true
+                }),
+            ),
+        )
     }
 
     pub(crate) fn new_subscription(
@@ -1624,35 +1948,10 @@ impl App {
         key: EntityId,
         value: (TypeId, Listener),
     ) -> Subscription {
+        self.has_event_listeners.set(true);
         let (subscription, activate) = self.event_listeners.insert_pending(key, value);
         self.defer(move |_| activate());
         subscription
-    }
-    pub(crate) fn subscribe_internal<T, Evt>(
-        &mut self,
-        entity: &Entity<T>,
-        mut on_event: impl FnMut(Entity<T>, &Evt, &mut App) -> bool + 'static,
-    ) -> Subscription
-    where
-        T: 'static + EventEmitter<Evt>,
-        Evt: 'static,
-    {
-        let entity_id = entity.entity_id();
-        let handle = entity.downgrade();
-        self.new_subscription(
-            entity_id,
-            (
-                TypeId::of::<Evt>(),
-                Box::new(move |event, cx| {
-                    let event: &Evt = event.downcast_ref().expect("invalid event type");
-                    if let Some(entity) = handle.upgrade() {
-                        on_event(entity, event, cx)
-                    } else {
-                        false
-                    }
-                }),
-            ),
-        )
     }
 
     /// Returns handles to all open windows in the application.
@@ -1734,7 +2033,13 @@ impl App {
                     let root_view = build_root_view(&mut window, cx);
                     cx.window_update_stack.pop();
                     window.root.replace(root_view.into());
-                    window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
+                    let mut deferred_appearance = false;
+                    if !window.appearance_observers.is_empty()
+                        || window.appearance() != window.platform_window.appearance()
+                    {
+                        window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
+                        deferred_appearance = true;
+                    }
 
                     // allow a window to draw at least once before returning
                     // this didn't cause any issues on non windows platforms as it seems we always won the race to on_request_frame
@@ -1742,6 +2047,9 @@ impl App {
                     // where DispatchTree::root_node_id asserts on empty nodes
                     let clear = window.draw(cx);
                     clear.clear(cx);
+                    if !deferred_appearance && !window.appearance_observers.is_empty() {
+                        window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
+                    }
                     window.present_first_frame(cx);
 
                     cx.window_handles.insert(id, window.handle);
@@ -1839,7 +2147,7 @@ impl App {
             .collect::<Vec<_>>();
         serde_json::json!({
             "compositor": self.platform.compositor_name(),
-            "thermal_state": format!("{:?}", self.platform.thermal_state()),
+            "thermal_state": format!("{:?}", self.thermal_state),
             "power_mode": {
                 "cached": format!("{:?}", self.power_mode),
                 "platform": format!("{:?}", self.platform.power_mode()),
@@ -1869,6 +2177,10 @@ impl App {
     /// Returns the current thermal state of the system.
     pub fn thermal_state(&self) -> ThermalState {
         self.platform.thermal_state()
+    }
+
+    pub(crate) fn cached_thermal_state(&self) -> ThermalState {
+        self.thermal_state
     }
 
     /// Prevents idle sleep while the returned guard is held.
@@ -1985,6 +2297,11 @@ impl App {
         }))
     }
 
+    #[allow(missing_docs)]
+    pub fn trim_memory(&self) {
+        self.platform.trim_memory();
+    }
+
     /// Returns the appearance of the application's windows.
     pub fn window_appearance(&self) -> WindowAppearance {
         self.platform.window_appearance()
@@ -2046,6 +2363,11 @@ impl App {
     /// when the platform cannot determine it.
     pub fn power_mode(&self) -> PowerMode {
         self.power_mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_power_mode_for_tests(&mut self, power_mode: PowerMode) {
+        self.power_mode = power_mode;
     }
 
     /// Writes data to the platform clipboard.
@@ -2174,16 +2496,16 @@ impl App {
     /// Registers the handler invoked when the user activates a system
     /// notification, either by clicking its body or one of its action
     /// buttons. Subsequent registrations replace the handler.
-    pub fn on_system_notification_response<F>(&self, mut callback: F)
+    pub fn on_system_notification_response<F>(&self, callback: F)
     where
         F: 'static + FnMut(SystemNotificationResponse, &mut App),
     {
         let this = self.this.clone();
+        let callback = Rc::new(RefCell::new(callback));
         self.platform
             .on_system_notification_response(Box::new(move |response| {
-                if let Some(app) = this.upgrade() {
-                    callback(response, &mut app.borrow_mut());
-                }
+                let callback = callback.clone();
+                update_app_when_unborrowed(&this, move |cx| (callback.borrow_mut())(response, cx));
             }));
     }
 
@@ -2309,12 +2631,15 @@ impl App {
     pub(crate) fn push_effect(&mut self, effect: Effect) {
         match &effect {
             Effect::Notify { emitter } => {
-                if !self.pending_notifications.insert(*emitter) {
+                if !self.has_entity_observers.get()
+                    || !crate::fast::observers::note_entity_change(self, *emitter)
+                {
                     return;
                 }
             }
             Effect::NotifyGlobalObservers { global_type } => {
-                if !self.pending_global_notifications.insert(*global_type) {
+                crate::fast::dependencies::global_changed(self, *global_type);
+                if !crate::fast::observers::note_global_change(self, *global_type) {
                     return;
                 }
             }
@@ -2324,13 +2649,16 @@ impl App {
         self.pending_effects.push_back(effect);
     }
 
-    /// Called at the end of [`App::update`] to complete any side effects
-    /// such as notifying observers, emitting events, etc. Effects can themselves
-    /// cause effects, so we continue looping until all effects are processed.
+    #[inline(never)]
     fn flush_effects(&mut self) {
+        let mut emitted_event = false;
         loop {
-            self.release_dropped_entities();
-            self.release_dropped_focus_handles();
+            if self.entities.has_dropped() {
+                self.release_dropped_entities();
+            }
+            if self.has_focus_handles.get() {
+                self.release_dropped_focus_handles();
+            }
             if let Some(effect) = self.pending_effects.pop_front() {
                 match effect {
                     Effect::Notify { emitter } => {
@@ -2341,7 +2669,10 @@ impl App {
                         emitter,
                         event_type,
                         event,
-                    } => self.apply_emit_effect(emitter, event_type, &*event),
+                    } => {
+                        emitted_event = true;
+                        self.apply_emit_effect(emitter, event_type, &*event);
+                    }
 
                     Effect::RefreshWindows => {
                         self.apply_refresh_effect();
@@ -2365,17 +2696,27 @@ impl App {
             } else {
                 #[cfg(any(test, feature = "test-support"))]
                 if matches!(self.mode, GpuiMode::Test { .. }) {
-                    for window in self
+                    let dirty_windows: SmallVec<[AnyWindowHandle; 2]> = self
                         .windows
                         .values()
                         .filter_map(|window| {
                             let window = window.as_deref()?;
                             window.invalidator.is_dirty().then_some(window.handle)
                         })
-                        .collect::<Vec<_>>()
-                    {
-                        self.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                        .collect();
+                    if !dirty_windows.is_empty() {
+                        for window in dirty_windows {
+                            self.update_window_id_without_root(window.id, |window, cx| {
+                                window.draw(cx).clear(cx)
+                            })
                             .unwrap();
+                        }
+                        if self.entities.has_dropped() {
+                            self.release_dropped_entities();
+                        }
+                        if self.has_focus_handles.get() {
+                            self.release_dropped_focus_handles();
+                        }
                     }
                 }
 
@@ -2389,16 +2730,16 @@ impl App {
                         }
                     }
 
-                    self.event_arena.clear();
+                    if emitted_event || self.event_arena_dirty {
+                        self.event_arena.clear();
+                        self.event_arena_dirty = false;
+                    }
                     break;
                 }
             }
         }
     }
 
-    /// Repeatedly called during `flush_effects` to release any entities whose
-    /// reference count has become zero. We invoke any release observers before dropping
-    /// each entity.
     fn release_dropped_entities(&mut self) {
         loop {
             let dropped = self.entities.take_dropped();
@@ -2406,9 +2747,15 @@ impl App {
                 break;
             }
 
+            let has_observers = self.has_entity_observers.get();
+            let has_listeners = self.has_event_listeners.get();
             for (entity_id, mut entity) in dropped {
-                self.observers.remove(&entity_id);
-                self.event_listeners.remove(&entity_id);
+                if has_observers {
+                    self.observers.remove(&entity_id);
+                }
+                if has_listeners {
+                    self.event_listeners.remove(&entity_id);
+                }
                 self.window_invalidators_by_entity.remove(&entity_id);
                 self.current_window_by_entity.remove(&entity_id);
                 for release_callback in self.release_listeners.remove(&entity_id) {
@@ -2418,8 +2765,10 @@ impl App {
         }
     }
 
-    /// Repeatedly called during `flush_effects` to handle a focused handle being dropped.
     fn release_dropped_focus_handles(&mut self) {
+        if self.focus_handles.read().dropped_handles.is_empty() {
+            return;
+        }
         let focus_handles = self.focus_handles.clone();
         let mut focus_handles = focus_handles.write();
         let FocusMap {
@@ -2453,14 +2802,20 @@ impl App {
     }
 
     fn apply_notify_effect(&mut self, emitter: EntityId) {
-        self.pending_notifications.remove(&emitter);
+        let fast_told = crate::fast::observers::take_entity_notice(self, emitter);
+        if !self.has_entity_observers.get() {
+            return;
+        }
 
-        self.observers
-            .clone()
-            .retain(&emitter, |handler| handler(self));
+        self.observers.clone().retain(&emitter, |observer| {
+            crate::fast::observers::tell(observer, fast_told, self)
+        });
     }
 
     fn apply_emit_effect(&mut self, emitter: EntityId, event_type: TypeId, event: &dyn Any) {
+        if !self.has_event_listeners.get() {
+            return;
+        }
         self.event_listeners
             .clone()
             .retain(&emitter, |(stored_type, handler)| {
@@ -2482,10 +2837,10 @@ impl App {
     }
 
     fn apply_notify_global_observers_effect(&mut self, type_id: TypeId) {
-        self.pending_global_notifications.remove(&type_id);
-        self.global_observers
-            .clone()
-            .retain(&type_id, |observer| observer(self));
+        let fast_told = crate::fast::observers::take_global_notice(self, type_id);
+        self.global_observers.clone().retain(&type_id, |observer| {
+            crate::fast::observers::tell(observer, fast_told, self)
+        });
     }
 
     fn apply_defer_effect(&mut self, callback: Box<dyn FnOnce(&mut Self) + 'static>) {
@@ -2498,25 +2853,38 @@ impl App {
         tid: TypeId,
         window: Option<WindowId>,
     ) {
-        // Seed the entity's current window from its creation context so
-        // `with_window` resolves correctly before the entity has ever been
-        // rendered.
-        if let Some(id) = window {
-            self.current_window_by_entity.insert(entity.entity_id(), id);
+        if let Some(id) = window.filter(|id| self.windows.contains_key(*id)) {
+            let replace = self
+                .current_window_by_entity
+                .get(&entity.entity_id())
+                .is_none_or(|existing| !self.windows.contains_key(*existing));
+            if replace {
+                self.current_window_by_entity.insert(entity.entity_id(), id);
+            }
+        }
+
+        if !self.has_new_entity_observers.get() {
+            return;
         }
 
         self.new_entity_observers.clone().retain(&tid, |observer| {
-            if let Some(id) = window {
-                self.update_window_id(id, {
-                    let entity = entity.clone();
-                    |_, window, cx| (observer)(entity, &mut Some(window), cx)
-                })
-                .expect("All windows should be off the stack when flushing effects");
-            } else {
-                (observer)(entity.clone(), &mut None, self)
-            }
+            self.with_creation_window(window, |mut window, cx| {
+                observer(entity.clone(), &mut window, cx)
+            });
             true
         });
+    }
+
+    pub(crate) fn with_creation_window<R>(
+        &mut self,
+        window: Option<WindowId>,
+        update: impl FnOnce(Option<&mut Window>, &mut App) -> R,
+    ) -> R {
+        let Some(id) = window.filter(|id| self.windows.contains_key(*id)) else {
+            return update(None, self);
+        };
+        self.update_window_id(id, |_, window, cx| update(Some(window), cx))
+            .expect("creation window is already being updated")
     }
 
     /// Run `f` against the entity's *current* window — the most recently
@@ -2531,8 +2899,7 @@ impl App {
         f: impl FnOnce(&mut Window, &mut App) -> R,
     ) -> Option<R> {
         let window_id = *self.current_window_by_entity.get(&entity_id)?;
-        self.update_window_id(window_id, |_, window, cx| f(window, cx))
-            .ok()
+        self.update_window_id_without_root(window_id, f).ok()
     }
 
     fn ensure_window(&mut self, entity_id: EntityId, window: WindowId) {
@@ -2648,9 +3015,11 @@ impl App {
         R: 'static,
     {
         let mut cx = self.prepare_spawn();
+        let app = cx.app.clone();
 
-        self.foreground_executor
-            .spawn(async move { f(&mut cx).await }.boxed_local())
+        self.foreground_executor.spawn_boxed(
+            poll_while_app_unborrowed(app, async move { f(&mut cx).await }).boxed_local(),
+        )
     }
 
     /// Spawns the future returned by the given function on the main thread with
@@ -2666,9 +3035,12 @@ impl App {
         };
 
         let mut cx = self.to_async();
+        let app = cx.app.clone();
 
-        self.foreground_executor
-            .spawn_with_priority(priority, async move { f(&mut cx).await }.boxed_local())
+        self.foreground_executor.spawn_with_priority(
+            priority,
+            poll_while_app_unborrowed(app, async move { f(&mut cx).await }).boxed_local(),
+        )
     }
 
     /// Schedules the given function to be run at the end of the current effect cycle, allowing entities
@@ -2727,12 +3099,14 @@ impl App {
 
     /// Check whether a global of the given type has been assigned.
     pub fn has_global<G: Global>(&self) -> bool {
+        crate::fast::dependencies::note_global_presence_read::<G>(self);
         self.globals_by_type.contains_key(&TypeId::of::<G>())
     }
 
     /// Access the global of the given type. Panics if a global for that type has not been assigned.
     #[track_caller]
     pub fn global<G: Global>(&self) -> &G {
+        crate::fast::dependencies::note_global_read(self, TypeId::of::<G>());
         self.globals_by_type
             .get(&TypeId::of::<G>())
             .map(|any_state| any_state.downcast_ref::<G>().unwrap())
@@ -2741,6 +3115,7 @@ impl App {
 
     /// Access the global of the given type if a value has been assigned.
     pub fn try_global<G: Global>(&self) -> Option<&G> {
+        crate::fast::dependencies::note_global_read(self, TypeId::of::<G>());
         self.globals_by_type
             .get(&TypeId::of::<G>())
             .map(|any_state| any_state.downcast_ref::<G>().unwrap())
@@ -2762,6 +3137,7 @@ impl App {
     pub fn default_global<G: Global + Default>(&mut self) -> &mut G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
+        crate::fast::dependencies::note_global_inserted::<G>(self);
         self.globals_by_type
             .entry(global_type)
             .or_insert_with(|| Box::<G>::default())
@@ -2773,6 +3149,7 @@ impl App {
     pub fn set_global<G: Global>(&mut self, global: G) {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
+        crate::fast::dependencies::note_global_inserted::<G>(self);
         self.globals_by_type.insert(global_type, Box::new(global));
     }
 
@@ -2784,6 +3161,7 @@ impl App {
 
     /// Remove the global of the given type from the app context. Does not notify global observers.
     pub fn remove_global<G: Global>(&mut self) -> G {
+        crate::fast::dependencies::note_global_removed::<G>(self);
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         *self
@@ -2799,14 +3177,14 @@ impl App {
         &mut self,
         mut f: impl FnMut(&mut Self) + 'static,
     ) -> Subscription {
-        let (subscription, activate) = self.global_observers.insert_pending(
+        let subscription = crate::fast::observers::observe_global(
+            self,
             TypeId::of::<G>(),
             Box::new(move |cx| {
                 f(cx);
                 true
             }),
         );
-        self.defer(move |_| activate());
         subscription
     }
 
@@ -2834,6 +3212,7 @@ impl App {
         key: TypeId,
         value: NewEntityListener,
     ) -> Subscription {
+        self.has_new_entity_observers.set(true);
         self.new_entity_observers.insert(key, value)
     }
 
@@ -2927,6 +3306,14 @@ impl App {
                 f(event, window, cx);
                 true
             }))
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_keys_before_native_views(
+        &mut self,
+        f: impl FnMut(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static,
+    ) -> Subscription {
+        self.native_view_key_takers.insert(Box::new(f))
     }
 
     /// Register key bindings.
@@ -3085,18 +3472,15 @@ impl App {
     /// Checks if the given action is bound in the current context, as defined by the app's current focus,
     /// the bindings in the element tree, and any global action listeners.
     pub fn is_action_available(&mut self, action: &dyn Action) -> bool {
-        let mut action_available = false;
         if let Some(window) = self.active_window()
             && let Ok(window_action_available) =
                 window.update(self, |_, window, cx| window.is_action_available(action, cx))
         {
-            action_available = window_action_available;
+            return window_action_available;
         }
 
-        action_available
-            || self
-                .global_action_listeners
-                .contains_key(&action.as_any().type_id())
+        self.global_action_listeners
+            .contains_key(&action.as_any().type_id())
     }
 
     /// Sets the menu bar for this application. This will replace any existing menu bar.
@@ -3199,18 +3583,28 @@ impl App {
         }
     }
 
+    /// The entity drawing the active drag. A new one is made for each drag gesture, so it tells
+    /// one gesture from the next even when both drag the same kind of value.
+    pub fn active_drag_view_id(&self) -> Option<EntityId> {
+        crate::fast::dependencies::read_active_drag(self);
+        self.active_drag.as_ref().map(|drag| drag.view.entity_id())
+    }
+
     /// Is there currently something being dragged?
     pub fn has_active_drag(&self) -> bool {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.is_some()
     }
 
     #[allow(missing_docs)]
     pub fn active_drag_value<T: 'static>(&self) -> Option<&T> {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.as_ref()?.value.downcast_ref::<T>()
     }
 
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
     }
 
@@ -3224,7 +3618,12 @@ impl App {
             }) {
                 self.platform_owned_drag = None;
             }
-            window.refresh();
+            self.ambient_changed::<crate::fast::dependencies::ambient::ActiveDrag>();
+            let frame_owed = window.invalidator.is_dirty();
+            window.request_redraw();
+            if frame_owed {
+                window.invalidator.wake_platform();
+            }
             true
         } else {
             false
@@ -3328,8 +3727,168 @@ impl App {
 
     /// Remove an asset from GPUI's cache
     pub fn remove_asset<A: Asset>(&mut self, source: &A::Source) {
-        let asset_id = (TypeId::of::<A>(), hash(source));
+        let asset_hash = hash(source);
+        let asset_id = (TypeId::of::<A>(), asset_hash);
         self.loading_assets.remove(&asset_id);
+        if TypeId::of::<A>() == TypeId::of::<crate::AssetLogger<crate::elements::ImageDecoder>>() {
+            self.tracked_images.remove(&asset_hash);
+            self.orphaned_images.remove(&asset_hash);
+        } else if TypeId::of::<A>() == TypeId::of::<crate::ImgResourceLoader>() {
+            self.resource_images.remove(&asset_hash);
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn take_asset<A: Asset>(&mut self, source: &A::Source) -> Option<A::Output> {
+        let asset_hash = hash(source);
+        let asset_id = (TypeId::of::<A>(), asset_hash);
+        if TypeId::of::<A>() == TypeId::of::<crate::AssetLogger<crate::elements::ImageDecoder>>() {
+            self.tracked_images.remove(&asset_hash);
+            self.orphaned_images.remove(&asset_hash);
+        } else if TypeId::of::<A>() == TypeId::of::<crate::ImgResourceLoader>() {
+            self.resource_images.remove(&asset_hash);
+        }
+        self.loading_assets
+            .remove(&asset_id)
+            .and_then(|entry| entry.downcast::<CachedLoad<A::Output>>().ok())
+            .and_then(|entry| entry.get())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn track_resource_image(&mut self, resource: &crate::Resource, window: &Window) {
+        let uses = self.resource_images.entry(hash(resource)).or_default();
+        let view = window.rendered_entity_stack.last().copied();
+        let painted = window
+            .retained_state
+            .subtree_stack
+            .last()
+            .and_then(|id| window.next_frame.retained.by_id.get(id).copied());
+        let window = window.handle.window_id();
+        if let Some(owner) = uses
+            .iter_mut()
+            .find(|owner| owner.window == window && owner.view == view)
+        {
+            owner.seen = true;
+            owner.painted = painted.or(owner.painted);
+        } else {
+            uses.push(ResourceUse {
+                window,
+                view,
+                seen: true,
+                painted,
+                retained: Weak::new(),
+            });
+        }
+    }
+
+    fn sweep_resource_images(&mut self, drawn: Option<&Window>) {
+        if self.resource_images.is_empty() {
+            return;
+        }
+        self.resource_images.retain(|key, uses| {
+            uses.retain(|owner| {
+                if let Some(window) =
+                    drawn.filter(|window| owner.window == window.handle.window_id())
+                {
+                    if let Some(index) = owner.painted.take()
+                        && let Some(record) = window.rendered_frame.retained.records.get(index)
+                    {
+                        owner.retained = Rc::downgrade(&record.context);
+                    }
+                    mem::take(&mut owner.seen)
+                        || owner.retained.strong_count() != 0
+                        || owner.view.is_some_and(|id| window.view_cache_hit(id))
+                } else {
+                    self.windows.contains_key(owner.window)
+                }
+            });
+            if uses.is_empty() {
+                self.loading_assets
+                    .remove(&(TypeId::of::<crate::ImgResourceLoader>(), *key));
+            }
+            !uses.is_empty()
+        });
+    }
+
+    pub(crate) fn track_image(&mut self, data: &Arc<crate::Image>, window: WindowId) {
+        let asset_hash = hash(data);
+        if !self.orphaned_images.is_empty() {
+            self.orphaned_images.remove(&asset_hash);
+        }
+        let entry = self.tracked_images.entry(asset_hash).or_default();
+        if entry.owners.len() > 1 {
+            entry.owners.retain(|weak| weak.strong_count() > 0);
+        }
+        let ptr = Arc::as_ptr(data);
+        if !entry
+            .owners
+            .iter()
+            .any(|weak| std::ptr::eq(weak.as_ptr(), ptr))
+        {
+            entry.owners.push(Arc::downgrade(data));
+        }
+        if !entry.windows.contains(&window) {
+            entry.windows.push(window);
+        }
+    }
+
+    pub(crate) fn note_dropped_images(&mut self) {
+        let mut check = |asset_hash, entry: &mut TrackedImage| {
+            entry.owners.retain(|weak| weak.strong_count() > 0);
+            if entry.owners.is_empty() && !self.orphaned_images.contains_key(&asset_hash) {
+                entry
+                    .windows
+                    .retain(|window| self.windows.contains_key(*window));
+                self.orphaned_images
+                    .insert(asset_hash, entry.windows.clone());
+            }
+        };
+        match crate::assets::IMAGE_DROPS.since(&mut self.last_image_drops) {
+            Some(hashes) => {
+                for hash in hashes {
+                    if let Some(entry) = self.tracked_images.get_mut(&hash) {
+                        check(hash, entry);
+                    }
+                }
+            }
+            None => {
+                for (&hash, entry) in &mut self.tracked_images {
+                    check(hash, entry);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn sweep_unused_images(&mut self, current_window: Option<&mut Window>) {
+        self.sweep_resource_images(current_window.as_deref());
+        if !self.orphaned_images.is_empty() {
+            let drawn = current_window
+                .as_ref()
+                .map(|window| window.handle.window_id());
+            let decoder_type = TypeId::of::<crate::AssetLogger<crate::elements::ImageDecoder>>();
+            self.orphaned_images.retain(|asset_hash, awaiting| {
+                awaiting
+                    .retain(|window| Some(*window) != drawn && self.windows.contains_key(*window));
+                if awaiting.is_empty() {
+                    self.tracked_images.remove(asset_hash);
+                    self.loading_assets.remove(&(decoder_type, *asset_hash));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let dropped = crate::assets::RENDER_IMAGE_DROPS.since(&mut self.last_render_image_drops);
+        if !dropped.as_ref().is_some_and(|ids| ids.is_empty()) {
+            for window in self.windows.values_mut().flatten() {
+                window.note_atlas_drops(dropped.as_deref());
+                window.sweep_atlas_images_outside_draw(true);
+            }
+        }
+        if let Some(window) = current_window {
+            window.note_atlas_drops(dropped.as_deref());
+            window.sweep_pending_atlas_images();
+        }
     }
 
     /// Check whether an asset is present in GPUI's cache (loading or loaded),
@@ -3361,25 +3920,44 @@ impl App {
             .expect("asset cache entries are keyed by their asset type")
     }
 
-    /// Obtain a new [`FocusHandle`], which allows you to track and manipulate the keyboard focus
-    /// for elements rendered within this window.
+    #[allow(missing_docs)]
     #[track_caller]
     pub fn focus_handle(&self) -> FocusHandle {
+        self.has_focus_handles.set(true);
         FocusHandle::new(&self.focus_handles)
     }
 
-    /// Tell GPUI that an entity has changed and observers of it should be notified.
+    #[allow(missing_docs)]
     pub fn notify(&mut self, entity_id: EntityId) {
-        let window_invalidators = mem::take(
-            self.window_invalidators_by_entity
-                .entry(entity_id)
-                .or_default(),
-        );
+        crate::fast::dependencies::note_notify(&mut self.entities, entity_id);
+        let Some(window_invalidators) = self.window_invalidators_by_entity.get(&entity_id) else {
+            if self.has_entity_observers.get()
+                && crate::fast::observers::note_entity_change(self, entity_id)
+            {
+                self.pending_effects
+                    .push_back(Effect::Notify { emitter: entity_id });
+            }
+            return;
+        };
 
-        // `window_invalidators_by_entity` is monotonic, so an entry alone
-        // doesn't mean the window is currently rendering the entity. Filter
-        // through `tracked_entities` to keep invalidation tight to windows
-        // that actually display this entity right now.
+        if window_invalidators.len() == 1 {
+            let (&window_id, invalidator) = window_invalidators.iter().next().unwrap();
+            let tracked = self
+                .tracked_entities
+                .get(&window_id)
+                .is_some_and(|set| set.contains(&entity_id));
+            if tracked {
+                let invalidator = invalidator.clone();
+                invalidator.invalidate_view(entity_id, self);
+            } else if self.has_entity_observers.get()
+                && crate::fast::observers::note_entity_change(self, entity_id)
+            {
+                self.pending_effects
+                    .push_back(Effect::Notify { emitter: entity_id });
+            }
+            return;
+        }
+
         let live_invalidators: SmallVec<[WindowInvalidator; 2]> = window_invalidators
             .iter()
             .filter(|(window_id, _)| {
@@ -3391,7 +3969,9 @@ impl App {
             .collect();
 
         if live_invalidators.is_empty() {
-            if self.pending_notifications.insert(entity_id) {
+            if self.has_entity_observers.get()
+                && crate::fast::observers::note_entity_change(self, entity_id)
+            {
                 self.pending_effects
                     .push_back(Effect::Notify { emitter: entity_id });
             }
@@ -3400,9 +3980,6 @@ impl App {
                 invalidator.invalidate_view(entity_id, self);
             }
         }
-
-        self.window_invalidators_by_entity
-            .insert(entity_id, window_invalidators);
     }
 
     /// Returns the name for this [`App`].
@@ -3456,6 +4033,105 @@ impl App {
         self.set_global(GlobalColors(Arc::new(Colors::default())));
     }
 
+    #[inline(always)]
+    fn update_window_id_without_root<R>(
+        &mut self,
+        id: WindowId,
+        update: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Result<R> {
+        let mut update = Some(update);
+        let mut result = None;
+        self.update_window_without_root_erased(id, &mut |args| {
+            if let Some((window, cx)) = args {
+                result = Some(update.take().unwrap()(window, cx));
+            } else {
+                drop(update.take());
+                drop(result.take());
+            }
+        });
+        result.ok_or_else(|| anyhow!("window not found"))
+    }
+
+    #[inline(never)]
+    fn update_window_without_root_erased(
+        &mut self,
+        window_id: WindowId,
+        update: &mut dyn FnMut(Option<(&mut Window, &mut App)>),
+    ) {
+        self.update(|cx| {
+            let Some(window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
+                update(None);
+                return;
+            };
+
+            cx.window_update_stack.push(WindowUpdateEntry {
+                window_id: window.handle.id,
+                bounds: window.last_window_bounds(),
+                display_id: window.display_id(),
+            });
+            let mut leased = ReturningWindow {
+                app: cx,
+                window_id,
+                window: Some(window),
+            };
+            let ReturningWindow { app, window, .. } = &mut leased;
+            if let Some(window) = window.as_mut() {
+                update(Some((&mut **window, &mut **app)));
+            }
+            let Some(window) = leased.window.take() else {
+                return;
+            };
+            let cx = &mut *leased.app;
+            if Self::finish_window_update(window_id, window, cx).is_none() {
+                update(None);
+            }
+        });
+    }
+
+    fn finish_window_update(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
+        cx.window_update_stack.pop();
+
+        if window.removed {
+            cx.end_platform_drag(window_id);
+            cx.window_handles.remove(&window_id);
+            cx.windows.remove(window_id);
+            cx.sweep_resource_images(None);
+            if let Some(tracked) = cx.tracked_entities.remove(&window_id) {
+                for entity_id in tracked {
+                    if let Some(windows) = cx.window_invalidators_by_entity.get_mut(&entity_id) {
+                        windows.remove(&window_id);
+                    }
+                    if cx.current_window_by_entity.get(&entity_id) == Some(&window_id) {
+                        cx.current_window_by_entity.remove(&entity_id);
+                    }
+                }
+            }
+
+            cx.window_closed_observers.clone().retain(|callback| {
+                callback(cx, window_id);
+                true
+            });
+
+            let quit_on_empty = match cx.quit_mode {
+                QuitMode::Explicit => false,
+                QuitMode::LastWindowClosed => true,
+                QuitMode::Default => cfg!(not(target_os = "macos")),
+            };
+
+            if quit_on_empty && cx.windows.is_empty() {
+                cx.quit();
+            }
+        } else {
+            let mut window = window;
+            if window.icon_generation != cx.window_icon_generation {
+                window.icon_generation = cx.window_icon_generation;
+                window.set_icon(cx.window_icon.clone());
+            }
+            cx.windows.get_mut(window_id)?.replace(window);
+        }
+        Some(())
+    }
+
     #[inline(never)]
     fn update_window_erased(
         &mut self,
@@ -3463,7 +4139,7 @@ impl App {
         update: &mut dyn FnMut(Option<(AnyView, &mut Window, &mut App)>),
     ) {
         self.update(|cx| {
-            let Some(mut window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
+            let Some(window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
                 update(None);
                 return;
             };
@@ -3475,47 +4151,20 @@ impl App {
                 bounds: window.last_window_bounds(),
                 display_id: window.display_id(),
             });
-            update(Some((root_view, &mut window, cx)));
-            fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
-                cx.window_update_stack.pop();
-
-                if window.removed {
-                    cx.end_platform_drag(window_id);
-                    cx.window_handles.remove(&window_id);
-                    cx.windows.remove(window_id);
-                    if let Some(tracked) = cx.tracked_entities.remove(&window_id) {
-                        for entity_id in tracked {
-                            if let Some(windows) =
-                                cx.window_invalidators_by_entity.get_mut(&entity_id)
-                            {
-                                windows.remove(&window_id);
-                            }
-                            if cx.current_window_by_entity.get(&entity_id) == Some(&window_id) {
-                                cx.current_window_by_entity.remove(&entity_id);
-                            }
-                        }
-                    }
-
-                    cx.window_closed_observers.clone().retain(|callback| {
-                        callback(cx, window_id);
-                        true
-                    });
-
-                    let quit_on_empty = match cx.quit_mode {
-                        QuitMode::Explicit => false,
-                        QuitMode::LastWindowClosed => true,
-                        QuitMode::Default => cfg!(not(target_os = "macos")),
-                    };
-
-                    if quit_on_empty && cx.windows.is_empty() {
-                        cx.quit();
-                    }
-                } else {
-                    cx.windows.get_mut(window_id)?.replace(window);
-                }
-                Some(())
+            let mut leased = ReturningWindow {
+                app: cx,
+                window_id,
+                window: Some(window),
+            };
+            let ReturningWindow { app, window, .. } = &mut leased;
+            if let Some(window) = window.as_mut() {
+                update(Some((root_view, &mut **window, &mut **app)));
             }
-            if trail(window_id, window, cx).is_none() {
+            let Some(window) = leased.window.take() else {
+                return;
+            };
+            let cx = &mut *leased.app;
+            if Self::finish_window_update(window_id, window, cx).is_none() {
                 update(None);
             }
         });
@@ -3529,9 +4178,18 @@ impl App {
         update: &mut dyn FnMut(&mut dyn Any, &mut App),
     ) {
         self.update(|cx| {
-            let mut lease = cx.entities.lease_erased(handle, entity_type);
-            update(lease.entity.as_deref_mut().unwrap(), cx);
-            cx.entities.end_lease_erased(handle.entity_id, lease);
+            let lease = cx.entities.lease_erased(handle, entity_type);
+            let mut leased = ReturningLease {
+                app: cx,
+                entity_id: handle.entity_id,
+                lease: Some(lease),
+            };
+            let ReturningLease { app, lease, .. } = &mut leased;
+            let entity = lease
+                .as_mut()
+                .and_then(|lease| lease.entity.as_deref_mut())
+                .unwrap();
+            update(entity, &mut **app);
         });
     }
 
@@ -3551,19 +4209,8 @@ impl AppContext for App {
     /// The given function will be invoked with a [`Context`] and must return an object representing the entity. An
     /// [`Entity`] handle will be returned, which can be used to access the entity in a context.
     fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
-        self.update(|cx| {
-            let slot = cx.entities.reserve();
-            let handle = slot.clone();
-            let entity = build_entity(&mut Context::new_context(cx, slot.downgrade()));
-
-            cx.push_effect(Effect::EntityCreated {
-                entity: handle.into_any(),
-                tid: TypeId::of::<T>(),
-                window: cx.window_update_stack.last().map(|state| state.window_id),
-            });
-
-            cx.entities.insert(slot, entity)
-        })
+        let reservation = self.reserve_entity();
+        self.insert_entity(reservation, build_entity)
     }
 
     fn reserve_entity<T: 'static>(&mut self) -> Reservation<T> {
@@ -3577,13 +4224,25 @@ impl AppContext for App {
     ) -> Entity<T> {
         self.update(|cx| {
             let slot = reservation.0;
-            let entity = build_entity(&mut Context::new_context(cx, slot.downgrade()));
+            let entity_id = slot.entity_id();
+            let entity = build_entity(&mut Context::new_context(cx, entity_id));
+            let window = cx.window_update_stack.last().map(|state| state.window_id);
+
+            if cx.has_new_entity_observers.get() || cx.pending_updates > 1 {
+                let handle = slot.clone();
+                cx.push_effect(Effect::EntityCreated {
+                    entity: handle.into_any(),
+                    tid: TypeId::of::<T>(),
+                    window,
+                });
+            } else if let Some(id) = window {
+                cx.current_window_by_entity.insert(entity_id, id);
+            }
+
             cx.entities.insert(slot, entity)
         })
     }
 
-    /// Updates the entity referenced by the given handle. The function is passed a mutable reference to the
-    /// entity along with a `Context` for the entity.
     #[inline(always)]
     fn update_entity<T: 'static, R>(
         &mut self,
@@ -3592,10 +4251,11 @@ impl AppContext for App {
     ) -> R {
         let mut update = Some(update);
         let mut result = None;
+        let entity_id = handle.entity_id();
         self.update_entity_erased(handle, type_name::<T>(), &mut |entity, cx| {
             let value = update.take().unwrap()(
                 entity.downcast_mut::<T>().unwrap(),
-                &mut Context::new_context(cx, handle.downgrade()),
+                &mut Context::new_context(cx, entity_id),
             );
             result = Some(value);
         });
@@ -3757,14 +4417,22 @@ pub struct AnyDrag {
     pub cursor_style: Option<CursorStyle>,
 
     /// Resolves the payload to offer the platform if the drag leaves the window.
-    /// Invoked at most once per drag gesture, at promotion time.
+    /// Invoked at most once per drag gesture, at promotion time, except that a file drag whose
+    /// resolver has no files yet is asked again on later moves.
     pub external_payload_source: Option<ExternalDragPayloadSource>,
+
+    /// Whether the drag is handed to the platform as soon as the pointer is over a native view,
+    /// not only when it leaves the window. Set for file drags.
+    pub external_payload_over_native_views: bool,
+
+    #[allow(missing_docs)]
+    pub source_window: Option<WindowId>,
 }
 
 /// Lazily resolves the payload handed to the platform when an internal drag is
 /// promoted to a native drag session.
 pub type ExternalDragPayloadSource =
-    Box<dyn FnOnce(&mut Window, &mut App) -> Option<ExternalDragPayload> + 'static>;
+    Box<dyn FnMut(&mut Window, &mut App) -> Option<ExternalDragPayload> + 'static>;
 
 /// Contains state associated with a tooltip. You'll only need this struct if you're implementing
 /// tooltip behavior on a custom element. Otherwise, use [Div::tooltip](crate::Interactivity::tooltip).
@@ -3811,6 +4479,9 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
+
+    #[allow(missing_docs)]
+    pub is_held: bool,
 }
 
 struct NullHttpClient;
@@ -3851,7 +4522,11 @@ impl<'a, T: 'static> GpuiBorrow<'a, T> {
             guard: DropGuard::new((lease, app), |(lease, app)| {
                 app.notify(lease.id);
                 app.entities.end_lease(lease);
-                app.finish_update();
+                if std::thread::panicking() {
+                    app.abandon_update();
+                } else {
+                    app.finish_update();
+                }
             }),
         }
     }
@@ -3899,6 +4574,340 @@ mod test {
         AppContext, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph, Render,
         TestAppContext, Window,
     };
+
+    #[gpui::test]
+    fn reserved_entities_use_the_insertion_window(cx: &mut TestAppContext) {
+        struct Created;
+        let first = cx.add_window(|_, _| Empty);
+        let second = cx.add_window(|_, _| Empty);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.read(|app| {
+            let observed = observed.clone();
+            app.observe_new::<Created>(move |_, window, cx| {
+                observed
+                    .borrow_mut()
+                    .push((cx.entity_id(), window.map(|w| w.window_handle())));
+            })
+        });
+        let reservation = first
+            .update(cx, |_, _, cx| cx.reserve_entity::<Created>())
+            .unwrap();
+        let id = reservation.entity_id();
+        assert!(observed.borrow().is_empty());
+        let mut target = second
+            .update(cx, |_, window, cx| window.to_async(cx))
+            .unwrap();
+        let entity = target.insert_entity(reservation, |_| Created);
+        assert_eq!(entity.entity_id(), id);
+        assert_eq!(observed.take(), [(id, Some(second.into()))]);
+        assert_eq!(
+            cx.with_window(id, |window, _| window.window_handle()),
+            Some(second.into())
+        );
+    }
+
+    #[gpui::test]
+    fn entity_creation_survives_window_close_before_delivery(cx: &mut TestAppContext) {
+        struct Created;
+        let window = cx.add_window(|_, _| Empty);
+        let observed = Rc::new(Cell::new(0));
+        let _subscription = cx.read(|app| {
+            let observed = observed.clone();
+            app.observe_new::<Created>(move |_, window, _| {
+                assert!(window.is_none());
+                observed.set(observed.get() + 1);
+            })
+        });
+        let mut closed = window
+            .update(cx, |_, window, cx| {
+                let target = window.to_async(cx);
+                cx.new(|_| Created);
+                window.remove_window();
+                target
+            })
+            .unwrap();
+        assert_eq!(observed.get(), 1);
+        let reservation = closed.reserve_entity();
+        let entity = closed.insert_entity(reservation, |_| Created);
+        assert_eq!(observed.get(), 2);
+        assert!(cx.with_window(entity.entity_id(), |_, _| ()).is_none());
+    }
+
+    #[gpui::test]
+    fn the_window_icon_reaches_open_windows_and_every_window_opened_after(cx: &mut TestAppContext) {
+        let icon = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        assert_eq!(cx.update(|cx| cx.set_window_icon(None)), None);
+        let open = cx.add_window(|_, _| crate::EmptyView);
+        assert_eq!(
+            cx.update(|cx| cx.set_window_icon(Some(icon.clone()))),
+            Some(true)
+        );
+        let opened_after = cx.add_window(|_, _| crate::EmptyView);
+        for window in [open, opened_after] {
+            let shown = cx.test_window(window.into()).icon();
+            assert!(shown.is_some_and(|shown| std::sync::Arc::ptr_eq(&shown, &icon)));
+        }
+        assert_eq!(cx.update(|cx| cx.set_window_icon(None)), Some(true));
+        assert!(cx.test_window(open.into()).icon().is_none());
+        assert!(
+            cx.add_window(|_, _| crate::EmptyView)
+                .update(cx, |_, window, _| window.set_icon(None))
+                .unwrap()
+        );
+    }
+
+    #[gpui::test]
+    fn a_window_icon_set_while_that_window_updates_reaches_it_when_the_update_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let shows = |cx: &TestAppContext,
+                     window: crate::WindowHandle<crate::EmptyView>,
+                     icon: &std::sync::Arc<image::RgbaImage>| {
+            cx.test_window(window.into())
+                .icon()
+                .is_some_and(|shown| std::sync::Arc::ptr_eq(&shown, icon))
+        };
+        let updating = cx.add_window(|_, _| crate::EmptyView);
+        let alone = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        let asked_alone = updating
+            .update(cx, |_, _, cx| cx.set_window_icon(Some(alone.clone())))
+            .unwrap();
+        assert_eq!(asked_alone, None);
+        assert!(shows(cx, updating, &alone));
+
+        let other = cx.add_window(|_, _| crate::EmptyView);
+        let shared = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        let asked_with_another = updating
+            .update(cx, |_, _, cx| cx.set_window_icon(Some(shared.clone())))
+            .unwrap();
+        assert_eq!(asked_with_another, Some(true));
+        assert!(shows(cx, updating, &shared) && shows(cx, other, &shared));
+        updating
+            .update(cx, |_, _, cx| cx.set_window_icon(None))
+            .unwrap();
+        assert!(cx.test_window(updating.into()).icon().is_none());
+    }
+
+    #[gpui::test]
+    fn platform_callbacks_wait_for_a_nested_run_loop_to_release_the_app(cx: &mut TestAppContext) {
+        let delivered = Rc::new(RefCell::new(Vec::new()));
+        let _displays = cx.update(|cx| {
+            cx.on_system_notification_response({
+                let delivered = delivered.clone();
+                move |response, cx| {
+                    delivered
+                        .borrow_mut()
+                        .push(format!("response {}", response.tag));
+                    let delivered = delivered.clone();
+                    cx.defer(move |_| {
+                        delivered
+                            .borrow_mut()
+                            .push("deferred by the response".into())
+                    });
+                }
+            });
+            cx.observe_displays({
+                let delivered = delivered.clone();
+                move |event, _| delivered.borrow_mut().push(format!("display {event:?}"))
+            })
+        });
+
+        let app = cx.app.clone();
+        let held_by_update = app.borrow_mut();
+        cx.simulate_display_added(crate::DisplayId::new(7), None);
+        cx.simulate_system_notification_response(crate::SystemNotificationResponse {
+            tag: "download".into(),
+            action_id: None,
+        });
+        assert!(delivered.borrow().is_empty());
+        drop(held_by_update);
+
+        assert_eq!(
+            delivered.borrow().as_slice(),
+            [
+                format!(
+                    "display {:?}",
+                    crate::DisplayEvent::Added(crate::DisplayId::new(7))
+                ),
+                "response download".to_string(),
+                "deferred by the response".to_string(),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn work_queued_under_a_shared_borrow_runs_when_the_last_borrow_ends(cx: &mut TestAppContext) {
+        let app = cx.app.clone();
+        let ran = Rc::new(Cell::new(0));
+        let outer = app.borrow();
+        let inner = app.borrow();
+        app.update_when_unborrowed({
+            let ran = ran.clone();
+            move |_| ran.set(ran.get() + 1)
+        });
+        drop(inner);
+        assert_eq!(ran.get(), 0);
+        drop(outer);
+        assert_eq!(ran.get(), 1);
+        app.update_when_unborrowed({
+            let ran = ran.clone();
+            move |_| ran.set(ran.get() + 1)
+        });
+        assert_eq!(ran.get(), 2);
+    }
+
+    #[gpui::test]
+    fn a_foreground_task_polled_inside_an_update_waits_for_the_update_to_end(
+        cx: &mut TestAppContext,
+    ) {
+        let updates = Rc::new(Cell::new(0));
+        let bump = {
+            let updates = updates.clone();
+            move |_: &mut crate::App| updates.set(updates.get() + 1)
+        };
+        let window = cx.add_window(|_, _| crate::EmptyView);
+        let (resume, resumed) = futures::channel::oneshot::channel::<()>();
+
+        let owner = cx.new(|_| ());
+        cx.update_window(window.into(), |_, window, cx| {
+            owner.update(cx, |_, cx| {
+                cx.spawn({
+                    let bump = bump.clone();
+                    async move |_, cx| cx.update(bump)
+                })
+                .detach();
+            });
+            cx.spawn({
+                let bump = bump.clone();
+                async move |cx| cx.update(bump)
+            })
+            .detach();
+            cx.spawn_with_priority(crate::Priority::High, {
+                let bump = bump.clone();
+                async move |cx| cx.update(bump)
+            })
+            .detach();
+            cx.to_async()
+                .spawn({
+                    let bump = bump.clone();
+                    async move |cx| cx.update(bump)
+                })
+                .detach();
+            window
+                .spawn(cx, {
+                    let bump = bump.clone();
+                    async move |cx| cx.update(|_, cx| bump(cx))
+                })
+                .detach();
+            window
+                .to_async(cx)
+                .spawn({
+                    let bump = bump.clone();
+                    async move |cx| cx.update(|_, cx| bump(cx))
+                })
+                .detach();
+            cx.spawn({
+                async move |cx| {
+                    resumed.await.ok();
+                    cx.update(bump)
+                }
+            })
+            .detach();
+            cx.background_executor().run_until_parked();
+            assert_eq!(updates.get(), 0);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(updates.get(), 6);
+
+        cx.update(|cx| {
+            resume.send(()).unwrap();
+            cx.background_executor().run_until_parked();
+            assert_eq!(updates.get(), 6);
+        });
+        cx.run_until_parked();
+        assert_eq!(updates.get(), 7);
+    }
+
+    #[gpui::test]
+    fn a_task_waiting_for_a_panicked_update_runs_once_the_panic_is_caught(cx: &mut TestAppContext) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let app = cx.app.clone();
+        let ran = Rc::new(Cell::new(false));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            cx.update(|cx| {
+                cx.spawn({
+                    let ran = ran.clone();
+                    async move |cx| cx.update(|_| ran.set(true))
+                })
+                .detach();
+                cx.background_executor().run_until_parked();
+                assert_eq!(app.tasks_waiting_for_borrow.borrow().len(), 1);
+                panic!("the update panicked");
+            })
+        }));
+        assert!(panicked.is_err());
+        assert!(app.tasks_waiting_for_borrow.borrow().is_empty());
+        cx.run_until_parked();
+        assert!(ran.get());
+    }
+
+    #[gpui::test]
+    fn a_task_waiting_on_a_panicked_deferred_callback_runs_once_the_panic_is_caught(
+        cx: &mut TestAppContext,
+    ) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let app = cx.app.clone();
+        let ran = Rc::new(Cell::new(false));
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            app.update_when_unborrowed({
+                let app = app.clone();
+                let ran = ran.clone();
+                move |cx| {
+                    cx.spawn(async move |cx| cx.update(|_| ran.set(true)))
+                        .detach();
+                    cx.background_executor().run_until_parked();
+                    assert_eq!(app.tasks_waiting_for_borrow.borrow().len(), 1);
+                    panic!("the deferred callback panicked");
+                }
+            })
+        }));
+        assert!(panicked.is_err());
+        assert!(app.tasks_waiting_for_borrow.borrow().is_empty());
+        cx.run_until_parked();
+        assert!(ran.get());
+    }
+
+    #[gpui::test]
+    fn a_waiting_task_keeps_one_registration_and_drops_it_when_cancelled(cx: &mut TestAppContext) {
+        let app = cx.app.clone();
+        let ran = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            let task = cx.spawn({
+                let ran = ran.clone();
+                async move |cx| cx.update(|_| ran.set(true))
+            });
+            cx.background_executor().run_until_parked();
+            assert_eq!(app.tasks_waiting_for_borrow.borrow().len(), 1);
+            let waker = app
+                .tasks_waiting_for_borrow
+                .borrow()
+                .values()
+                .next()
+                .cloned()
+                .unwrap();
+            waker.wake();
+            cx.background_executor().run_until_parked();
+            assert_eq!(app.tasks_waiting_for_borrow.borrow().len(), 1);
+            drop(task);
+            cx.background_executor().run_until_parked();
+            assert!(app.tasks_waiting_for_borrow.borrow().is_empty());
+        });
+        cx.run_until_parked();
+        assert!(!ran.get());
+    }
 
     #[gpui::test]
     fn app_borrow_diagnostics(cx: &mut TestAppContext) {
@@ -4032,6 +5041,39 @@ mod test {
         });
         cx.run_until_parked();
         assert_eq!(second_observed.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    async fn callbacks_and_tasks_do_not_retain_their_owner(cx: &mut TestAppContext) {
+        struct Source;
+        impl crate::EventEmitter<u32> for Source {}
+
+        let source = cx.new(|_| Source);
+        let owner = cx.new(|_| 0u32);
+        let (observation, subscription, task) = owner.update(cx, |_, cx| {
+            let observation = cx.observe(&source, |count, _, _| *count += 1);
+            let subscription = cx.subscribe(&source, |count, _, event, _| *count += *event);
+            let listener = cx.listener(|_, _: &(), _, _| {});
+            let task = cx.spawn(async move |owner, _| {
+                assert!(owner.upgrade().is_none());
+                drop(listener);
+            });
+            (observation, subscription, task)
+        });
+
+        source.update(cx, |_, cx| {
+            cx.notify();
+            cx.emit(10u32);
+        });
+        assert_eq!(owner.read_with(cx, |count, _| *count), 11);
+
+        drop(owner);
+        task.await;
+        source.update(cx, |_, cx| {
+            cx.notify();
+            cx.emit(10u32);
+        });
+        drop((observation, subscription));
     }
 
     #[test]

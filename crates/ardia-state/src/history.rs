@@ -1,12 +1,96 @@
 use crate::json;
 use crate::model::Millis;
-use crate::omnibox::suggest::{PageRow, page_key};
-use indexmap::IndexMap;
+use crate::omnibox::suggest::PageRow;
+use rows::Rows;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+mod rows;
+
+pub use ardia_browsing_core::history::MAX_VISIT_TIMES;
 
 pub const MAX_ENTRIES: usize = 100_000;
-pub const MAX_VISIT_TIMES: usize = 50;
-const DAY_MS: i64 = 86_400_000;
+const TOP_K_HEAP_MAX: usize = 256;
+
+struct TopVisit<'a> {
+    last_visit: Millis,
+    idx: usize,
+    entry: &'a HistoryEntry,
+}
+
+impl PartialEq for TopVisit<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.last_visit == other.last_visit && self.idx == other.idx
+    }
+}
+
+impl Eq for TopVisit<'_> {}
+
+impl PartialOrd for TopVisit<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TopVisit<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .last_visit
+            .cmp(&self.last_visit)
+            .then_with(|| self.idx.cmp(&other.idx))
+    }
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let nlen = needle_lower.len();
+    if nlen == 0 {
+        return true;
+    }
+    if nlen > haystack.len() {
+        return false;
+    }
+    let first = needle_lower[0];
+    let tail = &needle_lower[1..];
+    let end = haystack.len() - nlen;
+    let mut pos = 0;
+    if first.is_ascii_lowercase() {
+        let upper = first - 32;
+        while pos <= end {
+            let Some(rel) = haystack[pos..=end]
+                .iter()
+                .position(|&b| b == first || b == upper)
+            else {
+                return false;
+            };
+            let at = pos + rel;
+            if haystack[at + 1..at + nlen].eq_ignore_ascii_case(tail) {
+                return true;
+            }
+            pos = at + 1;
+        }
+    } else {
+        while pos <= end {
+            let Some(rel) = haystack[pos..=end].iter().position(|&b| b == first) else {
+                return false;
+            };
+            let at = pos + rel;
+            if haystack[at + 1..at + nlen].eq_ignore_ascii_case(tail) {
+                return true;
+            }
+            pos = at + 1;
+        }
+    }
+    false
+}
+
+fn contains_ci(haystack: &str, needle_lower: &str, needle_is_ascii: bool) -> bool {
+    if needle_is_ascii && haystack.is_ascii() {
+        contains_ascii_ci(haystack.as_bytes(), needle_lower.as_bytes())
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,20 +114,12 @@ pub struct HistoryEntry {
 
 impl HistoryEntry {
     pub fn frecency(&self, now: Millis) -> f64 {
-        let weight = |at: Millis| match (now - at) / DAY_MS {
-            0..=3 => 100.0,
-            4..=13 => 70.0,
-            14..=30 => 50.0,
-            31..=89 => 30.0,
-            _ => 10.0,
-        };
-        let samples: Vec<Millis> = if self.visit_times.is_empty() {
-            vec![self.last_visit]
-        } else {
-            self.visit_times.clone()
-        };
-        let mean = samples.iter().map(|&at| weight(at)).sum::<f64>() / samples.len() as f64;
-        mean * f64::from(self.visits.max(1))
+        ardia_browsing_core::history::frecency_score(
+            self.visits,
+            self.last_visit,
+            &self.visit_times,
+            now,
+        )
     }
 
     pub fn row(&self) -> PageRow<'_> {
@@ -59,14 +135,23 @@ impl HistoryEntry {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
-    entries: IndexMap<String, HistoryEntry>,
+    entries: Rows,
+}
+
+#[derive(Default)]
+pub struct HistoryDelta<'a> {
+    pub changed: Vec<&'a HistoryEntry>,
+    pub removed: Vec<&'a str>,
 }
 
 impl History {
     pub fn from_entries(entries: impl IntoIterator<Item = HistoryEntry>) -> Self {
-        let mut history = History::default();
+        let entries = entries.into_iter();
+        let mut history = History {
+            entries: Rows::with_capacity(entries.size_hint().0.min(MAX_ENTRIES)),
+        };
         for entry in entries {
-            history.entries.insert(page_key(&entry.url), entry);
+            history.entries.insert(entry);
         }
         history.trim();
         history
@@ -77,29 +162,41 @@ impl History {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 
     pub fn get(&self, url: &str) -> Option<&HistoryEntry> {
-        self.entries.get(&page_key(url))
+        self.entries.get(url)
+    }
+
+    pub fn changed_since<'a>(&'a self, old: &'a History) -> Option<HistoryDelta<'a>> {
+        self.entries.changed_since(&old.entries)
+    }
+
+    pub fn upsert(&mut self, entry: HistoryEntry) {
+        self.entries.insert(entry);
+        self.trim();
     }
 
     pub fn record_visit(&mut self, url: &str, title: &str, favicon: Option<&str>, at: Millis) {
         if url.is_empty() || crate::omnibox::url::is_javascript_url(url) {
             return;
         }
-        let key = page_key(url);
-        let entry = self.entries.entry(key).or_insert_with(|| HistoryEntry {
-            url: url.to_owned(),
-            title: String::new(),
-            favicon: None,
-            visits: 0,
-            last_visit: at,
-            visit_times: Vec::new(),
-        });
-        entry.url = url.to_owned();
+        let entry = if let Some(entry) = self.entries.get_mut_if(url, |_| true) {
+            url.clone_into(&mut entry.url);
+            entry
+        } else {
+            self.entries.insert(HistoryEntry {
+                url: url.to_owned(),
+                title: String::new(),
+                favicon: None,
+                visits: 0,
+                last_visit: at,
+                visit_times: Vec::new(),
+            })
+        };
         if !title.is_empty() {
-            entry.title = title.to_owned();
+            title.clone_into(&mut entry.title);
         }
         if favicon.is_some() {
             entry.favicon = favicon.map(str::to_owned);
@@ -113,37 +210,73 @@ impl History {
     }
 
     pub fn set_title(&mut self, url: &str, title: &str) -> bool {
-        match self.entries.get_mut(&page_key(url)) {
-            Some(entry) if entry.title != title => {
-                entry.title = title.to_owned();
-                true
-            }
-            _ => false,
+        let Some(entry) = self.entries.get_mut_if(url, |entry| entry.title != title) else {
+            return false;
+        };
+        title.clone_into(&mut entry.title);
+        true
+    }
+
+    pub fn update_visit_metadata(&mut self, url: &str, title: &str, favicon: Option<&str>) -> bool {
+        let Some(entry) = self.entries.get_mut_if(url, |entry| {
+            (!title.is_empty() && entry.title != title)
+                || (favicon.is_some() && entry.favicon.as_deref() != favicon)
+        }) else {
+            return false;
+        };
+        if !title.is_empty() && entry.title != title {
+            title.clone_into(&mut entry.title);
         }
+        if favicon.is_some() && entry.favicon.as_deref() != favicon {
+            entry.favicon = favicon.map(str::to_owned);
+        }
+        true
     }
 
     pub fn remove(&mut self, url: &str) -> bool {
-        self.entries.shift_remove(&page_key(url)).is_some()
+        self.entries.remove(url)
     }
 
     pub fn remove_between(&mut self, from: Millis, to: Millis) -> usize {
-        let before = self.entries.len();
-        self.entries
-            .retain(|_, e| e.last_visit < from || e.last_visit >= to);
+        let before = self.len();
+        let keep = |e: &HistoryEntry| e.last_visit < from || e.last_visit >= to;
+        if !self.entries().any(keep) {
+            self.clear();
+            return before;
+        }
+        self.entries.retain(keep);
         before - self.entries.len()
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.entries = Rows::default();
     }
 
     fn trim(&mut self) {
-        if self.entries.len() <= MAX_ENTRIES {
+        let len = self.entries.len();
+        if len <= MAX_ENTRIES {
             return;
         }
-        self.entries
-            .sort_by(|_, a, _, b| b.last_visit.cmp(&a.last_visit));
-        self.entries.truncate(MAX_ENTRIES);
+        if len == MAX_ENTRIES + 1 {
+            self.entries.remove_oldest();
+            return;
+        }
+        let mut order: Vec<(Millis, usize)> = self
+            .entries
+            .values()
+            .enumerate()
+            .map(|(i, e)| (e.last_visit, i))
+            .collect();
+        let cmp = |(va, ia): &(Millis, usize), (vb, ib): &(Millis, usize)| {
+            vb.cmp(va).then_with(|| ia.cmp(ib))
+        };
+        let (_, &mut (cut_visit, cut_idx), _) = order.select_nth_unstable_by(MAX_ENTRIES, cmp);
+        let mut idx = 0usize;
+        self.entries.retain(|e| {
+            let i = idx;
+            idx += 1;
+            e.last_visit > cut_visit || (e.last_visit == cut_visit && i < cut_idx)
+        });
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &HistoryEntry> {
@@ -155,17 +288,7 @@ impl History {
     }
 
     pub fn recent(&self, limit: usize) -> Vec<&HistoryEntry> {
-        let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
-        list.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
-        list.truncate(limit);
-        list
-    }
-
-    pub fn top_sites(&self, limit: usize, now: Millis) -> Vec<&HistoryEntry> {
-        let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
-        list.sort_by(|a, b| b.frecency(now).total_cmp(&a.frecency(now)));
-        list.truncate(limit);
-        list
+        self.recent_matching(limit, |_| true)
     }
 
     pub fn search(&self, text: &str, limit: usize) -> Vec<&HistoryEntry> {
@@ -173,22 +296,78 @@ impl History {
         if needle.is_empty() {
             return self.recent(limit);
         }
-        let mut found: Vec<&HistoryEntry> = self
+        let needle_is_ascii = needle.is_ascii();
+        self.recent_matching(limit, |e| {
+            contains_ci(&e.url, &needle, needle_is_ascii)
+                || contains_ci(&e.title, &needle, needle_is_ascii)
+        })
+    }
+
+    fn recent_matching(
+        &self,
+        limit: usize,
+        matches: impl Fn(&HistoryEntry) -> bool,
+    ) -> Vec<&HistoryEntry> {
+        if limit == 0 || self.is_empty() {
+            return Vec::new();
+        }
+        if limit <= TOP_K_HEAP_MAX {
+            let mut heap: BinaryHeap<TopVisit<'_>> = BinaryHeap::with_capacity(limit);
+            for (idx, entry) in self.entries.values().enumerate() {
+                if heap.len() == limit
+                    && heap
+                        .peek()
+                        .is_some_and(|worst| entry.last_visit <= worst.last_visit)
+                {
+                    continue;
+                }
+                if !matches(entry) {
+                    continue;
+                }
+                if heap.len() < limit {
+                    heap.push(TopVisit {
+                        last_visit: entry.last_visit,
+                        idx,
+                        entry,
+                    });
+                } else if let Some(mut worst) = heap.peek_mut() {
+                    *worst = TopVisit {
+                        last_visit: entry.last_visit,
+                        idx,
+                        entry,
+                    };
+                }
+            }
+            return heap
+                .into_sorted_vec()
+                .into_iter()
+                .map(|t| t.entry)
+                .collect();
+        }
+        let mut found: Vec<(Millis, usize, &HistoryEntry)> = self
             .entries
             .values()
-            .filter(|e| {
-                e.url.to_lowercase().contains(&needle) || e.title.to_lowercase().contains(&needle)
-            })
+            .enumerate()
+            .filter(|(_, e)| matches(e))
+            .map(|(i, e)| (e.last_visit, i, e))
             .collect();
-        found.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
-        found.truncate(limit);
-        found
+        let cmp = |(va, ia, _): &(Millis, usize, &HistoryEntry),
+                   (vb, ib, _): &(Millis, usize, &HistoryEntry)| {
+            vb.cmp(va).then_with(|| ia.cmp(ib))
+        };
+        if limit < found.len() {
+            found.select_nth_unstable_by(limit, cmp);
+            found.truncate(limit);
+        }
+        found.sort_unstable_by(cmp);
+        found.into_iter().map(|(_, _, e)| e).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_browsing_core::history::DAY_MS;
 
     const NOW: Millis = 1_795_656_501_578;
 
@@ -216,6 +395,44 @@ mod tests {
     }
 
     #[test]
+    fn metadata_updates_share_unchanged_rows_and_preserve_older_snapshots() {
+        let mut history = History::default();
+        let url = "https://example.org/";
+        history.record_visit(url, "First", Some("one"), NOW);
+        let before = history.clone();
+        assert!(!history.update_visit_metadata(url, "", Some("one")));
+        assert!(!history.update_visit_metadata(url, "First", None));
+        assert!(std::ptr::eq(
+            history.get(url).unwrap(),
+            before.get(url).unwrap()
+        ));
+        assert!(history.update_visit_metadata(url, "Second", None));
+        assert!(history.update_visit_metadata(url, "", Some("two")));
+        let updated = history.get(url).unwrap();
+        let original = before.get(url).unwrap();
+        assert_eq!(updated.title, "Second");
+        assert_eq!(updated.favicon.as_deref(), Some("two"));
+        assert_eq!(original.title, "First");
+        assert_eq!(original.favicon.as_deref(), Some("one"));
+        assert_eq!(updated.visit_times, original.visit_times);
+    }
+
+    #[test]
+    fn frecency_handles_extreme_visit_ages() {
+        let mut entry = HistoryEntry {
+            url: "a".into(),
+            title: String::new(),
+            favicon: None,
+            visits: 1,
+            last_visit: -1,
+            visit_times: Vec::new(),
+        };
+        assert_eq!(entry.frecency(i64::MAX), 10.0);
+        entry.visit_times.push(i64::MAX);
+        assert_eq!(entry.frecency(i64::MIN), 10.0);
+    }
+
+    #[test]
     fn frecency_prefers_recent_frequent_pages() {
         let fresh = HistoryEntry {
             url: "a".into(),
@@ -238,7 +455,6 @@ mod tests {
                 ..fresh
             },
         ]);
-        assert_eq!(history.top_sites(1, NOW)[0].url, "b");
         assert_eq!(history.search("B", 5).len(), 1);
         assert_eq!(
             history.remove_between(NOW - 300 * DAY_MS, NOW - 100 * DAY_MS),

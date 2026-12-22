@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ardia_state::ntp_extras::{self, NtpExtras, NtpExtrasChange};
+use ardia_state::omnibox::SuggestRequest;
 use ardia_state::persistence::DataDir;
 use ardia_state::store::now_ms;
 use ardia_state::{ProfileId, ntp_extras::TelemetryChoice};
@@ -15,7 +16,6 @@ use crate::coordinator::AppCoordinator;
 
 const SESSION_DOC: &str = "session.json";
 const BLOCKED_STATUS: [u64; 2] = [403, 429];
-const MAX_SUGGEST_URL: usize = 2048;
 
 struct Store {
     dir: PathBuf,
@@ -93,19 +93,12 @@ fn is_release_notes_retired(dir: &Path) -> bool {
         .is_some_and(|s| s.dir == dir && s.retired_release_notes.load(Ordering::Acquire))
 }
 
-pub fn commit_release_notes_for_launch(
-    dir: &Path,
-    doc: &ntp_extras::ReleaseNotesDoc,
-    should_write: impl FnOnce() -> bool,
-    on_saved: impl FnOnce(&ntp_extras::ReleaseNotesDoc),
-) -> Option<ntp_extras::ReleaseNotesDoc> {
-    ntp_extras::commit_release_notes_if(
-        &DataDir::new(dir),
-        doc,
-        should_write,
-        || is_release_notes_retired(dir),
-        on_saved,
-    )
+pub fn save_release_notes_for_launch(dir: &Path, doc: &ntp_extras::ReleaseNotesDoc) -> bool {
+    let mut doc = doc.clone();
+    if is_release_notes_retired(dir) {
+        doc.pending = None;
+    }
+    ntp_extras::save_release_notes(&DataDir::new(dir), &doc)
 }
 
 pub fn preload_from_release_notes(dir: &Path, release_notes: &ntp_extras::ReleaseNotesDoc) {
@@ -203,21 +196,13 @@ pub fn suggestion_body(reply: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub fn suggest_url_allowed(url: &str) -> bool {
-    url.len() <= MAX_SUGGEST_URL && (url.starts_with("https://") || url.starts_with("http://"))
-}
-
 impl AppCoordinator {
     pub fn fetch_search_suggestions(
         &self,
         profile: &ProfileId,
-        url: String,
+        request: SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
         let (mut answer, reply) = futures::channel::oneshot::channel();
-        if !suggest_url_allowed(&url) {
-            let _ = answer.send(None);
-            return reply;
-        }
         let Some(engine) = self.engine() else {
             let _ = answer.send(None);
             return reply;
@@ -234,7 +219,7 @@ impl AppCoordinator {
         let call = engine.call_service(
             "ac_search_suggest",
             &folder,
-            &json!({ "url": url, "id": id }).to_string(),
+            &json!({ "url": request.url(), "id": id }).to_string(),
         );
         let consent = crate::counted::token();
         self.spawn(async move {
@@ -272,14 +257,17 @@ impl AppCoordinator {
                     None
                 }
             };
-            if let Some(status) = reply
+            let settled = reply
                 .as_ref()
-                .filter(|r| r.get("stopped").and_then(Value::as_bool) != Some(true))
-                .and_then(|r| r.get("status").and_then(Value::as_u64))
-            {
+                .filter(|r| r.get("stopped").and_then(Value::as_bool) != Some(true));
+            if let Some(status) = settled.and_then(|r| r.get("status").and_then(Value::as_u64)) {
+                let net_error = settled
+                    .and_then(|r| r.get("netError").and_then(Value::as_i64))
+                    .unwrap_or(0);
                 crate::telemetry_events::note_search_suggest(
                     crate::telemetry_events::suggest_outcome(
                         status,
+                        net_error,
                         BLOCKED_STATUS.contains(&status),
                     ),
                     consent.as_ref(),
@@ -292,30 +280,7 @@ impl AppCoordinator {
     }
 }
 
-pub fn start_dictation() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::runtime::AnyObject;
-        use objc2::sel;
-
-        #[link(name = "AppKit", kind = "framework")]
-        unsafe extern "C" {
-            static NSApp: *mut AnyObject;
-        }
-
-        if unsafe { libc::pthread_main_np() } == 0 {
-            return;
-        }
-        let app = unsafe { NSApp };
-        if app.is_null() {
-            return;
-        }
-        let none: *mut AnyObject = std::ptr::null_mut();
-        let _: bool = unsafe {
-            objc2::msg_send![app, sendAction: sel!(startDictation:), to: none, from: none]
-        };
-    }
-}
+pub use crate::native_ui::platform::start_dictation;
 
 #[cfg(test)]
 mod tests {
@@ -336,8 +301,6 @@ mod tests {
             suggestion_body(&json!({ "status": 200, "body": "x", "stopped": true })),
             None
         );
-        assert!(suggest_url_allowed("https://suggest.example/?q=a"));
-        assert!(!suggest_url_allowed("file:///etc/passwd"));
     }
 
     #[test]
@@ -460,9 +423,12 @@ mod tests {
                 Err(EngineError::failed("suggestion service not loaded"))
             });
 
-        let reply = world
-            .app
-            .fetch_search_suggestions(&profile, "https://suggest.example/?q=ardia".into());
+        let reply = world.app.fetch_search_suggestions(
+            &profile,
+            ardia_state::omnibox::built_in_engines()[0]
+                .suggest_request("ardia")
+                .expect("a request"),
+        );
         world.pump();
         let answer = futures::executor::block_on(reply);
 

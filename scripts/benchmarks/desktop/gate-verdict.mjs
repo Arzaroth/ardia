@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The release perf gate's verdict over interleaved native-bench rounds, read pooled (docs/perf/README.md › Gating a
+// The release perf gate's verdict over interleaved native-bench rounds, read pooled (scripts/benchmarks/perf/README.md › Gating a
 // release). Each round is one `native-bench --control` run; its out dir holds <label>/results.json for both sides.
 //
 //   node scripts/benchmarks/desktop/gate-verdict.mjs --control <label> --candidate <label> <round dir> [<round dir> …]
@@ -16,17 +16,20 @@
 // 5 new tabs, 3 + 8 new windows, both idle windows), none left out, and every round the same two apps.
 // --quick reads native-bench --quick rounds (launch x4 and one quick session per side) and judges five rows instead:
 // launch → with content, tab switch, idle wakeups at 1 tab (browser process), profile swipe main-thread turn p99, new
-// window on screen. It's the nightly gate, against the previous nightly. With one session a side a round, ranges
+// window on screen, plus the optional energy rows and launch → before main() (acmark's pre-main mark: a library pulled
+// into dyld's pre-main loading fails it). It's the nightly gate, against the previous nightly. With one session a side a round, ranges
 // separate by chance, so a quick row fails only when it's worse in both rounds and its pooled median moved by more
 // than its limit (QUICK_GATE_ROWS: the larger of a share of the control's median and an absolute floor).
 // The GPUI app runs no JavaScript, so against it "launch → JS running" is reported as n/a and not judged.
 // Exit 0: every gate row passes; 1: a row fails; 2: a round is invalid; 64: usage.
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { checkedClose } from "./vitals/invariants.mjs";
 import { median } from "./median.mjs";
 import { ENERGY_ROW_NAMES, QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
+import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
 export const GATE_ROWS = [
   ["launch → window shown", "launch → window shown"],
@@ -56,6 +59,7 @@ export const QUICK_GATE_ROWS = [
   ["new window → on screen", QUICK_ROW_NAMES.newWindow, { relative: 0.25, absolute: 10 }],
   ["idle power, visible window", ENERGY_ROW_NAMES.idlePower, { relative: 0.25, absolute: 30, optional: true }],
   ["video power", ENERGY_ROW_NAMES.videoPower, { relative: 0.2, absolute: 50, optional: true }],
+  ["launch → before main()", PREMAIN_ROW_NAMES.premain, { relative: 0.5, absolute: 40, optional: true, unmeasured: "not measured (no acmark pre-main mark)" }],
 ];
 
 export function limitVerdict(rounds, { relative, absolute }) {
@@ -152,6 +156,8 @@ export function roundProblems(results, { launchRuns = 6, runs = 2 } = {}) {
     short("new windows", r.newWindow, 3, WINDOW_FIELDS);
     for (const t of ["tabs1", "tabs20"]) if (!IDLE_FIELDS(r?.idle?.[t])) problems.push(`session ${i}: no ${t} idle window`);
     for (const m of ["tabs1", "tabs10", "tabs20", "closed"]) if (!finite(r?.memory?.[m]?.totalMB, r?.memory?.[m]?.kinds?.browser)) problems.push(`session ${i}: no ${m} memory reading`);
+    const close = checkedClose(r);
+    if (close?.valid === false) problems.push(`session ${i}: ${close.invalidReason ?? "invalid close"} ${close.warning ?? ""}`);
     const left = (r?.throttled?.tabSwitch ?? 0) + (r?.throttled?.newTab ?? 0);
     if (left) problems.push(`session ${i}: ${left} samples left out because a page couldn't paint (screen locked or display asleep)`);
   });
@@ -165,6 +171,9 @@ export function roundProblems(results, { launchRuns = 6, runs = 2 } = {}) {
 
 export function roundsProblems(rounds, expected, perRound = roundProblems) {
   const problems = [];
+  const rates = new Set(rounds.flatMap((r) => [r.control, r.candidate].flatMap((s) =>
+    Array.isArray(s?.quick) ? s.quick.map((q) => q?.swipe?.displayHz) : [])));
+  if (rates.size > 1 || [...rates].some((hz) => hz !== undefined && !(Number.isFinite(hz) && hz > 0))) problems.push("inconsistent or unknown display refresh rates across quick runs");
   rounds.forEach((round, i) => {
     for (const side of ["control", "candidate"]) for (const p of perRound(round[side], expected)) problems.push(`round ${i + 1}, ${side}: ${p}`);
   });
@@ -208,7 +217,7 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
       if ((!c?.values?.length || !k?.values?.length) && !limit?.optional) problems.push(`round ${i + 1}: no samples for "${name}"`);
       return { control: c ?? { values: [] }, candidate: k ?? { values: [] } };
     });
-    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, fail: false };
+    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, unmeasured: limit?.unmeasured, fail: false };
     return { label, name, ...(limit ? limitVerdict(perRound, limit) : rowVerdict(perRound)) };
   });
   rounds.forEach((round, i) => {
@@ -221,14 +230,23 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
   return { rounds: rounds.length, rows, reported: reported ? reportedRows(rounds) : [], problems, fails: rows.filter((r) => r.fail).map((r) => r.label) };
 }
 
-const fmt = (x) => (Math.abs(x) >= 10 ? x.toFixed(0) : x.toFixed(2));
-const signed = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(x))}`;
+const SIGNIFICANT_DIGITS = 3;
+const MAX_DECIMALS = 6;
 
-function verdictTable(v, names, bound = `${names[0]} round spread`) {
+export const fmt = (x) => {
+  const size = Math.abs(x);
+  if (size >= 10) return x.toFixed(0);
+  if (size >= 0.1 || size === 0 || !Number.isFinite(size)) return x.toFixed(2);
+  const decimals = Math.min(MAX_DECIMALS, SIGNIFICANT_DIGITS - 1 - Math.floor(Math.log10(size)));
+  return x.toFixed(decimals);
+};
+export const signed = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(x))}`;
+
+export function verdictTable(v, names, bound = `${names[0]} round spread`) {
   const lines = [`| row | ${names[0]} pooled min / med / max (n) | ${names[1]} pooled min / med / max (n) | Δ med | per-round Δ med | ${bound} | verdict |`, "|---|---|---|---|---|---|---|"];
   for (const r of v.rows) {
     if (r.missing || r.notApplicable) {
-      lines.push(`| ${r.label} | — | — | — | — | — | ${r.optional ? "not measured (screen asleep or locked)" : r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
+      lines.push(`| ${r.label} | — | — | — | — | — | ${r.optional ? (r.unmeasured ?? "not measured (screen asleep or locked)") : r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
       continue;
     }
     const s = (x) => `${fmt(x.min)} / ${fmt(x.median)} / ${fmt(x.max)} (${x.n})`;
@@ -293,4 +311,4 @@ function main() {
   process.exit(v.problems.length ? 2 : v.fails.length ? 1 : 0);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();

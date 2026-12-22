@@ -1,0 +1,25 @@
+name: Prepare uBlock Origin
+description: Restores the pinned uBlock Origin directory, precompiled when a seeding job cached it, or downloads and patches it.
+inputs:
+  out_dir:
+    required: true
+outputs:
+  ext_dir:
+    value: ${{ inputs.out_dir }}/ubo/ext
+  cache_hit:
+    value: ${{ steps.ubo-cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: ubo-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ inputs.out_dir }}
+        key: ${{ runner.os == 'Windows' && 'gpui-ubo-win-v2-' || 'gpui-ubo-v2-' }}${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}
+    - name: Prepare uBlock Origin
+      shell: bash
+      env:
+        UBO_VENDOR_DIR: ${{ inputs.out_dir }}
+        UBO_LOCKED: "1"
+        PYTHONUTF8: "1"
+      run: bash crates/ardia-app/resources/ubo.sh

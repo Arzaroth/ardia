@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context as _, anyhow};
 use block2::RcBlock;
 use core_foundation::{runloop::CFRunLoopRun, string::CFStringRef};
-use ctor::ctor;
 use dispatch2::DispatchQueue;
 use futures::channel::oneshot;
 use gpui::{
@@ -15,15 +14,13 @@ use gpui::{
     CursorStyle, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem,
     OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
     PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, Result, SystemMenuType,
-    Task, ThermalState, WindowAppearance, WindowKind, WindowParams, WindowingRequest,
-    popup::PopupNotSupportedError,
+    Task, ThermalState, WindowAppearance, WindowParams, WindowingRequest,
 };
 use gpui_apple::{
     keychain,
     process_info::{self, ProcessInfoObserver},
 };
 use gpui_util::{ResultExt, new_std_command};
-use itertools::Itertools;
 use objc2::{
     Encode, MainThreadMarker, MainThreadOnly, Message, class, msg_send,
     rc::{Retained, autoreleasepool},
@@ -43,9 +40,8 @@ use objc2_foundation::{
     NSUTF8StringEncoding,
 };
 use parking_lot::Mutex;
-use semver::Version;
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     ffi::{CStr, OsStr, c_void},
     os::{raw::c_char, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
@@ -53,7 +49,7 @@ use std::{
     rc::Rc,
     slice, str,
     sync::{
-        Arc, OnceLock,
+        Arc, Once, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -63,7 +59,13 @@ const MAC_PLATFORM_IVAR: &CStr = c"platform";
 static mut APP_CLASS: *const AnyClass = ptr::null();
 static mut APP_DELEGATE_CLASS: *const AnyClass = ptr::null();
 
-#[ctor(unsafe)]
+fn ensure_classes() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| unsafe { build_classes() });
+    crate::window::ensure_classes();
+    crate::window::native_views::container_class();
+}
+
 unsafe fn build_classes() {
     unsafe {
         APP_CLASS = {
@@ -166,6 +168,19 @@ unsafe fn build_classes() {
 
 pub struct MacPlatform(Mutex<MacPlatformState>, MainThreadMarker);
 
+#[derive(Clone)]
+struct CachedKeyboardLayout(Rc<MacKeyboardLayout>);
+
+impl PlatformKeyboardLayout for CachedKeyboardLayout {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+}
+
 pub(crate) struct MacPlatformState {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
@@ -174,8 +189,8 @@ pub(crate) struct MacPlatformState {
     headless: bool,
     activation_policy: ActivationPolicy,
     application_created: bool,
-    general_pasteboard: Option<Pasteboard>,
-    find_pasteboard: Option<Pasteboard>,
+    general_pasteboard: OnceCell<Option<Pasteboard>>,
+    find_pasteboard: OnceCell<Option<Pasteboard>>,
     reopen: Option<Box<dyn FnMut()>>,
     on_keyboard_layout_change: Option<Box<dyn FnMut()>>,
     thermal_observer: Option<ProcessInfoObserver>,
@@ -185,14 +200,15 @@ pub(crate) struct MacPlatformState {
     on_system_wake: Option<Box<dyn FnMut()>>,
     system_power_observers_registered: bool,
     quit: Option<Box<dyn FnMut() -> bool>>,
-    menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
-    validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
-    will_open_menu: Option<Box<dyn FnMut()>>,
-    menu_actions: Vec<Box<dyn Action>>,
+    pub(crate) menu_command: Option<Box<dyn FnMut(&dyn Action)>>,
+    pub(crate) validate_menu_command: Option<Box<dyn FnMut(&dyn Action) -> bool>>,
+    pub(crate) will_open_menu: Option<Box<dyn FnMut()>>,
+    pub(crate) menu_actions: Vec<Box<dyn Action>>,
     open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
     finish_launching: Option<Box<dyn FnOnce()>>,
     dock_menu: Option<Retained<NSMenu>>,
     menus: Option<Vec<OwnedMenu>>,
+    keyboard_layout: CachedKeyboardLayout,
     keyboard_mapper: Rc<MacKeyboardMapper>,
     /// Mirrors `[NSCursor setHiddenUntilMouseMoves:]` state, which AppKit doesn't expose.
     cursor_visible: Arc<AtomicBool>,
@@ -222,6 +238,10 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
 impl MacPlatform {
     pub fn new(headless: bool) -> Self {
         let marker = main_thread_marker().expect("Mac platform not created on main thread");
+        ensure_classes();
+        if !headless {
+            crate::metal_prewarm::start();
+        }
         let dispatcher = Arc::new(AppleDispatcher::new());
 
         #[cfg(feature = "font-kit")]
@@ -248,8 +268,8 @@ impl MacPlatform {
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
             renderer_context: renderer::Context::default(),
-            general_pasteboard: Pasteboard::general(),
-            find_pasteboard: Pasteboard::find(),
+            general_pasteboard: OnceCell::new(),
+            find_pasteboard: OnceCell::new(),
             reopen: None,
             quit: None,
             menu_command: None,
@@ -267,6 +287,7 @@ impl MacPlatform {
             on_system_wake: None,
             system_power_observers_registered: false,
             menus: None,
+            keyboard_layout: CachedKeyboardLayout(Rc::new(keyboard_layout)),
             keyboard_mapper,
             cursor_visible: Arc::new(AtomicBool::new(true)),
             system_notifications: crate::system_notifications::SystemNotificationState::new(),
@@ -336,6 +357,8 @@ impl MacPlatform {
         );
     }
 
+    #[cold]
+    #[inline(never)]
     unsafe fn create_menu_bar(
         &self,
         menus: &Vec<Menu>,
@@ -362,7 +385,7 @@ impl MacPlatform {
                 menu_item.setSubmenu(Some(&menu));
                 application_menu.addItem(&menu_item);
 
-                if menu_config.name == "Window" {
+                if menu_config.is_windows_menu || menu_config.name == "Window" {
                     let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
                     let _: () = msg_send![app, setWindowsMenu: &*menu];
                 }
@@ -372,6 +395,8 @@ impl MacPlatform {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     unsafe fn create_dock_menu(
         &self,
         menu_items: Vec<MenuItem>,
@@ -390,6 +415,8 @@ impl MacPlatform {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     unsafe fn create_menu_item(
         &self,
         item: &MenuItem,
@@ -409,30 +436,35 @@ impl MacPlatform {
                     checked,
                     disabled,
                 } => {
-                    // Note that this is intentionally using earlier bindings, whereas typically
-                    // later ones take display precedence. See the discussion on
-                    // https://github.com/zed-industries/zed/issues/23621
-                    let keystrokes = keymap
-                        .bindings_for_action(action.as_ref())
-                        .find_or_first(|binding| {
-                            binding.predicate().is_none_or(|predicate| {
-                                predicate.eval(DEFAULT_CONTEXT.get_or_init(|| {
-                                    let mut workspace_context =
-                                        KeyContext::new_with_defaults(gpui::OperatingSystem::Mac);
-                                    workspace_context.add("Workspace");
-                                    let mut pane_context =
-                                        KeyContext::new_with_defaults(gpui::OperatingSystem::Mac);
-                                    pane_context.add("Pane");
-                                    let mut editor_context =
-                                        KeyContext::new_with_defaults(gpui::OperatingSystem::Mac);
-                                    editor_context.add("Editor");
+                    let mut first_binding = None;
+                    let mut matched_binding = None;
+                    for binding in keymap.bindings_for_action(action.as_ref()) {
+                        if first_binding.is_none() {
+                            first_binding = Some(binding);
+                        }
+                        if binding.predicate().is_none_or(|predicate| {
+                            predicate.eval(DEFAULT_CONTEXT.get_or_init(|| {
+                                let mut workspace_context =
+                                    KeyContext::new_with_defaults(gpui::OperatingSystem::Mac);
+                                workspace_context.add("Workspace");
+                                let mut pane_context =
+                                    KeyContext::new_with_defaults(gpui::OperatingSystem::Mac);
+                                pane_context.add("Pane");
+                                let mut editor_context =
+                                    KeyContext::new_with_defaults(gpui::OperatingSystem::Mac);
+                                editor_context.add("Editor");
 
-                                    pane_context.extend(&editor_context);
-                                    workspace_context.extend(&pane_context);
-                                    vec![workspace_context]
-                                }))
-                            })
-                        })
+                                pane_context.extend(&editor_context);
+                                workspace_context.extend(&pane_context);
+                                vec![workspace_context]
+                            }))
+                        }) {
+                            matched_binding = Some(binding);
+                            break;
+                        }
+                    }
+                    let keystrokes = matched_binding
+                        .or(first_binding)
                         .map(|binding| binding.keystrokes());
 
                     let selector = match os_action {
@@ -474,7 +506,7 @@ impl MacPlatform {
                                     key_to_menu_equivalent(keystroke.key()).as_ref(),
                                 ),
                             );
-                            if Self::os_version() >= Version::new(12, 0, 0) {
+                            if Self::os_version() >= (12, 0, 0) {
                                 item.setAllowsAutomaticKeyEquivalentLocalization(false);
                             }
                             item.setKeyEquivalentModifierMask(mask);
@@ -509,6 +541,7 @@ impl MacPlatform {
                     name,
                     items,
                     disabled,
+                    ..
                 }) => {
                     let item = NSMenuItem::new(self.1);
                     let submenu = NSMenu::new(self.1);
@@ -541,13 +574,16 @@ impl MacPlatform {
         }
     }
 
-    fn os_version() -> Version {
-        let version = NSProcessInfo::processInfo().operatingSystemVersion();
-        Version::new(
-            version.majorVersion as u64,
-            version.minorVersion as u64,
-            version.patchVersion as u64,
-        )
+    fn os_version() -> (u64, u64, u64) {
+        static OS_VERSION: OnceLock<(u64, u64, u64)> = OnceLock::new();
+        *OS_VERSION.get_or_init(|| {
+            let version = NSProcessInfo::processInfo().operatingSystemVersion();
+            (
+                version.majorVersion as u64,
+                version.minorVersion as u64,
+                version.patchVersion as u64,
+            )
+        })
     }
 
     // Before the app finishes launching there is no delegate yet;
@@ -624,9 +660,6 @@ impl Platform for MacPlatform {
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
         let mut state = self.0.lock();
-        if !state.headless {
-            crate::metal_prewarm::start();
-        }
         if state.attached {
             drop(state);
             return self.run_attached(on_finish_launching);
@@ -700,6 +733,8 @@ impl Platform for MacPlatform {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<std::ffi::OsString>) {
         use std::os::unix::process::CommandExt as _;
 
@@ -716,18 +751,7 @@ impl Platform for MacPlatform {
             .unwrap_or_else(|| std::env::current_exe().unwrap());
 
         // Wait until this process has exited and then re-open this path.
-        let script = r#"
-            while kill -0 $0 2> /dev/null; do
-                sleep 0.1
-            done
-            app_path="$1"
-            shift
-            if (($# > 0)); then
-                open "$app_path" --args "$@"
-            else
-                open "$app_path"
-            fi
-        "#;
+        let script = crate::fast::restart::SCRIPT;
 
         #[allow(
             clippy::disallowed_methods,
@@ -850,17 +874,17 @@ impl Platform for MacPlatform {
         Some(MacWindow::ordered_windows())
     }
 
+    fn trim_memory(&self) {
+        MacWindow::trim_memory_all();
+        let renderer_context = self.0.lock().renderer_context.clone();
+        renderer_context.lock().shrink_if_every_user_idle();
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
         options: WindowParams,
     ) -> Result<Box<dyn PlatformWindow>> {
-        // Native popups are not implemented on macOS yet. Rejecting lets callers fall back to
-        // gpui's in-window popovers.
-        if let WindowKind::AnchoredPopup(_) = options.kind {
-            return Err(PopupNotSupportedError.into());
-        }
-
         let (cursor_visible, foreground_executor, background_executor, renderer_context) = {
             let guard = self.0.lock();
             (
@@ -904,7 +928,15 @@ impl Platform for MacPlatform {
                 };
                 NSAppearance::appearanceNamed(name)
             });
+            let current: Option<Retained<NSAppearance>> = msg_send![app, appearance];
+            if crate::window_appearance::same_appearance(
+                current.as_deref(),
+                ns_appearance.as_deref(),
+            ) {
+                return;
+            }
             let _: () = msg_send![app, setAppearance: ns_appearance.as_deref()];
+            crate::window::bump_appearance_generation();
         }
     }
 
@@ -916,11 +948,13 @@ impl Platform for MacPlatform {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
 
+    #[cold]
+    #[inline(never)]
     fn register_url_scheme(&self, scheme: &str) -> Task<anyhow::Result<()>> {
         // API only available post Monterey
         // https://developer.apple.com/documentation/appkit/nsworkspace/3753004-setdefaultapplicationaturl
         let (done_tx, done_rx) = oneshot::channel();
-        if Self::os_version() < Version::new(12, 0, 0) {
+        if Self::os_version() < (12, 0, 0) {
             return Task::ready(Err(anyhow!(
                 "macOS 12.0 or later is required to register URL schemes"
             )));
@@ -968,6 +1002,8 @@ impl Platform for MacPlatform {
         self.0.lock().open_urls = Some(callback);
     }
 
+    #[cold]
+    #[inline(never)]
     fn prompt_for_paths(
         &self,
         options: PathPromptOptions,
@@ -1024,6 +1060,8 @@ impl Platform for MacPlatform {
         done_rx
     }
 
+    #[cold]
+    #[inline(never)]
     fn prompt_for_new_path(
         &self,
         directory: &Path,
@@ -1083,7 +1121,7 @@ impl Platform for MacPlatform {
                                     // to break that use-case than breaking `a.sql`.
                                     if let &[_, second, third] = chunks.as_slice()
                                         && second.starts_with(third)
-                                        && Self::os_version() >= Version::new(15, 0, 0)
+                                        && Self::os_version() >= (15, 0, 0)
                                     {
                                         path.set_extension("");
                                     }
@@ -1187,6 +1225,8 @@ impl Platform for MacPlatform {
         self.ensure_system_power_observers();
     }
 
+    #[cold]
+    #[inline(never)]
     fn debug_state(&self) -> serde_json::Value {
         let app = NSApplication::sharedApplication(self.1);
         let key_window: *mut AnyObject = unsafe { msg_send![&*app, keyWindow] };
@@ -1265,7 +1305,7 @@ impl Platform for MacPlatform {
     }
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
-        Box::new(MacKeyboardLayout::new())
+        Box::new(self.0.lock().keyboard_layout.clone())
     }
 
     fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
@@ -1351,24 +1391,32 @@ impl Platform for MacPlatform {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let state = self.0.lock();
-        state.general_pasteboard.as_ref()?.read()
+        state
+            .general_pasteboard
+            .get_or_init(Pasteboard::general)
+            .as_ref()?
+            .read()
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
         let state = self.0.lock();
-        if let Some(pasteboard) = &state.general_pasteboard {
+        if let Some(pasteboard) = state.general_pasteboard.get_or_init(Pasteboard::general) {
             pasteboard.write(item);
         }
     }
 
     fn read_from_find_pasteboard(&self) -> Option<ClipboardItem> {
         let state = self.0.lock();
-        state.find_pasteboard.as_ref()?.read()
+        state
+            .find_pasteboard
+            .get_or_init(Pasteboard::find)
+            .as_ref()?
+            .read()
     }
 
     fn write_to_find_pasteboard(&self, item: ClipboardItem) {
         let state = self.0.lock();
-        if let Some(pasteboard) = &state.find_pasteboard {
+        if let Some(pasteboard) = state.find_pasteboard.get_or_init(Pasteboard::find) {
             pasteboard.write(item);
         }
     }
@@ -1539,16 +1587,14 @@ extern "C-unwind" fn should_handle_reopen(
     this: &AnyObject,
     _: Sel,
     _: *mut AnyObject,
-    has_open_windows: Bool,
+    _has_open_windows: Bool,
 ) -> Bool {
-    if !has_open_windows.as_bool() {
-        let platform = unsafe { get_mac_platform(this) };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.reopen.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().reopen.get_or_insert(callback);
-        }
+    let platform = unsafe { get_mac_platform(this) };
+    let mut lock = platform.0.lock();
+    if let Some(mut callback) = lock.reopen.take() {
+        drop(lock);
+        callback();
+        platform.0.lock().reopen.get_or_insert(callback);
     }
     Bool::YES
 }
@@ -1564,10 +1610,13 @@ extern "C-unwind" fn will_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject)
 }
 
 extern "C-unwind" fn on_keyboard_layout_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+    crate::events::invalidate_keyboard_layout_cache();
+    crate::window::invalidate_ime_input_source_cache();
     let platform = unsafe { get_mac_platform(this) };
     let mut lock = platform.0.lock();
     let keyboard_layout = MacKeyboardLayout::new();
     lock.keyboard_mapper = Rc::new(MacKeyboardMapper::new(keyboard_layout.id()));
+    lock.keyboard_layout = CachedKeyboardLayout(Rc::new(keyboard_layout));
     if let Some(mut callback) = lock.on_keyboard_layout_change.take() {
         drop(lock);
         callback();
@@ -1580,9 +1629,7 @@ extern "C-unwind" fn on_keyboard_layout_change(this: &AnyObject, _: Sel, _: *mut
 }
 
 extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    // Defer to the next run loop iteration to avoid re-entrant borrows of the App RefCell,
-    // as NSNotificationCenter delivers this notification synchronously and it may fire while
-    // the App is already borrowed (same pattern as quit() above).
+    crate::window::bump_display_generation();
     defer_platform_callback(this, |state| &mut state.on_displays_changed);
 }
 
@@ -1650,66 +1697,24 @@ extern "C-unwind" fn open_urls(this: &AnyObject, _: Sel, _: *mut AnyObject, urls
 
 extern "C-unwind" fn handle_menu_item(this: &AnyObject, _: Sel, item: *mut AnyObject) {
     unsafe {
-        let Some(platform) = mac_platform_if_set(this) else {
-            return;
-        };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.menu_command.take() {
-            let tag: NSInteger = if item.is_null() {
-                0
-            } else {
-                msg_send![item, tag]
-            };
-            let index = tag as usize;
-            if let Some(action) = lock.menu_actions.get(index) {
-                let action = action.boxed_clone();
-                drop(lock);
-                callback(&*action);
-            }
-            platform.0.lock().menu_command.get_or_insert(callback);
+        if let Some(platform) = mac_platform_if_set(this) {
+            crate::fast::menu::handle_menu_item(&platform.0, item);
         }
     }
 }
 
 extern "C-unwind" fn validate_menu_item(this: &AnyObject, _: Sel, item: *mut AnyObject) -> Bool {
     unsafe {
-        let mut result = false;
-        let Some(platform) = mac_platform_if_set(this) else {
-            return Bool::NO;
-        };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.validate_menu_command.take() {
-            let tag: NSInteger = if item.is_null() {
-                0
-            } else {
-                msg_send![item, tag]
-            };
-            let index = tag as usize;
-            if let Some(action) = lock.menu_actions.get(index) {
-                let action = action.boxed_clone();
-                drop(lock);
-                result = callback(action.as_ref());
-            }
-            platform
-                .0
-                .lock()
-                .validate_menu_command
-                .get_or_insert(callback);
-        }
-        result.to_objc()
+        mac_platform_if_set(this)
+            .is_some_and(|platform| crate::fast::menu::validate_menu_item(&platform.0, item))
+            .to_objc()
     }
 }
 
 extern "C-unwind" fn menu_will_open(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     unsafe {
-        let Some(platform) = mac_platform_if_set(this) else {
-            return;
-        };
-        let mut lock = platform.0.lock();
-        if let Some(mut callback) = lock.will_open_menu.take() {
-            drop(lock);
-            callback();
-            platform.0.lock().will_open_menu.get_or_insert(callback);
+        if let Some(platform) = mac_platform_if_set(this) {
+            crate::fast::menu::menu_will_open(&platform.0);
         }
     }
 }

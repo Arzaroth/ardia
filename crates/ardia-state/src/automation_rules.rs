@@ -8,7 +8,6 @@ use crate::air_traffic::parse_match_pattern;
 pub const HOOKS_FILE: &str = "hooks.json";
 pub const APPROVALS_DOC: &str = "automation-approvals.json";
 pub const APPROVALS_VERSION: u64 = 1;
-pub const CONFIG_SOURCE: &str = "config.json";
 const MAX_HOOKS: usize = 200;
 const MAX_REWRITES: usize = 50;
 const MAX_DISMISSED: usize = 500;
@@ -198,9 +197,8 @@ pub fn canonical_json(value: &Value) -> String {
             format!("{{{}}}", body.join(","))
         }
         Value::Number(number) => match number.as_f64() {
-            Some(f) if number.is_f64() && f.fract() == 0.0 && f.abs() < 1e21 => {
-                format!("{}", f as i64)
-            }
+            Some(f) if number.is_f64() && f == 0.0 => "0".into(),
+            Some(f) if number.is_f64() && f.fract() == 0.0 && f.abs() < 1e21 => format!("{f}"),
             _ => number.to_string(),
         },
         other => serde_json::to_string(other).unwrap_or_else(|_| "null".into()),
@@ -232,7 +230,7 @@ pub fn parse_duration(value: &Value) -> Option<u64> {
     if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    digits.parse::<u64>().ok().map(|n| n * scale)
+    digits.parse::<u64>().ok()?.checked_mul(scale)
 }
 
 fn list_or_one(value: Option<&Value>) -> Option<Vec<String>> {
@@ -408,6 +406,9 @@ fn rules_of(item: &Map<String, Value>, event: &str) -> Result<DecideRules, Strin
             .ok_or("folder must be a path under your home folder, starting with ~/")?;
         if folder.split('/').any(|p| p == ".." || p == ".") {
             return Err("folder can't contain . or .. parts".into());
+        }
+        if folder.contains(['\\', '\0']) {
+            return Err("folder can't contain backslashes or NUL characters".into());
         }
         rules.folder = Some(folder.to_owned());
         count += 1;
@@ -669,7 +670,9 @@ pub fn parse_hooks_text(text: &str) -> HooksRead {
 }
 
 pub fn is_inside_downloads(folder: &str) -> bool {
-    folder == DOWNLOADS_FOLDER || folder.starts_with(&format!("{DOWNLOADS_FOLDER}/"))
+    !folder.contains(['\\', '\0'])
+        && !folder.split('/').any(|p| p == ".." || p == ".")
+        && (folder == DOWNLOADS_FOLDER || folder.starts_with(&format!("{DOWNLOADS_FOLDER}/")))
 }
 
 pub fn approval_for(hook: &HookSpec) -> Option<ApprovalRule> {
@@ -868,101 +871,8 @@ impl Approvals {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkHookState {
-    Active,
-    Approved,
-    Waiting,
-    Off,
-}
-
-impl LinkHookState {
-    pub fn label(self) -> &'static str {
-        match self {
-            LinkHookState::Active => "On",
-            LinkHookState::Approved => "Approved",
-            LinkHookState::Waiting => "Waiting for approval",
-            LinkHookState::Off => "Off",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkHookRow {
-    pub name: String,
-    pub from: Vec<String>,
-    pub patterns: Vec<String>,
-    pub answer: String,
-    pub state: LinkHookState,
-}
-
-impl LinkHookRow {
-    pub fn summary(&self) -> String {
-        let from = if self.from.is_empty() {
-            "Any app".to_owned()
-        } else {
-            format!("From {}", self.from.join(", "))
-        };
-        let links = if self.patterns.is_empty() {
-            "any link".to_owned()
-        } else {
-            self.patterns.join(", ")
-        };
-        format!(
-            "{from} \u{b7} {links} \u{2192} {} \u{b7} {}",
-            self.answer,
-            self.state.label()
-        )
-    }
-}
-
-fn answer_of(hook: &HookSpec) -> String {
-    if let Some(program) = &hook.program {
-        return format!("asks {}", program.first().cloned().unwrap_or_default());
-    }
-    let Some(rules) = &hook.rules else {
-        return String::new();
-    };
-    if rules.drop {
-        return "drops it".into();
-    }
-    rules
-        .route
-        .as_ref()
-        .map(|route| {
-            [
-                route.profile.as_ref().map(|p| format!("profile {p}")),
-                route.open.clone(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(", ")
-        })
-        .unwrap_or_default()
-}
-
-pub fn link_hook_rows(hooks: &[HookSpec], approvals: &Approvals) -> Vec<LinkHookRow> {
-    hooks
-        .iter()
-        .filter(|h| h.decide.as_deref() == Some("link.opening"))
-        .map(|hook| {
-            let state = match approval_for(hook) {
-                None => LinkHookState::Active,
-                Some(rule) if approvals.is_approved(&rule.key) => LinkHookState::Approved,
-                Some(rule) if approvals.dismissed.contains(&rule.key) => LinkHookState::Off,
-                Some(_) => LinkHookState::Waiting,
-            };
-            LinkHookRow {
-                name: hook.name.clone(),
-                from: hook.from.clone(),
-                patterns: hook.patterns.clone(),
-                answer: answer_of(hook),
-                state,
-            }
-        })
-        .collect()
-}
+mod link_hooks;
+pub use link_hooks::*;
 
 pub fn provider_rule(
     key: &str,
@@ -1066,6 +976,49 @@ mod tests {
             canonical_json(&json!({"b": 1, "a": "é"})),
             "{\"a\":\"é\",\"b\":1}"
         );
+    }
+
+    #[test]
+    fn large_and_negative_zero_floats_keep_their_javascript_text() {
+        assert_ne!(
+            hook_revision(&json!({"a": 1e19})),
+            hook_revision(&json!({"a": 1e20}))
+        );
+        assert_eq!(canonical_json(&json!(1e19)), "10000000000000000000");
+        assert_eq!(canonical_json(&json!(1e20)), "100000000000000000000");
+        assert_eq!(
+            canonical_json(&json!(2f64.powi(64))),
+            "18446744073709552000"
+        );
+        assert_eq!(canonical_json(&json!(-0.0)), "0");
+        assert_eq!(canonical_json(&json!(-3.0)), "-3");
+    }
+
+    #[test]
+    fn durations_too_large_to_count_are_rejected() {
+        assert_eq!(parse_duration(&json!("15m")), Some(900));
+        assert_eq!(parse_duration(&json!("18446744073709551615d")), None);
+        assert_eq!(
+            parse_duration(&json!("18446744073709551615s")),
+            Some(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn download_folders_with_backslashes_or_nul_are_rejected() {
+        for folder in ["~/Downloads/..\\..\\Desktop", "~/Downloads/a\0b"] {
+            let parsed = read(json!({"hooks": [
+                {"name": "x", "on": "download.deciding", "folder": folder}
+            ]}));
+            assert!(parsed.hooks.is_empty(), "{folder:?}");
+            assert!(!is_inside_downloads(folder), "{folder:?}");
+        }
+        assert!(!is_inside_downloads("~/Downloads/../Desktop"));
+        assert!(is_inside_downloads("~/Downloads/Receipts"));
+        let ok = read(json!({"hooks": [
+            {"name": "x", "on": "download.deciding", "folder": "~/Downloads/Receipts"}
+        ]}));
+        assert!(ok.problems.is_empty(), "{:?}", ok.problems);
     }
 
     #[test]

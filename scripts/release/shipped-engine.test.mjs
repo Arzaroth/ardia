@@ -56,6 +56,19 @@ test("a zip that holds Netnyahoo.app, as 0.2.49 and earlier do, is read the same
   assert.equal(result.stdout.trim(), "158.0.8127.88");
 });
 
+test("--app-kind reads which Mac app a release zip holds from its Info.plist alone", () => {
+  const info = (extra) => `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.ardia.browser</string>${extra}</dict></plist>`;
+  const gpui = run("--app-kind", zip("kind-gpui.zip", { "Ardia.app/Contents/Info.plist": info("<key>ArdiaMacApp</key><string>gpui</string>"), [FRAMEWORK]: plist("158.0.8127.88") }));
+  assert.equal(gpui.status, 0, gpui.stderr);
+  assert.equal(gpui.stdout.trim(), "gpui");
+  const native = run("--app-kind", zip("kind-rn.zip", { "Netnyahoo.app/Contents/Info.plist": info(""), "Netnyahoo.app/Contents/Resources/main.jsbundle": "x" }));
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.stdout.trim(), "react-native");
+  refused(run("--app-kind", zip("kind-none.zip", { "a.txt": "a" })), /holds 0 apps' Info\.plist, not one/);
+  refused(run("--app-kind", zip("kind-two.zip", { "A.app/Contents/Info.plist": info(""), "B.app/Contents/Info.plist": info("") })), /holds 2 apps' Info\.plist/);
+  refused(run("--app-kind", zip("kind-bad.zip", { "Ardia.app/Contents/Info.plist": "not a plist" })), /doesn't parse/);
+});
+
 test("a version that isn't a Chromium version is refused", () => {
   refused(run("--zip", zip("odd.zip", { [FRAMEWORK]: plist("158.0") })), /not a Chromium version/);
   refused(run("--zip", zip("text.zip", { [FRAMEWORK]: plist("158.0.8127.88; rm -rf /") })), /not a Chromium version/);

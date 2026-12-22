@@ -14,6 +14,8 @@ or base directory instead.
 Each `chromium` line must apply with `git apply` and its exact context: a hunk that would need fuzz fails, naming the
 patch, its series line, the file and the hunk. Each `layer` line runs its apply.sh on the scratch copy. A file a patch
 changes that the archive lacks means the archive predates that patch: re-run series-base-pack.py on the builder.
+When a step fails, each hunk is checked alone against the file before the step, at its header's old-file line, so the
+lines its earlier hunks add or remove never show as an offset; a hunk that lands elsewhere is listed as an offset.
 
 A hunk that lands at an offset from the line its header gives fails when it does so on every platform checked that
 applies the patch (a patch for both platforms can sit exactly on only one when platform-only steps shift its file).
@@ -26,6 +28,7 @@ Exit 0: every step applies strictly. 1: a step doesn't. 2: the base is missing, 
 
 import argparse
 import contextlib
+import http.client
 import io
 import os
 import pathlib
@@ -34,13 +37,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import series_base  # noqa: E402
 
 DEFAULT_REPO = os.environ.get("ARDIA_SERIES_BASE_REPO", "ardia-browser/ardia")
-REPACK = "re-run scripts/engine/series-base-pack.py on the builder (docs/engine-build.md, \"The series base archive\")"
+REPACK = "re-run scripts/engine/series-base-pack.py on the builder (spec/engine/build.md, \"The series base archive\")"
+FETCH_ATTEMPTS = 4
+FETCH_BACKOFF_BASE = 1.0
+FETCH_BACKOFF_CAP = 15.0
+FETCH_RETRY_CODES = {408, 429}
+SLEEP = time.sleep
 
 
 class Result:
@@ -81,14 +91,23 @@ def parse_offsets(output):
 split_hunks = series_base.split_hunks
 
 
+def alone(hunk):
+    head = re.match(r"^@@ -(\d+)(,\d+)? \+(\d+)(?:,\d+)? @@", hunk[0])
+    if not head:
+        return hunk
+    start = int(head.group(1)) + (1 if head.group(2) == ",0" else 0)
+    return [hunk[0][:head.start(3)] + str(start) + hunk[0][head.end(3):]] + hunk[1:]
+
+
 def failing_hunks(patch, tree):
     text = pathlib.Path(patch).read_text(encoding="utf-8", errors="surrogateescape")
-    out = []
+    out, offsets = [], []
     with tempfile.TemporaryDirectory(prefix="ac-hunk-") as scratch:
         for entry in split_hunks(text):
             for number, hunk in enumerate(entry["hunks"], 1):
                 single = os.path.join(scratch, "hunk.patch")
-                pathlib.Path(single).write_text("".join(entry["header"] + hunk), encoding="utf-8", errors="surrogateescape")
+                pathlib.Path(single).write_text("".join(entry["header"] + alone(hunk)), encoding="utf-8",
+                                                errors="surrogateescape")
                 result = run_git_apply(["--check", "--verbose"], single, tree)
                 start = re.match(r"^@@ -(\d+)", hunk[0])
                 where = f"{entry['path']} hunk #{number} (at line {start.group(1) if start else '?'})"
@@ -99,8 +118,8 @@ def failing_hunks(patch, tree):
                     out.append(f"{where}: doesn't apply without fuzz")
                 else:
                     for _, _, line, offset in parse_offsets(result.stderr + result.stdout):
-                        out.append(f"{where}: applies only at line {line}, offset {offset:+d}")
-    return out
+                        offsets.append((entry["path"], number, line, offset))
+    return out, offsets
 
 
 def apply_strict(patch, tree):
@@ -113,14 +132,14 @@ def apply_strict(patch, tree):
         for warning in re.findall(r"^warning: (.+)$", output, re.M):
             problems.append(f"git apply warned: {warning}")
         return problems, parse_offsets(output)
-    detail = failing_hunks(patch, tree)
+    detail, offsets = failing_hunks(patch, tree)
     problems.extend(detail or ["git apply: " + line for line in output.strip().splitlines() if line.startswith("error:")])
     lenient = run_git_apply(["--reject"], patch, tree)
     for rej in pathlib.Path(tree).rglob("*.rej"):
         rej.unlink()
     if lenient.returncode and not detail:
         problems.append("the step's other hunks could not be applied either; later steps may fail because of it")
-    return problems, []
+    return problems, offsets
 
 
 def refresh_offsets(patch, offsets):
@@ -226,34 +245,59 @@ def copy_capped(source, sink, limit):
         sink.write(chunk)
 
 
-def fetch(row, cache, repo):
+def fetch_retry_delay(error, attempt):
+    base = min(FETCH_BACKOFF_CAP, FETCH_BACKOFF_BASE * (2 ** attempt))
+    if isinstance(error, urllib.error.HTTPError) and error.headers:
+        raw = error.headers.get("Retry-After")
+        if raw is not None:
+            try:
+                value = float(raw)
+                if value >= 0:
+                    return max(base, min(value, FETCH_BACKOFF_CAP))
+            except (TypeError, ValueError):
+                pass
+    return base
+
+
+def is_retryable_fetch_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return (500 <= error.code < 600) or error.code in FETCH_RETRY_CODES
+    return isinstance(error, (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError))
+
+
+def fetch(row, cache, repo, sleep=None):
     os.makedirs(cache, exist_ok=True)
     path = os.path.join(cache, row["asset"])
     if os.path.exists(path) and series_base.sha256_file(path) == row["sha256"]:
         return path
     url = f"https://github.com/{repo}/releases/download/{row['tag']}/{row['asset']}"
+    wait = SLEEP if sleep is None else sleep
     handle, partial = tempfile.mkstemp(prefix=row["asset"] + ".", suffix=".part", dir=cache)
     os.close(handle)
     try:
-        with urllib.request.urlopen(url, timeout=120) as response, open(partial, "wb") as handle:
-            copy_capped(response, handle, series_base.MAX_ARCHIVE_BYTES)
-    except series_base.Problem:
-        os.unlink(partial)
-        raise
-    except OSError as error:
-        os.unlink(partial)
-        raise series_base.Problem(f"couldn't download {url}: {error}")
-    try:
+        for attempt in range(FETCH_ATTEMPTS):
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response, open(partial, "wb") as sink:
+                    copy_capped(response, sink, series_base.MAX_ARCHIVE_BYTES)
+                break
+            except series_base.Problem:
+                raise
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as error:
+                if attempt == FETCH_ATTEMPTS - 1 or not is_retryable_fetch_error(error):
+                    raise series_base.Problem(f"couldn't download {url}: {error}")
+                delay = fetch_retry_delay(error, attempt)
+                print(f"series-zero-fuzz: retry {attempt + 1}/{FETCH_ATTEMPTS - 1} for {row['asset']} after {error} (sleep {delay:.1f}s)", file=sys.stderr)
+                wait(delay)
         series_base.check_archive_size(partial)
-    except series_base.Problem:
-        os.unlink(partial)
+        got = series_base.sha256_file(partial)
+        if got != row["sha256"]:
+            raise series_base.Problem(f"{row['asset']} has sha256 {got}, but series-bases.tsv pins {row['sha256']}")
+        os.replace(partial, path)
+        return path
+    except BaseException:
+        if os.path.exists(partial):
+            os.unlink(partial)
         raise
-    got = series_base.sha256_file(partial)
-    if got != row["sha256"]:
-        os.unlink(partial)
-        raise series_base.Problem(f"{row['asset']} has sha256 {got}, but series-bases.tsv pins {row['sha256']}")
-    os.replace(partial, path)
-    return path
 
 
 def stale_message(ident, table=series_base.TABLE):

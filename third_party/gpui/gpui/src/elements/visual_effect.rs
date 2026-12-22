@@ -1,9 +1,9 @@
 use crate::{
-    AnyElement, App, BackdropAppearance, Bounds, Corners, Div, DivFrameState, Edges, Element,
-    ElementId, GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity,
-    LayoutId, PaintVisualEffect, ParentElement, Pixels, Position, Stateful, Style, StyleRefinement,
-    Styled, VisualEffectBlending, VisualEffectLayers, VisualEffectMaterial, VisualEffectState,
-    Window, div, px,
+    AnyElement, App, BackdropAppearance, BorderStyle, Bounds, Corners, Div, DivFrameState, Edges,
+    Element, ElementId, GlobalElementId, Hitbox, InspectorElementId, InteractiveElement,
+    Interactivity, LayoutId, PaintVisualEffect, ParentElement, Pixels, Position, Stateful, Style,
+    StyleRefinement, Styled, VisualEffectBlending, VisualEffectLayers, VisualEffectMaterial,
+    VisualEffectState, Window, div, px,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -40,6 +40,7 @@ struct EffectLook {
     emphasized: bool,
     appearance: BackdropAppearance,
     layers: Option<Arc<VisualEffectLayers>>,
+    triangle: Option<[[f32; 2]; 3]>,
     frame: Option<EffectFrame>,
 }
 
@@ -52,6 +53,7 @@ impl Default for EffectLook {
             emphasized: false,
             appearance: BackdropAppearance::System,
             layers: None,
+            triangle: None,
             frame: None,
         }
     }
@@ -62,6 +64,7 @@ struct EffectFrame {
     id: Option<u64>,
     bounds: Bounds<Pixels>,
     corner_radii: Corners<Pixels>,
+    continuous: bool,
 }
 
 impl VisualEffect {
@@ -96,6 +99,12 @@ impl VisualEffect {
         self.update(|look| {
             look.layers = (!layers.is_empty()).then(|| Arc::new(layers));
         })
+    }
+
+    /// Shows the material only inside a triangle, its corners given in the
+    /// unit space of the element's bounds. Corner radii are ignored.
+    pub fn triangle(self, corners: [[f32; 2]; 3]) -> Self {
+        self.update(|look| look.triangle = Some(corners))
     }
 
     fn update(self, change: impl FnOnce(&mut EffectLook)) -> Self {
@@ -150,6 +159,13 @@ impl Stateful<VisualEffect> {
     /// Sets the layers drawn over the material and beneath the children.
     pub fn layers(mut self, layers: VisualEffectLayers) -> Self {
         self.element = self.element.layers(layers);
+        self
+    }
+
+    /// Shows the material only inside a triangle, its corners given in the
+    /// unit space of the element's bounds. Corner radii are ignored.
+    pub fn triangle(mut self, corners: [[f32; 2]; 3]) -> Self {
+        self.element = self.element.triangle(corners);
         self
     }
 }
@@ -234,10 +250,12 @@ impl Element for VisualEffect {
         cx: &mut App,
     ) {
         let corner_radii = self.corner_radii_for(window.current_rem_size());
+        let continuous = Styled::style(&mut self.div).border_style == Some(BorderStyle::Continuous);
         self.look.borrow_mut().frame = Some(EffectFrame {
             id: id.map(GlobalElementId::path_hash),
             bounds,
             corner_radii,
+            continuous,
         });
         self.div.paint(
             id,
@@ -307,12 +325,14 @@ impl Element for EffectLayer {
                 id: frame.id,
                 bounds: frame.bounds,
                 corner_radii: frame.corner_radii,
+                continuous: frame.continuous,
                 material: look.material,
                 blending: look.blending,
                 state: look.state,
                 emphasized: look.emphasized,
                 appearance: look.appearance,
                 layers: look.layers.clone(),
+                triangle: look.triangle,
             })
         };
         if let Some(effect) = effect {

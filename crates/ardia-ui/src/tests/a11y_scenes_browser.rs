@@ -1,23 +1,15 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use ardia_state::ntp_extras::{NtpExtras, RELEASE_NOTES, TelemetryChoice};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, NewTab, TabId, WindowId};
+use ardia_state::{Action, NewTab};
 use gpui::accesskit::{Action as A11yAction, Role};
-use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, point, px};
-use serde_json::json;
+use gpui::{AnyWindowHandle, TestAppContext, point, px};
 
 use super::a11y_scenes::{Node, frames, titled, tree};
-use super::support::Browser;
-use crate::plugins::model::{
-    HostAction, PageBarButton, PageBarMatch, PanelContent, PluginHost, PluginNode, SidePanelCard,
-    SidePanelState, SurfaceMount,
-};
+use super::support::{AnyWindow, Browser, SteppedClock};
 use crate::{OpenWindowTarget, UiHost, open_browser_window};
-
-const NOTES: &str = "notes";
 
 pub(super) fn press(
     cx: &mut TestAppContext,
@@ -25,20 +17,15 @@ pub(super) fn press(
     role: Role,
     label: &str,
 ) -> bool {
-    window
-        .update(cx, |_, window, _| window.activate_a11y_for_tests())
-        .expect("the window is open");
+    window.with_view(cx, |_, window, _| window.activate_a11y_for_tests());
     cx.run_until_parked();
-    window
-        .update(cx, |_, window, cx| {
-            window.refresh();
-            cx.refresh_windows();
-        })
-        .expect("the window is open");
+    window.with_view(cx, |_, window, cx| {
+        window.refresh();
+        cx.refresh_windows();
+    });
     cx.run_until_parked();
     let node = window
-        .update(cx, |_, window, _| window.a11y_tree_for_tests())
-        .expect("the window is open")
+        .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
         .and_then(|update| {
             update
                 .nodes
@@ -49,136 +36,25 @@ pub(super) fn press(
     let Some(node) = node else {
         return false;
     };
-    window
-        .update(cx, |_, window, cx| {
-            window.perform_a11y_action_for_tests(node, A11yAction::Click, cx)
-        })
-        .expect("the window is open");
+    window.with_view(cx, |_, window, cx| {
+        window.perform_a11y_action_for_tests(node, A11yAction::Click, cx)
+    });
     cx.run_until_parked();
     true
 }
 
-fn notes_form() -> PluginNode {
-    PluginNode::new("Box")
-        .with_child(PluginNode::new("Markdown").with_prop(
-            "markdown",
-            json!("# Release plan\n\nRead [the docs](https://docs.example/plan) first."),
-        ))
-        .with_child(
-            PluginNode::new("Form")
-                .with_prop("onSubmit", json!({ "__handler": "submit" }))
-                .with_prop("submitTitle", json!("Save"))
-                .with_child(
-                    PluginNode::new("Toggle")
-                        .with_prop("id", json!("notify"))
-                        .with_prop("label", json!("Notify me")),
-                )
-                .with_child(
-                    PluginNode::new("Select")
-                        .with_prop("id", json!("frequency"))
-                        .with_prop("title", json!("Frequency"))
-                        .with_prop(
-                            "options",
-                            json!([
-                                { "value": "daily", "title": "Daily" },
-                                { "value": "weekly", "title": "Weekly" }
-                            ]),
-                        ),
-                ),
-        )
-}
-
-struct NotesPlugin;
-
-impl PluginHost for NotesPlugin {
-    fn window_eligible(&self, _: &WindowId) -> bool {
-        true
-    }
-
-    fn surface_tree(&self, _: &str, _: &str) -> Option<PluginNode> {
-        Some(notes_form())
-    }
-
-    fn mount_surface(&self, _: SurfaceMount) {}
-
-    fn unmount_surface(&self, _: &str, _: &str, _: &WindowId) {}
-
-    fn fire(
-        &self,
-        _: &str,
-        _: &str,
-        _: &WindowId,
-        _: &str,
-        _: Vec<serde_json::Value>,
-        _: bool,
-    ) -> bool {
-        false
-    }
-
-    fn open_url(&self, _: &WindowId, _: &str) {}
-
-    fn has_plugin(&self, name: &str) -> bool {
-        name == NOTES
-    }
-
-    fn side_panel(&self, _: &WindowId) -> SidePanelState {
-        SidePanelState {
-            shown: Some(SidePanelCard {
-                plugin: NOTES.into(),
-                panel: "form".into(),
-                generation: 1,
-                title: "Notes Form".into(),
-                icon: "star".into(),
-                content: PanelContent::Surface {
-                    view: "form".into(),
-                },
-            }),
-            retained: Vec::new(),
-        }
-    }
-
-    fn page_bar(&self, _: &WindowId, _: &TabId) -> Option<PageBarMatch> {
-        Some(PageBarMatch {
-            plugin: "Notes".into(),
-            url: "https://example.com/docs/start".into(),
-            at: 0,
-            buttons: vec![PageBarButton::Action(HostAction::Address)],
-        })
-    }
-}
-
 fn address_in_sidebar(browser: &Browser, cx: &mut TestAppContext) {
-    browser.act(
+    browser.patch(
         cx,
-        Action::UpdateSettings {
-            patch: ardia_state::settings::SettingsPatch::new().set("addressBar", "sidebar"),
-            from_sync: false,
-        },
+        ardia_state::settings::SettingsPatch::new().set("addressBar", "sidebar"),
     );
-}
-
-pub fn plugin_surfaces(cx: &mut TestAppContext) -> Vec<Node> {
-    let browser = Browser::open(cx);
-    address_in_sidebar(&browser, cx);
-    let plugins: Arc<dyn PluginHost> = Arc::new(NotesPlugin);
-    browser.host.set_plugins(Some(plugins));
-    browser.redraw(cx);
-    frames(&browser, cx, 400);
-    let nodes = tree(cx, browser.handle.into());
-    browser.host.set_plugins(None);
-    nodes
 }
 
 pub fn frozen_page(cx: &mut TestAppContext) -> Vec<Node> {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     let shown = browser.active();
-    browser.act(
-        cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("shareTabsAcrossWindows", true),
-            from_sync: false,
-        },
-    );
+    browser.patch(cx, SettingsPatch::new().set("shareTabsAcrossWindows", true));
     let second = browser
         .host
         .open_window(WindowKind::Main, None)
@@ -195,7 +71,7 @@ pub fn frozen_page(cx: &mut TestAppContext) -> Vec<Node> {
         .find(|tab| tab.window_id == second && tab.id != shown && tab.pin_key() == family)
         .map(|tab| tab.id.clone());
     if let Some(copy) = copy {
-        browser.act(cx, Action::ActivateTab { tab: copy });
+        browser.activate_tab(cx, &copy);
     }
     let shared: Arc<dyn UiHost> = browser.host.clone();
     let other = cx
@@ -233,22 +109,22 @@ pub fn share_permission(cx: &mut TestAppContext) -> Vec<Node> {
         },
     );
     browser.redraw(cx);
-    press(cx, browser.handle.into(), Role::Button, "Windows");
+    press(cx, browser.handle.into(), Role::RadioButton, "Windows");
     browser.redraw(cx);
     tree(cx, browser.handle.into())
 }
 
-fn ntp_with(cx: &mut TestAppContext, extras: NtpExtras) -> Browser {
+pub(super) fn ntp_with(cx: &mut TestAppContext, extras: NtpExtras) -> Browser {
     let browser = Browser::open_with(cx, |host| {
         host.stage(|staged| staged.ntp_extras = Some(extras))
     });
     browser.keys(cx, "cmd-t");
-    browser.keys(cx, "escape");
     frames(&browser, cx, 900);
     browser
 }
 
 pub fn telemetry_ask(cx: &mut TestAppContext) -> Vec<Node> {
+    let _clock = SteppedClock::start();
     let browser = ntp_with(
         cx,
         NtpExtras {
@@ -266,6 +142,7 @@ pub fn telemetry_ask(cx: &mut TestAppContext) -> Vec<Node> {
 }
 
 pub fn release_notes_open(cx: &mut TestAppContext) -> Vec<Node> {
+    let _clock = SteppedClock::start();
     let browser = ntp_with(
         cx,
         NtpExtras {
@@ -290,11 +167,12 @@ pub fn release_notes_open(cx: &mut TestAppContext) -> Vec<Node> {
 }
 
 pub fn loading_pill(cx: &mut TestAppContext) -> Vec<Node> {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     address_in_sidebar(&browser, cx);
     let tab = titled(&browser, cx, "https://slow.example/page", "Slow Page");
     browser.keys(cx, "cmd-s");
-    browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    browser.activate_tab(cx, &tab);
     browser.act(
         cx,
         Action::UpdatePage {
@@ -315,6 +193,7 @@ pub fn loading_pill(cx: &mut TestAppContext) -> Vec<Node> {
 }
 
 pub fn selected_pill(cx: &mut TestAppContext) -> Vec<Node> {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     for i in 0..200 {
         browser
@@ -331,11 +210,11 @@ pub fn selected_pill(cx: &mut TestAppContext) -> Vec<Node> {
             .expect("a tab");
     }
     let chosen = browser.new_tab(cx, "https://chosen.test/");
-    browser.act(cx, Action::ActivateTab { tab: chosen });
+    browser.activate_tab(cx, &chosen);
     browser.redraw(cx);
     browser.settle_rows(cx);
-    let list = browser.bounds(cx, "sidebar-list").expect("the list");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let list = browser.drawn(cx, "sidebar-list");
+    let mut visual = browser.visual(cx);
     for _ in 0..4 {
         visual.simulate_event(gpui::ScrollEvent {
             position: list.center(),
@@ -344,7 +223,7 @@ pub fn selected_pill(cx: &mut TestAppContext) -> Vec<Node> {
         });
         visual.run_until_parked();
     }
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     for _ in 0..2 {
         visual.simulate_event(gpui::ScrollEvent {
             position: list.center(),
@@ -353,23 +232,14 @@ pub fn selected_pill(cx: &mut TestAppContext) -> Vec<Node> {
         });
         visual.run_until_parked();
     }
-    std::thread::sleep(Duration::from_millis(
-        crate::sidebar::selected_pill::SETTLE_MS + 50,
-    ));
-    frames(&browser, cx, 300);
+    frames(&browser, cx, crate::sidebar::selected_pill::SETTLE_MS + 300);
     tree(cx, browser.handle.into())
 }
 
 pub fn profile_dots(cx: &mut TestAppContext) -> Vec<Node> {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
-    browser.act(
-        cx,
-        Action::CreateProfile {
-            name: "Work".into(),
-            color: Some(ardia_theme::ProfileColor::Green),
-            icon: None,
-        },
-    );
+    browser.create_profile(cx, "Work", Some(ardia_theme::ProfileColor::Green));
     browser.redraw(cx);
     frames(&browser, cx, 200);
     tree(cx, browser.handle.into())

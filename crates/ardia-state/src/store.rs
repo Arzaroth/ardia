@@ -12,17 +12,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const SAVE_DELAY: Duration = Duration::from_millis(800);
 pub const COSMETIC_SAVE_DELAY: Duration = Duration::from_secs(10);
 pub const RETRY_DELAY: Duration = Duration::from_secs(5);
 
-pub fn now_ms() -> Millis {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
-        Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
-    })
-}
+pub use ardia_sync_merge::now_ms;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Interest {
@@ -45,12 +41,14 @@ impl Interest {
 pub struct Mismatch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReplaceBookmarksOutcome {
+pub enum ReplaceLibraryOutcome {
     Applied,
     Stale,
     MissingProfile,
     Shutdown,
 }
+
+pub use ReplaceLibraryOutcome as ReplaceBookmarksOutcome;
 
 #[derive(Clone, Debug)]
 pub struct Update {
@@ -85,7 +83,7 @@ impl Dirty {
     fn of(changes: &ChangeSet) -> Dirty {
         Dirty {
             session: changes.persists_session(),
-            downloads: changes.topics.intersects(Topics::DOWNLOADS),
+            downloads: changes.persists_downloads(),
             bookmarks: changes.topics.intersects(Topics::BOOKMARKS),
             air_traffic: changes.topics.intersects(Topics::AIR_TRAFFIC),
             typed_redirects: changes.topics.intersects(Topics::TYPED_REDIRECTS),
@@ -115,11 +113,14 @@ struct SaveQueue {
     due: Option<Instant>,
     flush_requested: u64,
     flush_done: u64,
+    flush_succeeded: u64,
     shutdown: bool,
     abandoned: bool,
     closed: bool,
     held: bool,
     saves: u64,
+    session_writes: u64,
+    download_progress_saved: u64,
     download_history: DownloadHistoryWrites,
     pin_backups: PinBackupStats,
 }
@@ -133,8 +134,11 @@ pub struct DownloadHistoryWrites {
 type CommitHook = Arc<dyn Fn(&BrowserState) + Send + Sync>;
 
 struct Shared {
-    state: ardia_profile::strict::RwLock<Arc<BrowserState>>,
+    state: arc_swap::ArcSwap<BrowserState>,
+    committing: ardia_profile::strict::RwLock<()>,
     revision: AtomicU64,
+    pin_revision: AtomicU64,
+    download_progress: AtomicU64,
     ids: IdGen,
     listeners: RwLock<Listeners>,
     pending: Mutex<VecDeque<Update>>,
@@ -166,13 +170,13 @@ impl Drop for Subscription {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        let removed: Vec<(u64, Interest, Listener)> = {
+        let removed = {
             let mut listeners = shared.listeners.write();
-            let (gone, kept) = std::mem::take(&mut listeners.entries)
-                .into_iter()
-                .partition(|(id, _, _)| *id == self.id);
-            listeners.entries = kept;
-            gone
+            listeners
+                .entries
+                .iter()
+                .position(|(id, _, _)| *id == self.id)
+                .map(|idx| listeners.entries.remove(idx))
         };
         drop(removed);
     }
@@ -183,18 +187,64 @@ pub fn load_state(
     options: LoadOptions,
     now: Millis,
 ) -> (BrowserState, LoadReport, SessionFiles) {
-    let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+    let (loaded, (downloads, refused), air_traffic, typed_redirects, bookmarks) =
+        std::thread::scope(|scope| {
+            let downloads = std::thread::Builder::new()
+                .name("ardia-load-downloads".into())
+                .spawn_scoped(scope, || documents::load_downloads(dir))
+                .ok();
+            let air_traffic = std::thread::Builder::new()
+                .name("ardia-load-air-traffic".into())
+                .spawn_scoped(scope, || documents::load_air_traffic(dir))
+                .ok();
+            let typed_redirects = std::thread::Builder::new()
+                .name("ardia-load-redirects".into())
+                .spawn_scoped(scope, || documents::load_typed_redirects(dir))
+                .ok();
+            let bookmarks = std::thread::Builder::new()
+                .name("ardia-load-bookmarks".into())
+                .spawn_scoped(scope, || {
+                    documents::load_bookmarks(dir, now)
+                        .into_iter()
+                        .map(|(k, t)| (k, Arc::new(t)))
+                        .collect()
+                })
+                .ok();
+            let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+            let downloads = match downloads {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_downloads(dir),
+            };
+            let air_traffic = match air_traffic {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_air_traffic(dir),
+            };
+            let typed_redirects = match typed_redirects {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_typed_redirects(dir),
+            };
+            let bookmarks = match bookmarks {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_bookmarks(dir, now)
+                    .into_iter()
+                    .map(|(k, t)| (k, Arc::new(t)))
+                    .collect(),
+            };
+            (loaded, downloads, air_traffic, typed_redirects, bookmarks)
+        });
     let mut state = loaded.value;
-    let (downloads, refused) = documents::load_downloads(dir);
     state.downloads = Arc::new(downloads);
-    state.air_traffic = Arc::new(documents::load_air_traffic(dir));
-    state.typed_redirects = Arc::new(documents::load_typed_redirects(dir));
-    state.bookmarks = Arc::new(
-        documents::load_bookmarks(dir, now)
-            .into_iter()
-            .map(|(k, t)| (k, Arc::new(t)))
-            .collect(),
-    );
+    state.air_traffic = Arc::new(air_traffic);
+    state.typed_redirects = Arc::new(typed_redirects);
+    state.bookmarks = Arc::new(bookmarks);
     let mut files = loaded.files;
     files.downloads_aside = refused;
     (state, loaded.report, files)
@@ -208,8 +258,11 @@ impl BrowserStore {
         fence: Option<Arc<crate::persistence::WriteFence>>,
     ) -> Arc<Shared> {
         Arc::new(Shared {
-            state: ardia_profile::strict::RwLock::new(Arc::new(state)),
+            state: arc_swap::ArcSwap::from_pointee(state),
+            committing: ardia_profile::strict::RwLock::new(()),
             revision: AtomicU64::new(0),
+            pin_revision: AtomicU64::new(0),
+            download_progress: AtomicU64::new(0),
             ids,
             listeners: RwLock::new(Listeners::default()),
             commit_hooks: RwLock::new(Vec::new()),
@@ -250,11 +303,13 @@ impl BrowserStore {
             true,
             Some(Arc::clone(files.dir().fence())),
         );
-        let pin_guard = PinGuard::new(Arc::clone(&shared.state.read()));
+        let pin_guard = PinGuard::new(shared.state.load_full());
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
             .name("ardia-state-save".into())
-            .spawn(move || persist_loop(&worker, files, pin_guard))?;
+            .spawn(ardia_platform::scheduling::background(move || {
+                persist_loop(&worker, files, pin_guard)
+            }))?;
         Ok((
             BrowserStore {
                 shared,
@@ -270,14 +325,21 @@ impl BrowserStore {
     }
 
     pub fn snapshot(&self) -> Arc<BrowserState> {
-        Arc::clone(&self.shared.state.read())
+        self.shared.state.load_full()
+    }
+
+    pub fn try_snapshot_for(&self, wait: Duration) -> Option<Arc<BrowserState>> {
+        self.shared
+            .committing
+            .try_read_for(wait)
+            .map(|_commit| self.snapshot())
     }
 
     pub fn current(&self) -> (u64, Arc<BrowserState>) {
-        let state = self.shared.state.read();
+        let _commit = self.shared.committing.read();
         (
             self.shared.revision.load(Ordering::Acquire),
-            Arc::clone(&state),
+            self.snapshot(),
         )
     }
 
@@ -306,8 +368,8 @@ impl BrowserStore {
 
     pub fn on_commit(&self, hook: impl Fn(&BrowserState) + Send + Sync + 'static) {
         let hook: CommitHook = Arc::new(hook);
-        let current = self.shared.state.write();
-        hook(&current);
+        let _commit = self.shared.committing.write();
+        hook(&self.snapshot());
         self.shared.commit_hooks.write().push(hook);
     }
 
@@ -329,10 +391,25 @@ impl BrowserStore {
         hook.and_then(|stamp| stamp())
     }
 
-    fn committed(&self, next: &BrowserState) {
+    fn note_pin_inputs(&self, before: &BrowserState, next: &BrowserState) {
+        if !Arc::ptr_eq(&before.windows, &next.windows)
+            || !Arc::ptr_eq(&before.tabs, &next.tabs)
+            || !Arc::ptr_eq(&before.groups, &next.groups)
+            || !Arc::ptr_eq(&before.splits, &next.splits)
+            || !Arc::ptr_eq(&before.profiles, &next.profiles)
+            || !Arc::ptr_eq(&before.persisted, &next.persisted)
+            || !Arc::ptr_eq(&before.settings, &next.settings)
+            || !Arc::ptr_eq(&before.history, &next.history)
+        {
+            self.shared.pin_revision.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn publish(&self, next: &Arc<BrowserState>) {
         for hook in self.shared.commit_hooks.read().iter() {
             hook(next);
         }
+        self.shared.state.store(Arc::clone(next));
     }
 
     pub fn dispatch(&self, action: Action) -> Result<Outcome, ActionError> {
@@ -358,9 +435,36 @@ impl BrowserStore {
         now: Millis,
         commits: impl FnOnce(&BrowserState) -> bool,
     ) -> Result<Option<Outcome>, ActionError> {
+        self.commit_if(commits, |state, ids| state.reduce(action, now, ids))
+    }
+
+    pub fn dispatch_batch(&self, actions: Vec<Action>) -> Result<Outcome, ActionError> {
+        self.dispatch_batch_with(|tx| {
+            for action in actions {
+                tx.run_batch_action(action)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn dispatch_batch_with(
+        &self,
+        build: impl FnOnce(&mut crate::actions::Tx<'_>) -> Result<(), ActionError>,
+    ) -> Result<Outcome, ActionError> {
+        let now = (self.clock)();
+        self.commit_if(|_| true, |state, ids| state.reduce_batch(build, now, ids))
+            .map(|outcome| outcome.expect("unconditional batch"))
+    }
+
+    fn commit_if(
+        &self,
+        commits: impl FnOnce(&BrowserState) -> bool,
+        reduce: impl FnOnce(&BrowserState, &IdGen) -> Result<(BrowserState, Outcome), ActionError>,
+    ) -> Result<Option<Outcome>, ActionError> {
         let stamp = self.stamp_now();
         let outcome = {
-            let mut state = self.shared.state.write();
+            let _commit = self.shared.committing.write();
+            let state = self.snapshot();
             if !self.admits() {
                 return Err(ActionError::Invalid(
                     "the session is closed: the app is quitting",
@@ -369,13 +473,13 @@ impl BrowserStore {
             if !commits(&state) {
                 return Ok(None);
             }
-            let (next, outcome) = state.reduce(action, now, &self.shared.ids)?;
+            let (next, outcome) = reduce(&state, &self.shared.ids)?;
             if outcome.changes.is_empty() {
                 return Ok(Some(outcome));
             }
             let next = Arc::new(next);
-            *state = Arc::clone(&next);
-            self.committed(&next);
+            self.note_pin_inputs(&state, &next);
+            self.publish(&next);
             self.schedule_save(&outcome.changes);
             let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
             self.shared.pending.lock().push_back(Update {
@@ -394,12 +498,13 @@ impl BrowserStore {
         let stamp = self.stamp_now();
         let now = (self.clock)();
         {
-            let mut current = self.shared.state.write();
+            let _commit = self.shared.committing.write();
+            let current = self.snapshot();
             if !self.admits() {
                 return;
             }
             let next = state.settled_after(&current, now, &self.shared.ids);
-            self.install(&mut current, next, stamp);
+            self.install(&current, next, stamp);
         }
         self.deliver();
     }
@@ -412,12 +517,13 @@ impl BrowserStore {
         let stamp = self.stamp_now();
         let now = (self.clock)();
         {
-            let mut current = self.shared.state.write();
+            let _commit = self.shared.committing.write();
+            let current = self.snapshot();
             if !Arc::ptr_eq(&current, base) || !self.admits() {
                 return Err(Mismatch);
             }
             let next = state.settled_after(base, now, &self.shared.ids);
-            self.install(&mut current, next, stamp);
+            self.install(&current, next, stamp);
         }
         self.deliver();
         Ok(())
@@ -426,11 +532,12 @@ impl BrowserStore {
     pub fn replace(&self, state: BrowserState) {
         let stamp = self.stamp_now();
         {
-            let mut current = self.shared.state.write();
+            let _commit = self.shared.committing.write();
+            let current = self.snapshot();
             if !self.admits() {
                 return;
             }
-            self.install(&mut current, state, stamp);
+            self.install(&current, state, stamp);
         }
         self.deliver();
     }
@@ -443,7 +550,8 @@ impl BrowserStore {
     ) -> ReplaceBookmarksOutcome {
         let stamp = self.stamp_now();
         {
-            let mut current = self.shared.state.write();
+            let _commit = self.shared.committing.write();
+            let current = self.snapshot();
             if !self.admits() {
                 return ReplaceBookmarksOutcome::Shutdown;
             }
@@ -462,41 +570,73 @@ impl BrowserStore {
             if !same {
                 return ReplaceBookmarksOutcome::Stale;
             }
-            let mut next = (**current).clone();
+            let mut next = (*current).clone();
             Arc::make_mut(&mut next.bookmarks).insert(engine.to_owned(), tree);
-            let next = Arc::new(next);
-            *current = Arc::clone(&next);
-            self.committed(&next);
-            self.mark_dirty(
-                Dirty {
-                    bookmarks: true,
-                    ..Dirty::default()
-                },
-                SAVE_DELAY,
-            );
-            let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
-            let changes = ChangeSet {
-                topics: Topics::BOOKMARKS,
-                cosmetic_only: false,
-                ..ChangeSet::default()
-            };
-            self.shared.pending.lock().push_back(Update {
-                revision,
-                changes: Arc::new(changes),
-                state: next,
-                stamp,
-            });
+            self.publish_library(&current, next, Topics::BOOKMARKS, stamp);
         }
         self.deliver();
         ReplaceBookmarksOutcome::Applied
     }
 
-    fn install(
+    pub fn replace_history_if_current(
         &self,
-        current: &mut Arc<BrowserState>,
-        mut state: BrowserState,
+        profile: &crate::ProfileId,
+        engine: &str,
+        expected: Option<&Arc<crate::history::History>>,
+        history: Arc<crate::history::History>,
+    ) -> ReplaceLibraryOutcome {
+        let stamp = self.stamp_now();
+        {
+            let _commit = self.shared.committing.write();
+            let current = self.snapshot();
+            if !self.admits() {
+                return ReplaceLibraryOutcome::Shutdown;
+            }
+            if profile.is_incognito()
+                || !current.profiles.contains_key(profile)
+                || current.engine_profile(profile) != engine
+            {
+                return ReplaceLibraryOutcome::MissingProfile;
+            }
+            match (current.history.get(engine), expected) {
+                (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+                (None, None) => {}
+                _ => return ReplaceLibraryOutcome::Stale,
+            }
+            let mut next = (*current).clone();
+            Arc::make_mut(&mut next.history).insert(engine.to_owned(), history);
+            self.publish_library(&current, next, Topics::HISTORY, stamp);
+        }
+        self.deliver();
+        ReplaceLibraryOutcome::Applied
+    }
+
+    fn publish_library(
+        &self,
+        current: &BrowserState,
+        next: BrowserState,
+        topics: Topics,
         stamp: UpdateStamp,
     ) {
+        self.note_pin_inputs(current, &next);
+        let next = Arc::new(next);
+        self.publish(&next);
+        let changes = ChangeSet {
+            topics,
+            cosmetic_only: topics == Topics::HISTORY,
+            ..ChangeSet::default()
+        };
+        self.schedule_save(&changes);
+        let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.shared.pending.lock().push_back(Update {
+            revision,
+            changes: Arc::new(changes),
+            state: next,
+            stamp,
+        });
+    }
+
+    fn install(&self, current: &BrowserState, mut state: BrowserState, stamp: UpdateStamp) {
         let cast_windows: std::collections::HashSet<_> = current
             .windows
             .iter()
@@ -520,9 +660,9 @@ impl BrowserStore {
             &cast_windows,
             &mut changes.closed_cast_dialogs,
         );
+        self.note_pin_inputs(current, &state);
         let next = Arc::new(state);
-        *current = Arc::clone(&next);
-        self.committed(&next);
+        self.publish(&next);
         self.mark_dirty(
             Dirty {
                 session: true,
@@ -544,6 +684,7 @@ impl BrowserStore {
 
     fn schedule_save(&self, changes: &ChangeSet) {
         let dirty = Dirty::of(changes);
+        self.shared.count_download_progress(changes);
         let delay = if dirty.session
             && changes.cosmetic_only
             && !dirty.downloads
@@ -625,6 +766,10 @@ impl BrowserStore {
         self.shared.queue.lock().saves
     }
 
+    pub fn session_writes(&self) -> u64 {
+        self.shared.queue.lock().session_writes
+    }
+
     pub fn download_history_writes(&self) -> DownloadHistoryWrites {
         self.shared.queue.lock().download_history
     }
@@ -646,14 +791,6 @@ impl BrowserStore {
         queue.held = false;
         drop(queue);
         self.shared.wake.notify_all();
-    }
-
-    pub fn saves_abandoned(&self) -> bool {
-        self.shared.queue.lock().abandoned
-    }
-
-    pub fn saves_held(&self) -> bool {
-        self.shared.queue.lock().held
     }
 
     pub fn abandon_unsaved(&self, wait: Duration) -> bool {
@@ -689,14 +826,14 @@ impl BrowserStore {
     }
 
     pub fn save_and_close_by(&self, deadline: Instant) -> crate::settled::Settled {
-        let state = self.shared.state.write();
+        let commit = self.shared.committing.write();
         let mut queue = self.shared.queue.lock();
         queue.closed = true;
-        drop(state);
+        drop(commit);
         if self.persister.is_none() {
             return crate::settled::Settled::DONE;
         }
-        queue.shutdown = true;
+        self.shared.begin_shutdown(&mut queue);
         self.shared.wake.notify_all();
         while !queue.stopped {
             if self
@@ -709,7 +846,7 @@ impl BrowserStore {
             }
         }
         let finished = queue.stopped && !queue.saving;
-        let saved = !queue.dirty.any();
+        let saved = !queue.abandoned && !queue.dirty.any();
         drop(queue);
         crate::settled::Settled::of(finished, saved && self.shared.last_error.lock().is_none())
     }
@@ -756,37 +893,6 @@ impl BrowserStore {
             .as_ref()
             .is_some_and(|fence| fence.is_closed())
     }
-
-    pub fn flush(&self, timeout: Duration) -> bool {
-        if self.persister.is_none() {
-            return true;
-        }
-        let deadline = Instant::now() + timeout;
-        let mut queue = self.shared.queue.lock();
-        if queue.held {
-            return false;
-        }
-        if queue.stopped {
-            return !queue.dirty.any() && !queue.saving;
-        }
-        if !queue.dirty.any() && !queue.saving {
-            return true;
-        }
-        queue.flush_requested += 1;
-        let ticket = queue.flush_requested;
-        self.shared.wake.notify_one();
-        while queue.flush_done < ticket {
-            if self
-                .shared
-                .saved
-                .wait_until(&mut queue, deadline)
-                .timed_out()
-            {
-                return queue.flush_done >= ticket;
-            }
-        }
-        !queue.dirty.any()
-    }
 }
 
 impl Drop for BrowserStore {
@@ -794,7 +900,7 @@ impl Drop for BrowserStore {
         let Some(persister) = self.persister.take() else {
             return;
         };
-        self.shared.queue.lock().shutdown = true;
+        self.shared.begin_shutdown(&mut self.shared.queue.lock());
         self.shared.wake.notify_one();
         let _ = persister.join();
     }
@@ -806,99 +912,13 @@ struct SaveOutcome {
     downloads_written: Option<usize>,
     pin_backup: PinBackupOutcome,
     pin_backup_failed: bool,
+    session_written: bool,
 }
 
-fn save_dirty(
-    dir: &DataDir,
-    files: &mut SessionFiles,
-    pin_guard: &mut PinGuard,
-    state: &Arc<BrowserState>,
-    dirty: Dirty,
-    now: Millis,
-) -> SaveOutcome {
-    let mut failed = Dirty::default();
-    let mut error = None;
-    let mut downloads_written = None;
-    let mut pin_backup = PinBackupOutcome::None;
-    let mut pin_backup_failed = false;
-    let mut note = |ok: Result<(), String>, flag: &mut bool| {
-        if let Err(e) = ok {
-            *flag = true;
-            error = Some(e);
-        }
-    };
-    if dirty.session {
-        match pin_guard.prepare(dir, state, now) {
-            Ok(outcome) => {
-                pin_backup = outcome;
-                let json = state.session_json();
-                match files.write_session(&json, now) {
-                    Ok(()) => {
-                        pin_guard.commit(Arc::clone(state));
-                        #[cfg(test)]
-                        fence_tests::pause_before_daily_backup(dir.root());
-                        note(
-                            files
-                                .write_daily_backup(&json, now)
-                                .map_err(|e| format!("session backup: {e}")),
-                            &mut failed.session,
-                        );
-                    }
-                    Err(e) => note(Err(format!("session: {e}")), &mut failed.session),
-                }
-            }
-            Err(e) => {
-                pin_backup_failed = true;
-                note(Err(format!("pin backup: {e}")), &mut failed.session);
-            }
-        }
-    }
-    if dirty.downloads {
-        let kept = if files.downloads_aside {
-            dir.keep_aside(documents::DOWNLOADS, now)
-                .map(|_| files.downloads_aside = false)
-        } else {
-            Ok(())
-        };
-        note(
-            kept.and_then(|_| documents::save_downloads(dir, &state.downloads))
-                .map(|written| downloads_written = written)
-                .map_err(|e| format!("downloads: {e}")),
-            &mut failed.downloads,
-        );
-    }
-    if dirty.bookmarks {
-        note(
-            documents::save_bookmarks(dir, state.bookmarks.iter().map(|(k, t)| (k, &**t)))
-                .map(|_| ())
-                .map_err(|e| format!("bookmarks: {e}")),
-            &mut failed.bookmarks,
-        );
-    }
-    if dirty.air_traffic {
-        note(
-            documents::save_air_traffic(dir, &state.air_traffic)
-                .map(|_| ())
-                .map_err(|e| format!("air traffic: {e}")),
-            &mut failed.air_traffic,
-        );
-    }
-    if dirty.typed_redirects {
-        note(
-            documents::save_typed_redirects(dir, &state.typed_redirects)
-                .map(|_| ())
-                .map_err(|e| format!("typed redirects: {e}")),
-            &mut failed.typed_redirects,
-        );
-    }
-    SaveOutcome {
-        failed,
-        error,
-        downloads_written,
-        pin_backup,
-        pin_backup_failed,
-    }
-}
+mod download_progress;
+mod flush;
+mod save;
+use save::save_dirty;
 
 fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
     let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -948,11 +968,26 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 queue.shutdown,
             )
         };
-        let outcome = if dirty.any() {
-            let state = Arc::clone(&shared.state.read());
+        let (outcome, progress) = if dirty.any() {
+            let (state, revision, progress) = {
+                let _commit = shared.committing.read();
+                (
+                    shared.state.load_full(),
+                    shared.pin_revision.load(Ordering::Relaxed),
+                    shared.download_progress(),
+                )
+            };
             let saved = catch_unwind(AssertUnwindSafe(|| {
                 let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
-                save_dirty(&dir, &mut files, &mut pin_guard, &state, dirty, now_ms())
+                save_dirty(
+                    &dir,
+                    &mut files,
+                    &mut pin_guard,
+                    Some(revision),
+                    &state,
+                    dirty,
+                    now_ms(),
+                )
             }));
             let outcome = saved.unwrap_or_else(|_| SaveOutcome {
                 failed: dirty,
@@ -960,20 +995,26 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 downloads_written: None,
                 pin_backup: PinBackupOutcome::None,
                 pin_backup_failed: false,
+                session_written: false,
             });
             *shared.last_error.lock() = outcome.error.clone();
-            outcome
+            (outcome, progress)
         } else {
-            SaveOutcome {
+            let outcome = SaveOutcome {
                 failed: Dirty::default(),
                 error: None,
                 downloads_written: None,
                 pin_backup: PinBackupOutcome::None,
                 pin_backup_failed: false,
-            }
+                session_written: false,
+            };
+            (outcome, 0)
         };
         let mut queue = shared.queue.lock();
         queue.saving = false;
+        if dirty.downloads && !outcome.failed.downloads {
+            queue.download_progress_saved = progress;
+        }
         if let Some(bytes) = outcome.downloads_written {
             queue.download_history.writes += 1;
             queue.download_history.bytes += bytes as u64;
@@ -995,11 +1036,18 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         if dirty.any() {
             queue.saves += 1;
         }
+        if outcome.session_written {
+            queue.session_writes += 1;
+        }
         queue.flush_done = queue.flush_done.max(ticket);
-        if outcome.failed.any() && !stopping {
+        if outcome.failed.any() {
             queue.dirty = queue.dirty.union(outcome.failed);
-            let retry = Instant::now() + RETRY_DELAY;
-            queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
+            if !stopping {
+                let retry = Instant::now() + RETRY_DELAY;
+                queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
+            }
+        } else {
+            queue.flush_succeeded = queue.flush_succeeded.max(ticket);
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
@@ -1045,6 +1093,25 @@ mod fence_tests {
             .lock()
             .insert(key, (reached_tx, resume_rx));
         (reached_rx, resume_tx)
+    }
+
+    #[test]
+    fn only_published_history_invalidates_pin_recovery() {
+        let state =
+            BrowserState::from_session(session::SessionData::fresh(LoadOptions::default()), 1);
+        let profile = state.profile_order[0].clone();
+        let engine = state.engine_profile(&profile);
+        let store = BrowserStore::in_memory(state, IdGen::with_launch("history-pins"));
+        let revision = || store.shared.pin_revision.load(Ordering::Relaxed);
+        let before = revision();
+        let mut history = crate::history::History::default();
+        history.record_visit("https://pin.example/", "Home", None, 42);
+        let replace =
+            || store.replace_history_if_current(&profile, &engine, None, Arc::new(history.clone()));
+        assert_eq!(replace(), ReplaceLibraryOutcome::Applied);
+        assert_eq!(revision(), before + 1);
+        assert_eq!(replace(), ReplaceLibraryOutcome::Stale);
+        assert_eq!(revision(), before + 1);
     }
 
     #[test]
@@ -1150,6 +1217,7 @@ mod fence_tests {
                 &data,
                 &mut files,
                 &mut guard,
+                None,
                 &pinned_for_first,
                 dirty,
                 now + 1,
@@ -1175,6 +1243,7 @@ mod fence_tests {
             &fresh_data,
             &mut fresh_files,
             &mut guard,
+            None,
             &Arc::new(unpinned),
             dirty,
             now + 2,
@@ -1244,6 +1313,7 @@ mod fence_tests {
             &data,
             &mut files,
             &mut guard,
+            None,
             &Arc::new(dropped),
             Dirty {
                 session: true,
@@ -1258,5 +1328,243 @@ mod fence_tests {
             before,
             "session.json is never overwritten when the pin backup fails even though session.json is writable"
         );
+    }
+
+    #[test]
+    fn parallel_load_state_matches_sequential_loads_and_preserves_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let now = 1_795_000_000_000;
+        let ids = IdGen::with_launch("pl");
+        let state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(LoadOptions::default()),
+            now,
+        );
+        let (state, _) = state
+            .reduce(
+                Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://parallel.example/".into()),
+                    frame: None,
+                },
+                now,
+                &ids,
+            )
+            .unwrap();
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        files.write_session(&state.session_json(), now).unwrap();
+
+        data.write_atomic(
+            documents::DOWNLOADS,
+            serde_json::to_vec(&serde_json::json!({
+                "version": documents::DOWNLOADS_VERSION,
+                "downloads": [
+                    {
+                        "id": "d1",
+                        "url": "https://dl.example/ok.bin",
+                        "filename": "ok.bin",
+                        "path": "/tmp/ok.bin",
+                        "state": "finished",
+                        "received": 128,
+                        "total": 128
+                    },
+                    { "id": "", "url": 42 }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        data.write_atomic(
+            crate::air_traffic::DOCUMENT,
+            serde_json::to_vec(&serde_json::json!({
+                "version": crate::air_traffic::VERSION,
+                "rules": [
+                    {
+                        "id": "r1",
+                        "match": { "host": "work.example" },
+                        "target": { "profileId": "default" }
+                    }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        data.write_atomic(
+            crate::omnibox::typed_redirects::DOCUMENT,
+            serde_json::to_vec(&serde_json::json!({
+                "version": crate::omnibox::typed_redirects::VERSION,
+                "entries": [
+                    {
+                        "typed": "gh",
+                        "url": "https://github.com/",
+                        "count": 3,
+                        "lastUsedAt": now
+                    }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        data.write_atomic(
+            documents::BOOKMARKS_CACHE,
+            serde_json::to_vec(&serde_json::json!({
+                "version": documents::BOOKMARKS_CACHE_VERSION,
+                "trees": {
+                    "default": [
+                        {
+                            "id": "bm-1",
+                            "parentId": "root",
+                            "title": "Docs",
+                            "url": "https://docs.example/",
+                            "order": 0
+                        }
+                    ]
+                }
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+
+        let (loaded, report, loaded_files) = load_state(&data, LoadOptions::default(), now);
+        let seq = session::load(&data, LoadOptions::default(), now, |d| {
+            BrowserState::hydrate(d, now)
+        });
+        let (seq_downloads, seq_refused) = documents::load_downloads(&data);
+        let seq_air_traffic = documents::load_air_traffic(&data);
+        let seq_redirects = documents::load_typed_redirects(&data);
+        let seq_bookmarks: indexmap::IndexMap<_, _> = documents::load_bookmarks(&data, now)
+            .into_iter()
+            .map(|(k, t)| (k, Arc::new(t)))
+            .collect();
+
+        assert_eq!(report, seq.report);
+        assert_eq!(loaded.windows, seq.value.windows);
+        assert_eq!(loaded.tabs, seq.value.tabs);
+        assert_eq!(*loaded.downloads, seq_downloads);
+        assert_eq!(*loaded.air_traffic, seq_air_traffic);
+        assert_eq!(*loaded.typed_redirects, seq_redirects);
+        assert_eq!(*loaded.bookmarks, seq_bookmarks);
+        assert!(seq_refused);
+        assert_eq!(loaded_files.downloads_aside, seq_refused);
+    }
+
+    #[test]
+    fn flush_returns_false_after_abandon_and_closed_fence_blocks_aside_and_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        data.write_atomic(SESSION, b"{\"version\":11}").unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://example.com".into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        assert!(store.abandon_unsaved(Duration::from_secs(2)));
+        assert!(!store.flush(Duration::from_secs(1)));
+        let settled = store.save_and_close_by(Instant::now() + Duration::from_secs(1));
+        assert!(settled.finished);
+        assert!(!settled.succeeded);
+
+        let fenced = DataDir::new(dir.path());
+        assert!(fenced.fence().close(Duration::from_secs(1)));
+        assert!(fenced.keep_aside(SESSION, 1_795_656_501_578).is_err());
+        assert!(fenced.remove(SESSION).is_err());
+    }
+
+    #[test]
+    fn failed_save_leaves_flush_false_and_joins_multiple_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        data.write_atomic(SESSION, b"{\"version\":11}").unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://example.com".into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        assert!(store.close_files_by(Instant::now() + Duration::from_secs(1)));
+        assert!(!store.flush(Duration::from_secs(1)));
+        let settled = store.save_and_close_by(Instant::now() + Duration::from_secs(1));
+        assert!(settled.finished);
+        assert!(!settled.succeeded);
+
+        let state = store.snapshot();
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        let mut pin_guard = PinGuard::new(Arc::clone(&state));
+        assert!(data.fence().close(Duration::from_secs(1)));
+        let outcome = save_dirty(
+            &data,
+            &mut files,
+            &mut pin_guard,
+            None,
+            &state,
+            Dirty {
+                session: true,
+                downloads: true,
+                bookmarks: false,
+                air_traffic: false,
+                typed_redirects: false,
+            },
+            1_795_656_501_578,
+        );
+        let message = outcome.error.expect("joined error");
+        assert!(message.contains("session:"), "{message}");
+        assert!(message.contains("downloads:"), "{message}");
+        assert!(message.contains("; "), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod try_snapshot_tests {
+    use super::*;
+    use crate::persistence::session::{LoadOptions, SessionData};
+
+    #[test]
+    fn a_held_writer_makes_try_snapshot_for_give_up_after_its_wait() {
+        let store = BrowserStore::in_memory(
+            BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1),
+            IdGen::with_launch("try-snapshot"),
+        );
+        let wait = Duration::ZERO;
+        assert!(store.try_snapshot_for(wait).is_some());
+        let writing = store.shared.committing.write();
+        assert!(store.try_snapshot_for(wait).is_none());
+        drop(writing);
+        assert!(store.try_snapshot_for(wait).is_some());
     }
 }

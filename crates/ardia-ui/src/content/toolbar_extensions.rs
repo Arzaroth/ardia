@@ -27,8 +27,6 @@ pub fn toolbar_actions(list: &ExtensionList, open_popup: Option<&str>) -> Vec<To
         .collect()
 }
 
-pub const BADGE_FALLBACK_FILL: u32 = 0x5F6368;
-
 pub fn parse_color(text: &str) -> Option<Hsla> {
     let hex = text.trim().strip_prefix('#')?;
     let value = u32::from_str_radix(hex, 16).ok()?;
@@ -42,19 +40,21 @@ pub fn parse_color(text: &str) -> Option<Hsla> {
 pub fn badge_fill(color: Option<&str>) -> Hsla {
     color
         .and_then(parse_color)
-        .filter(|fill| *fill != Hsla::from(rgb(0x000000)))
-        .unwrap_or_else(|| rgb(BADGE_FALLBACK_FILL).into())
+        .filter(|fill| *fill != crate::primitives::theme_bridge::hsla(ardia_theme::tokens::SHADE))
+        .unwrap_or_else(|| {
+            crate::primitives::theme_bridge::hsla(
+                ardia_theme::tokens::system::EXTENSION_BADGE_FALLBACK,
+            )
+        })
 }
 
 pub fn badge_ink(color: Option<&str>, fill: Hsla) -> Hsla {
     color.and_then(parse_color).unwrap_or_else(|| {
-        let rgba = fill.to_rgb();
-        let luminance = 0.299 * rgba.r + 0.587 * rgba.g + 0.114 * rgba.b;
-        if luminance > 0.5 {
-            gpui::black()
-        } else {
-            gpui::white()
-        }
+        crate::primitives::theme_bridge::neutral_ink(
+            !crate::primitives::theme_bridge::theme_color(fill)
+                .opaque()
+                .is_light(),
+        )
     })
 }
 
@@ -211,12 +211,15 @@ mod tests {
 
     #[test]
     fn badges_use_the_extension_colour_or_the_old_grey() {
-        let grey: Hsla = rgb(BADGE_FALLBACK_FILL).into();
+        let grey = crate::primitives::theme_bridge::hsla(
+            ardia_theme::tokens::system::EXTENSION_BADGE_FALLBACK,
+        );
         assert_eq!(badge_fill(None), grey);
         assert_eq!(badge_fill(Some("#000000")), grey);
         assert_eq!(badge_fill(Some("not a colour")), grey);
         assert_eq!(badge_fill(Some("#FF0000")), Hsla::from(rgb(0xFF0000)));
         assert_eq!(badge_ink(None, rgb(0xFFFF00).into()), gpui::black());
+        assert_eq!(badge_ink(None, rgb(0x777777).into()), gpui::black());
         assert_eq!(badge_ink(None, grey), gpui::white());
         assert_eq!(badge_ink(Some("#00FF00"), grey), Hsla::from(rgb(0x00FF00)));
     }

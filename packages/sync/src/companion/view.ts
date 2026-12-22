@@ -1,8 +1,9 @@
 import { visible } from "../scope.ts";
-import type { ScopeState } from "../scopeState.ts";
+import { has, own as ownOf, type ScopeState } from "../scopeState.ts";
 import { fromLegacy } from "./legacy.ts";
 import { folderChildren } from "../folders.ts";
 import { lastVisitOf, type BookmarkValue, type DeviceTabs, type DeviceValue, type HistoryValue } from "./adapters.ts";
+import { viewLogins, type ViewLoginOwner } from "./logins.ts";
 import { themeOf, type ViewTheme } from "./theme.ts";
 
 export type { ViewTheme } from "./theme.ts";
@@ -14,7 +15,7 @@ type Kind = "mac" | "phone";
 type ProfileRecord = { n?: unknown; c?: unknown; i?: unknown; d?: unknown; th?: unknown };
 
 type ViewDevice = { id: string; name: string; kind: Kind; lastSeen: number | null; isCurrent: boolean; canReceiveTabs: boolean };
-type ViewDeviceTabs = { deviceId: string; deviceName: string; kind: Kind; tabs: { url: string; title: string }[] };
+type ViewDeviceTabs = { deviceId: string; deviceName: string; kind: Kind; tabs: { url: string; title: string }[]; lastSeen: number | null };
 type ViewPinnedTab = { key: string; title: string; url: string; icon: string | null };
 type ViewPinnedTile = ViewPinnedTab & { folder: ViewPinnedTab[] | null };
 type ViewPinnedSection = { tab: ViewPinnedTab } | { group: ViewPinnedGroup };
@@ -33,10 +34,11 @@ type ViewProfile = {
   pinned: { tiles: ViewPinnedTile[]; sections: ViewPinnedSection[] };
   bookmarks: ViewBookmark[];
   history: ViewHistory[];
+  loginsOwner: string;
 };
 type ViewSearch = { engineId: string; customURL: string | null; customEngines: { id: string; name: string; keyword: string; url: string }[] };
 type ViewLook = { interfaceStyle: "glass" | "classic" | null; appearance: "auto" | "light" | "dark" | null };
-export type View = { devices: ViewDevice[]; profiles: ViewProfile[]; search: ViewSearch | null; look: ViewLook | null };
+export type View = { devices: ViewDevice[]; profiles: ViewProfile[]; logins: ViewLoginOwner[]; loginsTruncated: boolean; search: ViewSearch | null; look: ViewLook | null };
 
 const str = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
 const optStr = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -87,7 +89,7 @@ function deviceTabs(scope: ScopeState | undefined, me: string, devices: Map<stri
       tabs.push({ url, title });
     }
     if (!tabs.length) continue;
-    out.push({ deviceId, deviceName: device.name || str(value.n) || "Unknown Device", kind: value.k ? kindOf(value.k) : device.kind, tabs });
+    out.push({ deviceId, deviceName: device.name || str(value.n) || "Unknown Device", kind: value.k ? kindOf(value.k) : device.kind, tabs, lastSeen: device.lastSeen });
   }
   return out.sort((a, z) => (devices.get(z.deviceId)!.lastSeen ?? 0) - (devices.get(a.deviceId)!.lastSeen ?? 0) || (a.deviceId < z.deviceId ? -1 : 1));
 }
@@ -95,8 +97,8 @@ function deviceTabs(scope: ScopeState | undefined, me: string, devices: Map<stri
 function sendTargets(scope: ScopeState | undefined, me: string, devices: Map<string, ViewDevice>): string[] {
   if (!scope) return [];
   return [...devices.values()]
-    .filter((d) => d.id !== me && d.canReceiveTabs && d.id in scope.seen)
-    .sort((a, z) => scope.seen[z.id]! - scope.seen[a.id]! || (a.id < z.id ? -1 : 1))
+    .filter((d) => d.id !== me && d.canReceiveTabs && has(scope.seen, d.id))
+    .sort((a, z) => ownOf(scope.seen, z.id)! - ownOf(scope.seen, a.id)! || (a.id < z.id ? -1 : 1))
     .map((d) => d.id);
 }
 
@@ -331,7 +333,7 @@ function spaceOrder(app: ScopeState, me: string): string[] {
 
 export function buildView(scopes: Record<string, ScopeState>, me: string): View {
   const app = scopes.app;
-  if (!app) return { devices: [], profiles: [], search: null, look: null };
+  if (!app) return { devices: [], profiles: [], logins: [], loginsTruncated: false, search: null, look: null };
   const lastSeen = new Map<string, number>();
   for (const scope of Object.values(scopes)) {
     for (const [device, at] of Object.entries(scope.seen)) lastSeen.set(device, Math.max(at, lastSeen.get(device) ?? 0));
@@ -367,10 +369,12 @@ export function buildView(scopes: Record<string, ScopeState>, me: string): View 
       pinned: pinnedArea(own),
       bookmarks: bookmarkTree(data),
       history: historyList(data),
+      loginsOwner: dataOwner(app, syncId),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));
   const placed = (p: ViewProfile) => rank.get(p.syncId) ?? rank.size;
   profileList.sort((a, z) => placed(a) - placed(z) || Number(z.isDefault) - Number(a.isDefault) || a.name.localeCompare(z.name) || (a.syncId < z.syncId ? -1 : 1));
-  return { devices: deviceList, profiles: profileList, search: searchOf(app), look: lookOf(app) };
+  const logins = viewLogins(profileList.map((p) => p.loginsOwner), scopes);
+  return { devices: deviceList, profiles: profileList, logins: logins.owners, loginsTruncated: logins.truncated, search: searchOf(app), look: lookOf(app) };
 }

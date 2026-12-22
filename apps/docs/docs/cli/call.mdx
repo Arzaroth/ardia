@@ -82,7 +82,7 @@ These are the areas the control socket covers. Run `ardia methods` for the exact
 | Area | Example methods |
 | --- | --- |
 | Windows | `windows`, `windows.get`, `windows.create`, `windows.close`, `windows.focus`, `windows.setLayout`, `windows.geometry`, `windows.setFrame`, `windows.setMaximized`, `windows.setFullScreen` |
-| Tabs | `tabs.list`, `tabs.get`, `tabs.navigate`, `tabs.reload`, `tabs.back`, `tabs.forward`, `tabs.duplicate`, `tabs.setPinnedUrl`, `tabs.returnToPinnedUrl` |
+| Tabs | `tabs.list`, `tabs.get`, `tabs.navigate`, `tabs.reload`, `tabs.back`, `tabs.forward`, `tabs.duplicate`, `tabs.clone`, `tabs.closeClone`, `tabs.setPinnedUrl`, `tabs.returnToPinnedUrl` |
 | Workspace | `workspace`, `apply` (what `ardia tabs` and `ardia groups` use) |
 | Commands | `commands`, `run` (what `ardia run` uses) |
 | Recently closed | `closed.list`, `closed.restore`, `closed.clear` |
@@ -99,13 +99,12 @@ These are the areas the control socket covers. Run `ardia methods` for the exact
 | Search engines | `search.engines`, `search.setDefault`, `search.add`, `search.update`, `search.remove` |
 | Sites | `sites.origins`, `sites.get`, `sites.set`, `sites.reset`, `sites.zoomLevels`, `sites.setZoom`, `sites.clearData`, `sites.adBlocker`, `sites.allowAds`, `sites.blockAds` |
 | Extensions | `extensions.list`, `extensions.install`, `extensions.configure`, `extensions.setEnabled`, `extensions.setPinned`, `extensions.reload`, `extensions.uninstall` |
-| Plugins | `plugins`, `plugins.official`, `plugins.enable`, `plugins.disable`, `plugins.remove`, `plugins.call` |
 | Media | `media.list`, `media.control` |
-| Sync | `sync.status`, `sync.devices`, `sync.now`, `sync.setType`, `sync.setProfile`, `sync.setOpenTabs`, `sync.sendTab` |
+| Sync | `sync.status`, `sync.devices`, `sync.now`, `sync.setType`, `sync.setProfile`, `sync.setOpenTabs`, `sync.addRemoteProfile`, `sync.removeRemoteProfile`, `sync.sendTab` |
 | Passwords and autofill | `passwords.list` (no passwords), `passwords.remove`, `autofill.list` (no card numbers) |
 | Live folders | `live.list`, `live.items`, `live.create`, `live.update`, `live.remove`, `live.refresh`, `live.markRead`, `live.open` |
 | Link routing | `airTraffic.rules`, `airTraffic.test`, `airTraffic.addRule`, `airTraffic.updateRule`, `airTraffic.removeRule`, `airTraffic.moveRule`, `airTraffic.setFallback` |
-| Other | `favicons.get`, `sharedFolders.list`, `presets.describe`, `presets.apply` |
+| Other | `favicons.get`, `sharedFolders.list`, `presets.describe`, `presets.apply`, `features.status` (what Settings shows for updates, the ad blocker and Sync's platform copy) |
 
 ### What stays out of reach
 

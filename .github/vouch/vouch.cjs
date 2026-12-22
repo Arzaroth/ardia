@@ -12,13 +12,14 @@ const ALREADY_CLAIMED = "already-claimed";
 const NEEDS_REBASE = "needs-rebase";
 const READY = "ready";
 const INCOMPLETE = "incomplete";
-const RULE_LABELS = [NOT_A_BUG_FIX, OVER_LIMIT, ALREADY_CLAIMED, NEEDS_REBASE, READY, INCOMPLETE];
+const RULE_LABELS = [OVER_LIMIT, ALREADY_CLAIMED, NEEDS_REBASE, READY, INCOMPLETE];
+const RETIRED_RULE_LABELS = [NOT_A_BUG_FIX];
+const MANAGED_RULE_LABELS = [...RETIRED_RULE_LABELS, ...RULE_LABELS];
 const LABEL_SPECS = [
   { name: TRUSTED, color: "1f883d", description: "The author is a collaborator, a bot or vouched for" },
   { name: UNVOUCHED, color: "fbca04", description: "The author is not vouched for yet" },
   { name: DENOUNCED, color: "d1242f", description: "The author is denounced" },
   { name: RUN_CI, color: "0969da", description: "A maintainer started CI for this pull request" },
-  { name: NOT_A_BUG_FIX, color: "e99695", description: "From outside the team we take bug fixes only, and no linked issue is labelled bug" },
   { name: OVER_LIMIT, color: "c5def5", description: "The author has more pull requests open than the limit, so this one waits" },
   { name: ALREADY_CLAIMED, color: "d4c5f9", description: "Someone else holds an issue this pull request closes, so it waits" },
   { name: NEEDS_REBASE, color: "b60205", description: "This pull request conflicts with its base branch" },
@@ -36,11 +37,7 @@ const OPEN_PR_LIMIT = 3;
 const RULED_TIERS = ["outsider", "trusted"];
 const BUG_LABEL = "bug";
 const BUG_FIX_STATUS_CONTEXT = "bug-fix-only";
-const BUG_FIX_DESCRIPTIONS = {
-  failure: "From outside the team we take bug fixes only: no linked issue is labelled bug",
-  outsider: "A linked issue is labelled bug",
-  trusted: "Vouched contributors may send features as well as bug fixes",
-};
+const BUG_FIX_DESCRIPTION = "Bug fixes and features are both welcome from anyone";
 const FAILED_CHECK_CONCLUSIONS = ["failure", "timed_out", "cancelled", "action_required", "error", "startup_failure"];
 const KNOWN_MERGEABLE = ["MERGEABLE", "CONFLICTING"];
 const MERGEABLE_SETTLE_ATTEMPTS = 3;
@@ -57,12 +54,31 @@ const MEDIA_PATTERNS = [
 const REVIEW_BOT_BLOCKS = [
   /<!--\s*greptile_comment\s*-->[\s\S]*?(?:<!--\s*\/greptile_comment\s*-->|$)/gi,
   /<!--\s*This is an auto-generated comment\b[^>]*-->[\s\S]*?(?:<!--\s*end of auto-generated comment\b[^>]*-->|$)/gi,
+  /<!--\s*codesmith:footer\s*-->[\s\S]*?(?:<!--\s*\/codesmith:footer\s*-->|$)/gi,
 ];
+const CODE_SPAN = /^ {0,3}(`{3,})[^`\n]*$[\s\S]*?(?:^ {0,3}\1|(?![\s\S]))|^ {0,3}(~{3,}).*$[\s\S]*?(?:^ {0,3}\2|(?![\s\S]))|(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?(?<!`)\3(?!`)/gm;
 const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[^\S\n]+#(\d+)/gim;
-const GATED_WORKFLOWS = ["ios.yml", "android.yml", "linux-engine-fixtures.yml", "rust.yml", "gpui.yml", "engine-series.yml"];
+const GATED_WORKFLOWS = [
+  "mobile-core.yml",
+  "arch.yml",
+  "perf-gate.yml",
+  "linux.yml",
+  "linux-engine-fixtures.yml",
+  "windows.yml",
+  "rust.yml",
+  "gpui.yml",
+  "kani.yml",
+  "engine-series.yml",
+  "checks.yml",
+  "conventions.yml",
+  "windows-engine-inputs.yml",
+  "engine-ci.yml",
+  "verus.yml",
+];
 const GATE_JOB = "gate";
+const GATE_JOB_BY_WORKFLOW = { "engine-ci.yml": "vouch" };
 const ROUTE_JOB = "route";
-const NOT_BUILD_JOBS = [GATE_JOB, ROUTE_JOB];
+const NOT_BUILD_JOBS = [GATE_JOB, ROUTE_JOB, ...Object.values(GATE_JOB_BY_WORKFLOW)];
 const TRUSTED_STATUSES = ["bot", "team", "collaborator", "vouched"];
 const WRITE_PERMISSIONS = ["admin", "write"];
 const COLLABORATOR_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -72,6 +88,10 @@ const SWEEP_WRITE_INTERVAL_MS = 1000;
 const RUN_SETTLE_INTERVAL_MS = 15000;
 const RUN_SETTLE_ATTEMPTS = 6;
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
+
+function gateJobOf(workflow) {
+  return GATE_JOB_BY_WORKFLOW[workflow] || GATE_JOB;
+}
 
 function loadRepoFiles(root = REPO_ROOT) {
   const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
@@ -83,7 +103,6 @@ function loadRepoFiles(root = REPO_ROOT) {
     overLimitNote: read(".github/vouch/pr-over-limit.md"),
     takenNote: read(".github/vouch/issue-taken.md"),
     takenPullNote: read(".github/vouch/issue-taken-pull.md"),
-    takeNotABugNote: read(".github/vouch/issue-take-not-a-bug.md"),
     takeOverLimitNote: read(".github/vouch/issue-take-over-limit.md"),
   };
 }
@@ -163,7 +182,7 @@ function authorsWords(body) {
 }
 
 function hasMedia(body) {
-  const text = authorsWords(body);
+  const text = authorsWords(String(body || "").replace(CODE_SPAN, ""));
   return MEDIA_PATTERNS.some((pattern) => pattern.test(text));
 }
 
@@ -197,12 +216,6 @@ function isConflicting({ mergeable, labels }) {
 
 function hasFailedCheck(checks) {
   return (checks || []).some((check) => FAILED_CHECK_CONCLUSIONS.includes(String(check.conclusion || "").toLowerCase()));
-}
-
-function closesABug(linkedIssues) {
-  return (linkedIssues || []).some((issue) =>
-    (issue.labels || []).some((name) => String(name).toLowerCase() === BUG_LABEL),
-  );
 }
 
 function createdSinceClaims(createdAt) {
@@ -253,7 +266,6 @@ function takeDecision({ login, tier, issue, held = 0 }) {
   const holder = issueHolder(issue);
   if (holder && !holdsIssue(holder, login)) return { outcome: "taken", holder };
   if ((issue.assignees || []).some((assignee) => sameLogin(assignee, login))) return { outcome: "kept" };
-  if (tier === "outsider" && !closesABug([issue])) return { outcome: "not-a-bug" };
   if (tier === "outsider" && held >= OPEN_PR_LIMIT) return { outcome: "at-limit" };
   return { outcome: "assign" };
 }
@@ -297,7 +309,6 @@ function ruleLabels(pull) {
   if (String(pull.state || "").toLowerCase() !== "open" || !createdSinceRules(pull.createdAt)) return null;
   const outsider = pull.tier === "outsider";
   const wanted = new Set();
-  if (outsider && !closesABug(pull.linkedIssues)) wanted.add(NOT_A_BUG_FIX);
   if (outsider && (pull.position || 1) > OPEN_PR_LIMIT) wanted.add(OVER_LIMIT);
   if (createdSinceClaims(pull.createdAt) && claimedByOthers(pull.linkedIssues, pull.login)) wanted.add(ALREADY_CLAIMED);
   const conflicting = isConflicting(pull);
@@ -307,7 +318,6 @@ function ruleLabels(pull) {
     hasMedia(pull.body) &&
     !(pull.reviewThreads || []).some((thread) => !thread.resolved && thread.startedByBot) &&
     !conflicting &&
-    !wanted.has(NOT_A_BUG_FIX) &&
     !wanted.has(OVER_LIMIT) &&
     !wanted.has(ALREADY_CLAIMED) &&
     !hasFailedCheck(pull.checks);
@@ -317,12 +327,8 @@ function ruleLabels(pull) {
 
 function bugFixStatus(tier, rules) {
   if (!rules) return null;
-  if (tier === "outsider" && rules.includes(NOT_A_BUG_FIX)) {
-    return { state: "failure", description: BUG_FIX_DESCRIPTIONS.failure };
-  }
-  if (tier === "outsider") return { state: "success", description: BUG_FIX_DESCRIPTIONS.outsider };
-  if (tier === "trusted") return { state: "success", description: BUG_FIX_DESCRIPTIONS.trusted };
-  return null;
+  if (!RULED_TIERS.includes(tier)) return null;
+  return { state: "success", description: BUG_FIX_DESCRIPTION };
 }
 
 function labelNames(item) {
@@ -520,7 +526,7 @@ function runBelongsTo(pr) {
     run.head_repository.full_name === headRepository;
 }
 
-async function newestRun(session, workflow, pr, { waitForCompletion }) {
+async function runsNewestFirst(session, workflow, pr, { waitForCompletion }) {
   const { github, repo } = session;
   for (let attempt = 1; ; attempt += 1) {
     const { data } = await github.rest.actions.listWorkflowRuns({
@@ -530,11 +536,35 @@ async function newestRun(session, workflow, pr, { waitForCompletion }) {
       head_sha: pr.head.sha,
       per_page: 100,
     });
-    const newest = data.workflow_runs.find(runBelongsTo(pr)) || null;
-    const settled = !newest || newest.status === "completed";
-    if (settled || !waitForCompletion || attempt === RUN_SETTLE_ATTEMPTS) return newest;
+    const runs = data.workflow_runs.filter(runBelongsTo(pr)).sort((a, b) => b.id - a.id);
+    const settled = !runs.length || runs[0].status === "completed";
+    if (settled || !waitForCompletion || attempt === RUN_SETTLE_ATTEMPTS) return runs;
     await session.settle();
   }
+}
+
+async function skippedBuildRun(session, workflow, pr, { waitForCompletion }) {
+  const { github, repo } = session;
+  const gateJob = gateJobOf(workflow);
+  for (const run of await runsNewestFirst(session, workflow, pr, { waitForCompletion })) {
+    if (run.status !== "completed") return null;
+    if (run.conclusion === "skipped") continue;
+    if (run.conclusion !== "success") return null;
+    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+      ...repo,
+      run_id: run.id,
+      filter: "latest",
+      per_page: 100,
+    });
+    if (jobs.length > 0 && jobs.every((job) => job.conclusion === "skipped")) continue;
+    const buildJobs = jobs.filter((job) => !NOT_BUILD_JOBS.includes(job.name));
+    const gateSkippedTheBuild =
+      jobs.some((job) => job.name === gateJob && job.conclusion === "success") &&
+      buildJobs.length > 0 &&
+      buildJobs.every((job) => job.conclusion === "skipped");
+    return gateSkippedTheBuild ? run : null;
+  }
+  return null;
 }
 
 async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {}) {
@@ -543,24 +573,14 @@ async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {
   const started = [];
   if (!headSha) return started;
   for (const workflow of GATED_WORKFLOWS) {
-    const newest = await newestRun(session, workflow, pr, { waitForCompletion });
-    if (!newest || newest.status !== "completed" || newest.conclusion !== "success") continue;
-    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-      ...repo,
-      run_id: newest.id,
-      filter: "latest",
-      per_page: 100,
-    });
-    const gateSkippedTheBuild =
-      jobs.some((job) => job.name === GATE_JOB && job.conclusion === "success") &&
-      jobs.some((job) => !NOT_BUILD_JOBS.includes(job.name) && job.conclusion === "skipped");
-    if (!gateSkippedTheBuild) continue;
+    const run = await skippedBuildRun(session, workflow, pr, { waitForCompletion });
+    if (!run) continue;
     try {
-      await write(session, () => github.rest.actions.reRunWorkflow({ ...repo, run_id: newest.id }));
-      started.push({ workflow, runId: newest.id, number: pr.number });
-      core.info(`Re-ran ${workflow} run ${newest.id} for #${pr.number}`);
+      await write(session, () => github.rest.actions.reRunWorkflow({ ...repo, run_id: run.id }));
+      started.push({ workflow, runId: run.id, number: pr.number });
+      core.info(`Re-ran ${workflow} run ${run.id} for #${pr.number}`);
     } catch (error) {
-      core.warning(`Could not re-run ${workflow} run ${newest.id} for #${pr.number}: ${error.message}`);
+      core.warning(`Could not re-run ${workflow} run ${run.id} for #${pr.number}: ${error.message}`);
     }
   }
   return started;
@@ -612,7 +632,7 @@ fragment RulePull on PullRequest {
                 status
                 conclusion
                 startedAt
-                checkSuite { app { slug } workflowRun { workflow { name } } }
+                checkSuite { app { slug } workflowRun { event workflow { name } } }
               }
               ... on StatusContext { context state createdAt }
             }
@@ -701,6 +721,12 @@ mutation VouchMinimize($id: ID!, $classifier: ReportedContentClassifiers!) {
   minimizeComment(input: { subjectId: $id, classifier: $classifier }) { minimizedComment { isMinimized } }
 }`;
 
+const RETIRED_CHECK_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
+const LAND_GATE_CHECK = "Land gate";
+const LAND_WORKFLOW = "Land";
+const DRAFT_RUN = " (draft)";
+const ACTIONS_APP = "github-actions";
+
 function nodesOf(connection) {
   return (connection && connection.nodes) || [];
 }
@@ -715,7 +741,8 @@ function latestChecks(checks) {
   const startedAt = (check) => (check.startedAt ? Date.parse(check.startedAt) : Infinity);
   for (const check of checks) {
     const held = newest.get(check.key);
-    if (!held || startedAt(check) >= startedAt(held)) newest.set(check.key, check);
+    const replaces = !held || (Boolean(held.draft) === Boolean(check.draft) ? startedAt(check) >= startedAt(held) : Boolean(held.draft));
+    if (replaces) newest.set(check.key, check);
   }
   return [...newest.values()].map(({ name, conclusion }) => ({ name, conclusion }));
 }
@@ -723,8 +750,14 @@ function latestChecks(checks) {
 function rollupChecks(commit) {
   const contexts = nodesOf(commit && commit.statusCheckRollup && commit.statusCheckRollup.contexts);
   const ownStatus = (node) => node.__typename === "StatusContext" && node.context === BUG_FIX_STATUS_CONTEXT;
+  const retired = (node) => {
+    const run = node.__typename === "CheckRun" && node.checkSuite && node.checkSuite.workflowRun;
+    return Boolean(run && run.workflow && RETIRED_CHECK_WORKFLOWS.get(run.workflow.name) === run.event);
+  };
+  const byActions = (node) => node.__typename === "CheckRun" && Boolean(node.checkSuite && node.checkSuite.app && node.checkSuite.app.slug === ACTIONS_APP);
+  const landVerdict = (node) => byActions(node) && (node.name === LAND_GATE_CHECK || Boolean(node.checkSuite.workflowRun && node.checkSuite.workflowRun.workflow && node.checkSuite.workflowRun.workflow.name === LAND_WORKFLOW));
   return latestChecks(
-    contexts.filter((node) => !ownStatus(node)).map((node) => {
+    contexts.filter((node) => !ownStatus(node) && !retired(node) && !landVerdict(node)).map((node) => {
       if (node.__typename === "StatusContext") {
         return { key: `status:${node.context}`, name: node.context, conclusion: node.state, startedAt: node.createdAt };
       }
@@ -732,7 +765,8 @@ function rollupChecks(commit) {
       const workflow = suite.workflowRun && suite.workflowRun.workflow ? suite.workflowRun.workflow.name : null;
       const source = workflow || (suite.app ? suite.app.slug : "");
       return {
-        key: `check:${source}/${node.name}`,
+        key: `check:${source}/${node.name.endsWith(DRAFT_RUN) ? node.name.slice(0, -DRAFT_RUN.length) : node.name}`,
+        draft: node.name.endsWith(DRAFT_RUN),
         name: node.name,
         conclusion: node.status === "COMPLETED" ? node.conclusion : null,
         startedAt: node.startedAt,
@@ -937,14 +971,36 @@ function statusDiffers(current, wanted) {
   return current.state !== wanted.state || current.description !== wanted.description || current.targetUrl !== wanted.target_url;
 }
 
+function carriesRetiredLabel(labels) {
+  return RETIRED_RULE_LABELS.some((name) => labels.includes(name));
+}
+
+function hasRetiredLeftovers(facts) {
+  return carriesRetiredLabel(facts.labels) || Boolean(facts.currentStatus && facts.currentStatus.state !== "success");
+}
+
+function planRetiredCleanup(session, facts, tier) {
+  if (!hasRetiredLeftovers(facts)) return null;
+  const remove = RETIRED_RULE_LABELS.filter((name) => facts.labels.includes(name));
+  const failedStatus = Boolean(facts.currentStatus) && facts.currentStatus.state !== "success" && Boolean(facts.headSha);
+  const wantedStatus = failedStatus
+    ? { state: "success", description: BUG_FIX_DESCRIPTION, target_url: contributingUrl(session, facts.defaultBranch), context: BUG_FIX_STATUS_CONTEXT }
+    : null;
+  if (!remove.length && !wantedStatus) return null;
+  const present = MANAGED_RULE_LABELS.filter((name) => facts.labels.includes(name));
+  const to = present.filter((name) => !remove.includes(name));
+  const change = { number: facts.number, login: facts.login, tier, from: present, to, add: [], remove, status: wantedStatus ? wantedStatus.state : null, note: false };
+  return { facts, change, add: [], remove, note: false, wantedStatus };
+}
+
 async function planRules(session, facts, around) {
   if (facts.state !== "open" || !createdSinceRules(facts.createdAt)) return null;
   const tier = await tierOf(session, facts.login, facts.association);
-  if (!RULED_TIERS.includes(tier)) return null;
+  if (!RULED_TIERS.includes(tier)) return tier === "denounced" ? null : planRetiredCleanup(session, facts, tier);
   const position = tier === "outsider" ? await positionOf(session, facts, around) : 1;
   const linkedIssues = await linkedIssuesOf(session, facts);
   const wanted = ruleLabels({ ...facts, tier, position, linkedIssues });
-  const present = RULE_LABELS.filter((name) => facts.labels.includes(name));
+  const present = MANAGED_RULE_LABELS.filter((name) => facts.labels.includes(name));
   const add = wanted.filter((name) => !present.includes(name));
   const remove = present.filter((name) => !wanted.includes(name));
   const status = bugFixStatus(tier, wanted);
@@ -1005,7 +1061,10 @@ async function applyRules(session, given, { dryRun = false, around = {}, readAga
 async function evaluatePullRules(session, number, options = {}) {
   const facts = await readRulePull(session, number);
   if (!facts || facts.state !== "open" || !createdSinceRules(facts.createdAt)) return null;
-  if (!RULED_TIERS.includes(await tierOf(session, facts.login, facts.association))) return null;
+  const tier = await tierOf(session, facts.login, facts.association);
+  if (!RULED_TIERS.includes(tier)) {
+    return tier !== "denounced" && hasRetiredLeftovers(facts) ? applyRules(session, facts, options) : null;
+  }
   await settleMergeable(session, [facts]);
   return applyRules(session, facts, options);
 }
@@ -1022,7 +1081,8 @@ async function evaluateAuthorRules(session, pull, { closed }) {
     if (change) changes.push(change);
   };
   const tier = login ? await tierOf(session, login, pull.author_association) : null;
-  if (!closed && createdSinceRules(pull.created_at) && RULED_TIERS.includes(tier || "outsider")) await evaluate(pull.number);
+  const leftover = tier !== "denounced" && carriesRetiredLabel(labelNames(pull));
+  if (!closed && createdSinceRules(pull.created_at) && (RULED_TIERS.includes(tier || "outsider") || leftover)) await evaluate(pull.number);
   if (tier === "outsider") {
     const others = (await openPullsOf(session)).filter(
       (other) =>
@@ -1098,7 +1158,6 @@ function refusalNote(session, decision, login) {
     const holder = { holder: decision.holder.logins[0], pull: decision.holder.pull };
     return fillTemplate(decision.holder.pull ? files.takenPullNote : files.takenNote, { ...values, ...holder });
   }
-  if (decision.outcome === "not-a-bug") return fillTemplate(files.takeNotABugNote, values);
   if (decision.outcome === "at-limit") return fillTemplate(files.takeOverLimitNote, values);
   return null;
 }
@@ -1357,7 +1416,8 @@ async function run(args) {
   if (eventName === "pull_request_target" && PULL_RULE_ACTIONS.includes(action)) {
     const pull = payload.pull_request;
     if (pull.state !== "open" || !createdSinceRules(pull.created_at)) return null;
-    if (!RULED_TIERS.includes(await tierOf(session, loginOf(pull), pull.author_association))) return null;
+    const tier = await tierOf(session, loginOf(pull), pull.author_association);
+    if (!RULED_TIERS.includes(tier) && (tier === "denounced" || !carriesRetiredLabel(labelNames(pull)))) return null;
     return evaluatePullRules(session, pull.number);
   }
   if (eventName === "issues" && (action === "opened" || action === "reopened")) {
@@ -1429,11 +1489,14 @@ async function gate(args) {
 }
 
 module.exports = {
+  rollupChecks,
+  DRAFT_RUN,
   TRUSTED,
   UNVOUCHED,
   DENOUNCED,
   RUN_CI,
   GATED_WORKFLOWS,
+  gateJobOf,
   LABEL_SPECS,
   NOT_A_BUG_FIX,
   OVER_LIMIT,
@@ -1442,11 +1505,14 @@ module.exports = {
   READY,
   INCOMPLETE,
   RULE_LABELS,
+  RETIRED_RULE_LABELS,
   RULES_START,
   CLAIMS_START,
   CLAIM_QUIET_DAYS,
   OPEN_PR_LIMIT,
   BUG_FIX_STATUS_CONTEXT,
+  LAND_GATE_CHECK,
+  LAND_WORKFLOW,
   loadRepoFiles,
   parseVouchedList,
   listStatus,

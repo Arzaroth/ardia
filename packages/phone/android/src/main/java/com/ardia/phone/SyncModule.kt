@@ -5,8 +5,17 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import com.ardia.sync.ConnectResult
+import com.ardia.sync.DriveAccessRequired
+import com.ardia.sync.GoogleDriveAuthorization
+import com.ardia.sync.SyncFiles
+import com.ardia.sync.SyncFolderLocation
 import com.ardia.sync.SyncController
+import com.ardia.sync.SyncState
+import com.ardia.sync.SyncSnapshot
+import com.ardia.sync.SyncedDevice
 import com.ardia.sync.SyncFolderPick
+import com.ardia.sync.core.SyncStorageUnavailable
+import com.google.android.gms.auth.api.identity.AuthorizationResult
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
@@ -26,6 +35,7 @@ import kotlinx.coroutines.launch
 class SyncModule : Module() {
     private var scope: CoroutineScope? = null
     private var picking: ((String?) -> Unit)? = null
+    private var authorizingDrive: ((AuthorizationResult?) -> Unit)? = null
 
     private val context: Context get() = appContext.reactContext ?: throw CodedException("ERR_NO_CONTEXT", "The app context is gone", null)
 
@@ -49,6 +59,7 @@ class SyncModule : Module() {
         )
     }
 
+    @Volatile private var previousSelectionSequence = 0
     private var watched: SyncController? = null
     private var route: SyncEventRoute? = null
 
@@ -85,6 +96,7 @@ class SyncModule : Module() {
             scope?.cancel()
             scope = null
             watched = null
+            authorizingDrive = null
         }
 
         OnActivityEntersForeground {
@@ -95,7 +107,15 @@ class SyncModule : Module() {
             PhoneSync.enteredBackground()
         }
 
-        OnActivityResult { _, payload ->
+        OnActivityResult { activity, payload ->
+            if (payload.requestCode == DRIVE_AUTH_REQUEST) {
+                val done = authorizingDrive ?: return@OnActivityResult
+                val result = payload.data?.takeIf { payload.resultCode == Activity.RESULT_OK }?.let {
+                    runCatching { GoogleDriveAuthorization.forApp(context).finish(activity, it) }.getOrNull()
+                }
+                done(result)
+                return@OnActivityResult
+            }
             if (payload.requestCode != PICK_FOLDER_REQUEST) return@OnActivityResult
             val done = picking ?: return@OnActivityResult
             picking = null
@@ -106,7 +126,7 @@ class SyncModule : Module() {
 
         AsyncFunction("view") { ->
             val sync = controller
-            SyncPayloads.view(sync.snapshot.value, sync.state.value.selectedProfileId, sync.receivers.value, PhoneSync.pins.waiting(sync.snapshot.value))
+            viewPayload(sync.snapshot.value, sync.state.value, sync.receivers.value)
         }
 
         AsyncFunction("incoming") { -> controller.incoming.value.map(SyncPayloads::received) }
@@ -144,6 +164,12 @@ class SyncModule : Module() {
             }
         }.runOnQueue(Queues.MAIN)
 
+        Function("offersGoogleDrive") { -> PhoneLab.isOn }
+
+        AsyncFunction("useGoogleDrive") { phrase: String?, promise: Promise ->
+            requestDrive(phrase, promise)
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("stopSyncing") Coroutine { ->
             controller.stopSyncing()
             PhoneSync.pins.clear()
@@ -157,14 +183,19 @@ class SyncModule : Module() {
 
         AsyncFunction("setDeviceName") { name: String -> controller.setDeviceName(name) }
 
-        AsyncFunction("selectProfile") { profileSyncId: String? -> controller.selectProfile(profileSyncId) }
+        AsyncFunction("selectProfile") { profileSyncId: String?, sequence: Int? -> controller.selectProfile(profileSyncId, sequence) }
 
         AsyncFunction("receivers") { profileSyncId: String? -> controller.receivers(profileSyncId).map(SyncPayloads::device) }
 
-        AsyncFunction("send") Coroutine { url: String, title: String, deviceId: String, profileSyncId: String?, fromPrivateTab: Boolean ->
+        AsyncFunction("send") Coroutine { url: String, title: String, deviceId: String, profileSyncId: String?, fromPrivateTab: Boolean, key: String? ->
             val sync = controller
             val target = sync.snapshot.value.devices.firstOrNull { it.id == deviceId } ?: return@Coroutine false
-            sync.send(url, title, target, profileSyncId, fromPrivateTab = fromPrivateTab)
+            val sendKey = key?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
+            sync.send(url, title, target, profileSyncId, key = sendKey, fromPrivateTab = fromPrivateTab)
+        }
+
+        AsyncFunction("sendState") Coroutine { key: String ->
+            controller.sendState(key)
         }
 
         AsyncFunction("pinToMac") Coroutine { url: String, title: String, profileSyncId: String?, fromPrivateTab: Boolean ->
@@ -197,8 +228,13 @@ class SyncModule : Module() {
         AsyncFunction("inboxApplied") { ids: List<Double> -> PhoneSync.inbox(context).applied(ids.map { it.toLong() }.toSet()) }
     }
 
+    private fun viewPayload(snapshot: SyncSnapshot, state: SyncState, receivers: List<SyncedDevice>) =
+        SyncPayloads.view(snapshot, state.selectedProfileId, receivers, PhoneSync.pins.waiting(snapshot)) +
+            ("selectionSequence" to maxOf(previousSelectionSequence, state.selectionSequence))
+
     private fun watch(sync: SyncController) {
         scope?.cancel()
+        previousSelectionSequence = maxOf(previousSelectionSequence, watched?.state?.value?.selectionSequence ?: 0)
         watched = sync
         val events = route ?: return
         val inbox = PhoneSync.inbox(context)
@@ -215,7 +251,7 @@ class SyncModule : Module() {
         }
         running.launch {
             combine(sync.snapshot, sync.state, sync.receivers, PhoneSync.pins.pending) { snapshot, state, receivers, _ ->
-                SyncPayloads.view(snapshot, state.selectedProfileId, receivers, PhoneSync.pins.waiting(snapshot))
+                viewPayload(snapshot, state, receivers)
             }.distinctUntilChanged()
                 .collect { events.emit(mapOf("name" to "sync.view", "view" to it)) }
         }
@@ -233,9 +269,83 @@ class SyncModule : Module() {
             }
         }
 
+    private fun requestDrive(phrase: String?, promise: Promise) {
+        if (!GoogleDriveAuthorization.configured) {
+            promise.resolve(driveProblem("Google Drive sign-in isn’t configured in this build."))
+            return
+        }
+        val activity = appContext.currentActivity
+        if (activity == null || picking != null || authorizingDrive != null) {
+            promise.resolve(SyncPayloads.connect(ConnectResult.Busy))
+            return
+        }
+        val app = context.applicationContext
+        val authorization = GoogleDriveAuthorization.forApp(app)
+        val window = UsageConsent.window(app)
+        val finish: (AuthorizationResult?) -> Unit = finish@{ result ->
+            authorizingDrive = null
+            if (result == null) {
+                promise.resolve(SyncPayloads.connect(null))
+                return@finish
+            }
+            appContext.backgroundCoroutineScope.launch {
+                val active = SyncFiles(java.io.File(app.noBackupFilesDir, "Sync")).loadMeta()
+                val expected = if (active.enabled) (active.folder as? SyncFolderLocation.Drive)?.account else null
+                try {
+                    val account = authorization.verify(result, expected)
+                    val pick = SyncFolderPick.Drive(account)
+                    val connected = if (phrase == null) controller.changeFolder(pick) else controller.connect(phrase, pick)
+                    val payload = when (connected) {
+                        ConnectResult.Connected -> {
+                            PendingCounts.add(app, PendingCounts.SYNC_DRIVE_CONNECTED, window)
+                            SyncPayloads.connect(connected)
+                        }
+                        ConnectResult.Mismatch -> driveProblem("This recovery phrase doesn’t match the Google Drive sync data. Check the phrase and Google account on your Mac.")
+                        ConnectResult.NoSyncData -> driveProblem("There’s no sync data in this Google account yet. Set up Google Drive sync on your Mac first.")
+                        ConnectResult.FolderUnavailable -> driveProblem("Google Drive couldn’t be reached. Check your connection and try again.")
+                        else -> SyncPayloads.connect(connected)
+                    }
+                    if (connected != ConnectResult.Connected && expected != account) authorization.disconnect(account)
+                    promise.resolve(payload)
+                } catch (error: DriveAccessRequired) {
+                    promise.resolve(driveProblem("Choose the Google account you originally used for sync."))
+                } catch (error: SyncStorageUnavailable) {
+                    promise.resolve(driveProblem("Google Drive couldn’t be reached. Check your connection and try again."))
+                } catch (error: Exception) {
+                    promise.resolve(driveProblem("Google Drive sign-in couldn’t finish. Try again."))
+                }
+            }
+        }
+        authorizingDrive = finish
+        authorization.begin(activity).addOnSuccessListener { result ->
+            if (authorizingDrive !== finish) return@addOnSuccessListener
+            val resolution = result.pendingIntent
+            if (!result.hasResolution() && resolution == null) {
+                finish(result)
+            } else if (resolution != null) {
+                try {
+                    activity.startIntentSenderForResult(resolution.intentSender, DRIVE_AUTH_REQUEST, null, 0, 0, 0)
+                } catch (error: android.content.IntentSender.SendIntentException) {
+                    authorizingDrive = null
+                    promise.resolve(driveProblem("Google Drive sign-in couldn’t open. Try again."))
+                }
+            } else {
+                authorizingDrive = null
+                promise.resolve(driveProblem("Google Drive sign-in couldn’t open. Try again."))
+            }
+        }.addOnFailureListener {
+            if (authorizingDrive === finish) {
+                authorizingDrive = null
+                promise.resolve(driveProblem("Google Drive sign-in couldn’t open. Try again."))
+            }
+        }
+    }
+
+    private fun driveProblem(message: String) = mapOf("result" to "driveUnavailable", "problem" to message)
+
     private fun requestTree(onBusy: () -> Unit, onMissing: () -> Unit = { onBusy() }, picked: (String?) -> Unit) {
         val activity = appContext.currentActivity
-        if (activity == null || picking != null) {
+        if (activity == null || picking != null || authorizingDrive != null) {
             onBusy()
             return
         }
@@ -252,6 +362,7 @@ class SyncModule : Module() {
 
     companion object {
         private const val PICK_FOLDER_REQUEST = 47_202
+        private const val DRIVE_AUTH_REQUEST = 47_203
         private const val AGE_REFRESH_MILLIS = 60_000L
     }
 }

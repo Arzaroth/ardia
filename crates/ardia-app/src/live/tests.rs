@@ -53,27 +53,27 @@ fn hub_with(
 #[test]
 fn connect_create_refresh_and_open_an_item() {
     let dir = tempfile::tempdir().expect("dir");
-    let store = Arc::new(BrowserStore::in_memory(
-        ardia_state::BrowserState::from_session(
-            ardia_state::persistence::session::SessionData::fresh(
-                ardia_state::persistence::session::LoadOptions::default(),
-            ),
-            1_795_000_000_000,
-        ),
+    let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("live"),
     ));
     let window = store
         .dispatch(Action::OpenWindow {
             kind: WindowKind::Main,
             profile: None,
-            url: None,
+            url: Some("https://notes.test/".into()),
             frame: None,
         })
-        .ok()
-        .and_then(|o| o.window);
-    let Some(window) = window else {
-        return;
-    };
+        .expect("open a window")
+        .window
+        .expect("window id");
+    let regular = store
+        .snapshot()
+        .active_tab(window.as_str())
+        .expect("the regular tab")
+        .id
+        .clone();
+    let recent =
+        || ardia_ui::sidebar::tab_switcher::recent_tab_ids(&store.snapshot(), window.as_str(), 0);
     let hub = hub_with(dir.path(), github_stub(), Some(Arc::clone(&store)));
     hub.connect(LiveSourceId::Github, " tok ", None, None)
         .expect("connected");
@@ -89,8 +89,9 @@ fn connect_create_refresh_and_open_an_item() {
     let live = hub.snapshot();
     assert_eq!(live.items[&folder].len(), 1);
     assert_eq!(hub.status_text(&folder), "Updated just now");
+    assert_eq!(recent(), std::slice::from_ref(&regular));
     hub.command(LiveCommand::OpenItem {
-        window,
+        window: window.clone(),
         folder: folder.clone(),
         item: "github:PR_1".into(),
         background: false,
@@ -101,6 +102,7 @@ fn connect_create_refresh_and_open_an_item() {
         .values()
         .find(|t| t.live_item.is_some())
         .expect("a live tab");
+    assert_eq!(recent(), [tab.id.clone(), regular]);
     assert_eq!(
         tab.pinned_url.as_deref(),
         Some("https://github.com/a/b/pull/1")
@@ -114,6 +116,169 @@ fn connect_create_refresh_and_open_an_item() {
             .all(|t| t.live_item.is_none())
     );
     let _ = NewTab::default();
+}
+
+#[test]
+fn a_query_leaves_pull_requests_out_of_refreshes_until_it_matches_them() {
+    let dir = tempfile::tempdir().expect("dir");
+    let transport = github_stub();
+    let hub = hub_with(dir.path(), Arc::clone(&transport), None);
+    hub.connect(LiveSourceId::Github, "tok", None, None)
+        .expect("connected");
+    let folder = hub.update(false, |s| {
+        s.create_folder(
+            "lf-query".into(),
+            "default",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            1,
+        )
+    });
+    let listed = || hub.snapshot().items.get(&folder).map_or(0, Vec::len);
+    let unread = || {
+        hub.snapshot()
+            .unread
+            .get(&folder)
+            .cloned()
+            .unwrap_or_default()
+    };
+    hub.update(false, |s| s.set_query(&folder, "-org:a"));
+    hub.refresh_folder(&folder, true);
+    assert_eq!(listed(), 0);
+    let (tx, rx) = channel();
+    *hub.jobs.lock() = Some(tx);
+    let ask = |query: &str| {
+        let calls = transport.calls.lock().len();
+        hub.command(LiveCommand::SetQuery {
+            folder: folder.clone(),
+            query: query.into(),
+        });
+        assert!(
+            !rx.try_iter()
+                .any(|job| matches!(job.get(), Job::Refresh { .. }))
+        );
+        assert_eq!(transport.calls.lock().len(), calls);
+    };
+    ask("");
+    assert_eq!(listed(), 1);
+    assert_eq!(unread(), vec!["github:PR_1".to_owned()]);
+    ask("-org:a");
+    assert_eq!(listed(), 0);
+    let revision = hub.revision();
+    ask("-org:a");
+    ask("  -org:a  ");
+    assert_eq!(hub.revision(), revision);
+    ask("org:a draft:false");
+    assert_eq!(listed(), 1);
+    hub.refresh_folder(&folder, true);
+    assert_eq!(listed(), 1);
+    assert!(unread().is_empty());
+    ask("-org:a");
+    hub.refresh_folder(&folder, true);
+    let live = hub.snapshot();
+    assert_eq!(listed(), 0);
+    assert!(live.unread.get(&folder).is_none_or(Vec::is_empty));
+    assert!(live.completed.get(&folder).is_none_or(Vec::is_empty));
+    ask("");
+    assert_eq!(listed(), 1);
+    assert!(unread().is_empty());
+}
+
+#[test]
+fn a_query_set_while_a_pull_request_resolves_keeps_its_tab_from_completing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{OnceLock, Weak};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("live"),
+    ));
+    let Some(window) = store
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .ok()
+        .and_then(|o| o.window)
+    else {
+        return;
+    };
+    let merged = Arc::new(AtomicBool::new(false));
+    let slot: Arc<OnceLock<Weak<LiveHub>>> = Arc::new(OnceLock::new());
+    let pr = |state: &str| json!({"id": "PR_1", "state": state, "number": 1, "title": "One", "url": "https://github.com/a/b/pull/1", "isDraft": false, "updatedAt": "2026-01-01T00:00:00Z", "headRefName": "h", "baseRefName": "main", "mergeable": "MERGEABLE", "repository": {"nameWithOwner": "a/b"}, "author": {"login": "me"}, "comments": {"totalCount": 0}, "commits": {"nodes": []}});
+    let transport = {
+        let merged = Arc::clone(&merged);
+        let slot = Arc::clone(&slot);
+        StubTransport::new(Box::new(move |_, _, body| {
+            let body: Value = serde_json::from_slice(body.unwrap_or_default()).unwrap_or_default();
+            let query = body["query"].as_str().unwrap_or_default();
+            let gone = merged.load(Ordering::Acquire);
+            if query.contains("viewer") {
+                reply(
+                    200,
+                    json!({"data": {"viewer": {"login": "octo", "name": "Octo", "avatarUrl": "a"}}}),
+                )
+            } else if query.contains("LiveFolderSearch") || query.contains("LiveFolderDirect") {
+                let q = body["variables"]["q"].as_str().unwrap_or_default();
+                let nodes = if !gone && q.contains("author:@me") {
+                    json!([{"id": "PR_1", "updatedAt": "t"}])
+                } else {
+                    json!([])
+                };
+                reply(200, json!({"data": {"search": {"nodes": nodes}}}))
+            } else if gone {
+                if let Some(hub) = slot.get().and_then(Weak::upgrade) {
+                    hub.update(true, |s| {
+                        let folders: Vec<String> = s.folders.keys().cloned().collect();
+                        for folder in folders {
+                            s.set_query(&folder, "-org:a");
+                        }
+                    });
+                }
+                reply(200, json!({"data": {"nodes": [pr("MERGED")]}}))
+            } else {
+                reply(200, json!({"data": {"nodes": [pr("OPEN")]}}))
+            }
+        }))
+    };
+    let hub = hub_with(dir.path(), transport, Some(Arc::clone(&store)));
+    let _ = slot.set(Arc::downgrade(&hub));
+    hub.connect(LiveSourceId::Github, "tok", None, None)
+        .expect("connected");
+    hub.command(LiveCommand::CreateFolder {
+        window: window.clone(),
+        kind: LiveFolderKind::PullRequests,
+        sources: None,
+        name: None,
+    });
+    let folder = hub.snapshot().folder_order[0].clone();
+    hub.refresh_folder(&folder, true);
+    hub.command(LiveCommand::OpenItem {
+        window,
+        folder: folder.clone(),
+        item: "github:PR_1".into(),
+        background: false,
+    });
+    let completed = || {
+        store
+            .snapshot()
+            .tabs
+            .values()
+            .find_map(|t| t.live_item.as_ref().map(|l| l.completed))
+    };
+    assert_eq!(completed(), Some(false));
+    merged.store(true, Ordering::Release);
+    hub.refresh_folder(&folder, true);
+    assert_eq!(hub.snapshot().folders[&folder].query, "-org:a");
+    assert!(
+        hub.snapshot()
+            .completed
+            .get(&folder)
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(completed(), Some(false));
 }
 
 #[test]
@@ -302,15 +467,9 @@ fn a_scheduled_save_runs_under_the_consent_of_the_change_that_scheduled_it() {
 }
 
 #[test]
-fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
+fn the_google_sign_in_takes_its_code_from_the_loopback_listener_not_the_tab() {
     let dir = tempfile::tempdir().expect("dir");
-    let store = Arc::new(BrowserStore::in_memory(
-        ardia_state::BrowserState::from_session(
-            ardia_state::persistence::session::SessionData::fresh(
-                ardia_state::persistence::session::LoadOptions::default(),
-            ),
-            1_795_000_000_000,
-        ),
+    let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch("live"),
     ));
     let window = store
@@ -326,7 +485,7 @@ fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
     let transport = StubTransport::new(Box::new(|_, _, _| {
         reply(400, json!({"error": "invalid_grant"}))
     }));
-    let hub = hub_with(dir.path(), transport, Some(Arc::clone(&store)));
+    let hub = hub_with(dir.path(), transport.clone(), Some(Arc::clone(&store)));
     let signing_in = {
         let hub = Arc::clone(&hub);
         std::thread::spawn(move || {
@@ -356,19 +515,25 @@ fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
         );
         std::thread::yield_now();
     };
-    let redirect = format!(
-        "{}?state={state}&code=4/secret-code",
-        super::oauth::GOOGLE_REDIRECT
+    let mut browser =
+        std::net::TcpStream::connect(super::oauth::GOOGLE_LISTEN).expect("the sign-in listens");
+    browser
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("read timeout");
+    std::io::Write::write_all(
+        &mut browser,
+        format!(
+            "GET /ardia-oauth?state={state}&code=4/secret-code HTTP/1.1\r\nHost: 127.0.0.1:53682\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .expect("the redirect is sent");
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut browser, &mut answer).expect("the listener answers");
+    assert!(
+        answer.starts_with("HTTP/1.1 204 "),
+        "the redirect is answered with nothing to commit: {answer}"
     );
-    store
-        .dispatch(Action::UpdatePage {
-            tab: tab.clone(),
-            update: ardia_state::PageUpdate {
-                url: Some(redirect),
-                ..Default::default()
-            },
-        })
-        .expect("redirect lands");
     let _ = signing_in.join().expect("sign-in thread");
     let state = store.snapshot();
     assert!(state.tab(tab.as_str()).is_none(), "the sign-in tab closes");
@@ -380,29 +545,12 @@ fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
             .all(|closed| !closed.tab.url.contains("secret-code")),
         "the redirect carrying the code isn't kept in Recently Closed"
     );
-}
-
-#[test]
-fn google_redirect_match_requires_path_boundary() {
-    assert!(super::oauth::is_google_redirect(
-        super::oauth::GOOGLE_REDIRECT
-    ));
-    assert!(super::oauth::is_google_redirect(&format!(
-        "{}?code=abc&state=123",
-        super::oauth::GOOGLE_REDIRECT
-    )));
-    assert!(super::oauth::is_google_redirect(&format!(
-        "{}#frag",
-        super::oauth::GOOGLE_REDIRECT
-    )));
-    assert!(!super::oauth::is_google_redirect(&format!(
-        "{}-extra?code=abc",
-        super::oauth::GOOGLE_REDIRECT
-    )));
-    assert!(!super::oauth::is_google_redirect(&format!(
-        "{}/other?code=abc",
-        super::oauth::GOOGLE_REDIRECT
-    )));
+    assert!(
+        transport.calls.lock().iter().any(|(_, _, _, body)| body
+            .as_deref()
+            .is_some_and(|body| String::from_utf8_lossy(body).contains("secret-code"))),
+        "the code reaches the token exchange"
+    );
 }
 
 #[test]
@@ -744,4 +892,321 @@ fn cancelled_device_code_start_does_not_overwrite_client_id_or_supersede_newer_c
     assert_eq!(err.kind, LiveErrorKind::SignedOut);
     assert_eq!(hub.snapshot().config.github_client_id, "");
     assert_eq!(hub.secrets.get("mock:github").as_deref(), Some("ghp_newer"));
+}
+
+type SessionReply = Box<dyn Fn(&str) -> Result<Value, LiveError> + Send + Sync>;
+
+struct MockSessionRunner {
+    calls: Mutex<Vec<String>>,
+    reply: SessionReply,
+}
+
+impl session::SessionPageRunner for MockSessionRunner {
+    fn run_session_page(
+        &self,
+        profile_id: &str,
+        _url: &str,
+        _script: &str,
+    ) -> Result<Value, LiveError> {
+        self.calls.lock().push(profile_id.to_owned());
+        (self.reply)(profile_id)
+    }
+}
+
+fn session_pr(id: &str, number: u64, title: &str) -> Value {
+    json!({
+        "id": id,
+        "number": number,
+        "title": title,
+        "url": format!("https://github.com/org/repo/pull/{number}"),
+        "repo": "org/repo",
+        "author": "octo",
+        "updatedAt": "2026-11-14T10:00:00+00:00",
+        "draft": false,
+        "comments": 3,
+        "category": null,
+        "labels": [{ "name": "bug", "color": "ff0000" }]
+    })
+}
+
+#[test]
+fn github_session_fetches_per_profile_and_shares_within_same_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = StubTransport::new(Box::new(|_, _, _| reply(500, json!({}))));
+    let hub = hub_with(dir.path(), transport, None);
+    let runner = Arc::new(MockSessionRunner {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(|profile| {
+            let pr = if profile == "work" {
+                session_pr("PR_work_1", 10, "Work PR")
+            } else {
+                session_pr("PR_personal_1", 20, "Personal PR")
+            };
+            Ok(json!({
+                "signedOut": false,
+                "login": profile,
+                "authored": [pr],
+                "reviewRequested": [],
+                "deferred": [],
+                "conflicts": []
+            }))
+        }),
+    });
+    hub.set_session_runner(runner.clone());
+
+    let work_a = hub.update(false, |s| {
+        s.create_folder(
+            "work-a".into(),
+            "work",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            1,
+        )
+    });
+    let work_b = hub.update(false, |s| {
+        s.create_folder(
+            "work-b".into(),
+            "work",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            2,
+        )
+    });
+    let personal = hub.update(false, |s| {
+        s.create_folder(
+            "personal".into(),
+            "personal",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            3,
+        )
+    });
+
+    hub.refresh_folders(vec![work_a.clone(), work_b.clone(), personal.clone()], true);
+
+    let snap = hub.snapshot();
+    assert_eq!(snap.items[&work_a].len(), 1);
+    assert_eq!(snap.items[&work_a][0].id, "github:PR_work_1");
+    assert_eq!(snap.items[&work_b].len(), 1);
+    assert_eq!(snap.items[&work_b][0].id, "github:PR_work_1");
+    assert_eq!(snap.items[&personal].len(), 1);
+    assert_eq!(snap.items[&personal][0].id, "github:PR_personal_1");
+    assert_eq!(
+        *runner.calls.lock(),
+        vec!["work".to_owned(), "personal".to_owned()]
+    );
+}
+
+#[test]
+fn github_session_transient_error_preserves_existing_items_and_does_not_sign_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = StubTransport::new(Box::new(|_, _, _| reply(500, json!({}))));
+    let hub = hub_with(dir.path(), transport, None);
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_flag = Arc::clone(&fail);
+    let runner = Arc::new(MockSessionRunner {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(move |_| {
+            if fail_flag.load(std::sync::atomic::Ordering::Acquire) {
+                Ok(json!({
+                    "signedOut": false,
+                    "login": "octo",
+                    "error": "HTTP 503",
+                    "authored": [],
+                    "reviewRequested": []
+                }))
+            } else {
+                Ok(json!({
+                    "signedOut": false,
+                    "login": "octo",
+                    "authored": [session_pr("PR_1", 1, "Keep me")],
+                    "reviewRequested": [],
+                    "deferred": [],
+                    "conflicts": []
+                }))
+            }
+        }),
+    });
+    hub.set_session_runner(runner);
+
+    let folder = hub.update(false, |s| {
+        s.create_folder(
+            "f1".into(),
+            "default",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            1,
+        )
+    });
+
+    hub.refresh_folder(&folder, true);
+    assert_eq!(hub.snapshot().items[&folder].len(), 1);
+
+    fail.store(true, std::sync::atomic::Ordering::Release);
+    hub.refresh_folder(&folder, true);
+    let snap = hub.snapshot();
+    assert_eq!(snap.items[&folder].len(), 1);
+    assert_eq!(snap.items[&folder][0].id, "github:PR_1");
+    let err = snap.status[&folder].error.as_ref().expect("error recorded");
+    assert_eq!(err.kind, LiveErrorKind::Other);
+}
+
+#[test]
+fn github_session_signed_out_reports_signed_out_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = StubTransport::new(Box::new(|_, _, _| reply(500, json!({}))));
+    let hub = hub_with(dir.path(), transport, None);
+    let runner = Arc::new(MockSessionRunner {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(|_| Ok(json!({ "signedOut": true }))),
+    });
+    hub.set_session_runner(runner);
+
+    let folder = hub.update(false, |s| {
+        s.create_folder(
+            "f1".into(),
+            "default",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            1,
+        )
+    });
+
+    hub.refresh_folder(&folder, true);
+    let snap = hub.snapshot();
+    let err = snap.status[&folder]
+        .error
+        .as_ref()
+        .expect("signed out error");
+    assert_eq!(err.kind, LiveErrorKind::SignedOut);
+    let retry_at = hub.next_auto_at.lock().get(&folder).copied().unwrap_or(0);
+    assert_ne!(retry_at, i64::MAX);
+}
+
+#[test]
+fn github_session_page_error_keeps_the_signed_in_status() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = StubTransport::new(Box::new(|_, _, _| reply(500, json!({}))));
+    let hub = hub_with(dir.path(), transport, None);
+    let runner = Arc::new(MockSessionRunner {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(|_| {
+            Ok(json!({
+                "signedOut": false,
+                "login": "octo",
+                "error": "HTTP 500",
+                "authored": [session_pr("bad", 1, "Broken")],
+                "reviewRequested": []
+            }))
+        }),
+    });
+    hub.set_session_runner(runner);
+
+    hub.update(false, |s| s.record_github_session("default", None));
+    hub.check_github_session("default");
+    let status = hub
+        .snapshot()
+        .github_sessions
+        .get("default")
+        .cloned()
+        .expect("login survives a page error");
+    assert_eq!(
+        status,
+        ardia_state::live::GithubSessionStatus::SignedIn {
+            login: "octo".to_owned()
+        }
+    );
+}
+
+#[test]
+fn github_session_runner_error_records_check_failed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = StubTransport::new(Box::new(|_, _, _| reply(500, json!({}))));
+    let hub = hub_with(dir.path(), transport, None);
+    let runner = Arc::new(MockSessionRunner {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(|_| Err(LiveError::new(LiveErrorKind::Network, "offline"))),
+    });
+    hub.set_session_runner(runner);
+
+    hub.check_github_session("default");
+    assert_eq!(
+        hub.snapshot().github_sessions.get("default"),
+        Some(&ardia_state::live::GithubSessionStatus::CheckFailed {
+            message: "offline".to_owned()
+        })
+    );
+
+    hub.command(LiveCommand::CheckGithubSession {
+        profile: "default".to_owned(),
+    });
+    assert!(!hub.snapshot().github_sessions.contains_key("default"));
+}
+
+fn connected_notion(hub: &LiveHub) {
+    assert!(hub.store_account_secret(LiveSourceId::Notion, "secret_notion"));
+    hub.update(true, |s| {
+        s.set_account(
+            LiveSourceId::Notion,
+            Some(sources::account("Team", None, None, 1)),
+        )
+    });
+}
+
+#[test]
+fn disconnecting_a_source_from_the_ui_thread_leaves_the_keychain_to_a_worker() {
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.set_main_runner(Arc::new(|work| {
+        let _ = work;
+    }));
+    connected_notion(&hub);
+    let keychain_busy = hub.account_writes.lock();
+    let (returned, answered) = std::sync::mpsc::channel();
+    let ui = Arc::clone(&hub);
+    let ui_thread = std::thread::spawn(move || {
+        ui.command(LiveCommand::Disconnect {
+            source: LiveSourceId::Notion,
+        });
+        let _ = returned.send(());
+    });
+    assert!(
+        answered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok(),
+        "the command returns while the keychain is busy"
+    );
+    assert!(
+        hub.secrets.get("mock:notion").is_some(),
+        "the command returns before the keychain is touched"
+    );
+    drop(keychain_busy);
+    ui_thread.join().expect("the UI caller returns");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while hub.secrets.get("mock:notion").is_some()
+        || hub.snapshot().accounts.contains_key(&LiveSourceId::Notion)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker disconnects"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_disconnect_that_lands_after_a_newer_connect_keeps_the_newer_sign_in() {
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    connected_notion(&hub);
+    let clicked = hub.begin_account_write(LiveSourceId::Notion);
+    assert!(hub.store_account_secret(LiveSourceId::Notion, "secret_newer"));
+    assert!(!hub.disconnect_account_at(LiveSourceId::Notion, clicked));
+    assert_eq!(
+        hub.secrets.get("mock:notion").as_deref(),
+        Some("secret_newer")
+    );
+    let clicked = hub.begin_account_write(LiveSourceId::Notion);
+    assert!(hub.disconnect_account_at(LiveSourceId::Notion, clicked));
+    assert!(hub.secrets.get("mock:notion").is_none());
 }

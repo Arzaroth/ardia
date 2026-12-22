@@ -8,8 +8,9 @@ use std::process::ExitCode;
 
 use ardia_crypto::Backend;
 use ardia_update_core::{
-    verify_linux_update, verify_windows_update, Package, PackageKind, UpdateError, Version, WindowsCpu,
-    MAX_MANIFEST_BYTES, MAX_WINDOWS_BUILD, MAX_WINDOWS_MANIFEST_BYTES, PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES,
+    verify_linux_update_for, verify_windows_update, Channel, Package, PackageKind, UpdateCpu, UpdateError, Version,
+    WindowsCpu, MAX_MANIFEST_BYTES, MAX_WINDOWS_BUILD, MAX_WINDOWS_MANIFEST_BYTES, PUBLIC_KEY_BYTES, SHA256_BYTES,
+    SIGNATURE_BYTES,
 };
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -43,8 +44,10 @@ Checks a signed Ardia update manifest and package with ardia-update-core.
   --installed <V>          Linux: the version installed now
   --kind <kind>            Linux: deb, tarball or appimage
   --published-under <url>  Windows: allowed installer URL prefix
-  --cpu <cpu>              Windows: x64 or arm64
+  --cpu <cpu>              x64 or arm64 (Linux defaults to x64)
   --current-build <n>      Windows: installed build number (0 to accept any build >= 1)
+  --channel <channel>      stable refuses a nightly manifest; nightly (the default)
+                           takes both
 
 Paths are absolute and never followed through a symbolic link or reparse point.
 The last line on stdout is \"ok ...\" (exit 0) or \"failed <reason>\" (exit 1;
@@ -124,6 +127,8 @@ struct Request {
     version: String,
     installed: String,
     kind: PackageKind,
+    cpu: UpdateCpu,
+    channel: Channel,
     package: Option<PathBuf>,
 }
 
@@ -135,6 +140,7 @@ struct WindowsRequest {
     published_under: String,
     cpu: WindowsCpu,
     current_build: u64,
+    channel: Channel,
     package: Option<PathBuf>,
 }
 
@@ -227,6 +233,8 @@ fn parse_request(mut args: impl Iterator<Item = OsString>, with_package: bool) -
     let mut version = None;
     let mut installed = None;
     let mut kind = None;
+    let mut cpu = None;
+    let mut channel = None;
     let mut package = None;
     while let Some(flag) = args.next() {
         let flag = text(flag, "a flag")?;
@@ -237,6 +245,8 @@ fn parse_request(mut args: impl Iterator<Item = OsString>, with_package: bool) -
             "--version" => &mut version,
             "--installed" => &mut installed,
             "--kind" => &mut kind,
+            "--cpu" => &mut cpu,
+            "--channel" => &mut channel,
             "--package" if with_package => &mut package,
             _ => return Err(refuse(Reason::Usage, "unknown flag")),
         };
@@ -258,12 +268,21 @@ fn parse_request(mut args: impl Iterator<Item = OsString>, with_package: bool) -
         signature: absolute_path(required(signature, "--signature")?, "--signature")?,
         version: required(version, "--version")?,
         installed: required(installed, "--installed")?,
+        cpu: UpdateCpu::from_name(cpu.as_deref().unwrap_or("x64"))
+            .ok_or_else(|| refuse(Reason::Usage, "--cpu is x64 or arm64"))?,
         kind: PackageKind::from_name(&kind)
             .ok_or_else(|| refuse(Reason::Usage, "--kind is deb, tarball or appimage"))?,
+        channel: parse_channel(channel)?,
         package: match (with_package, package) {
             (true, value) => Some(absolute_path(required(value, "--package")?, "--package")?),
             (false, _) => None,
         },
+    })
+}
+
+fn parse_channel(channel: Option<String>) -> Result<Channel, Refusal> {
+    channel.map_or(Ok(Channel::Nightly), |name| {
+        Channel::from_name(&name).ok_or_else(|| refuse(Reason::Usage, "--channel is stable or nightly"))
     })
 }
 
@@ -277,6 +296,7 @@ fn parse_windows_request(
     let mut published_under = None;
     let mut cpu = None;
     let mut current_build = None;
+    let mut channel = None;
     let mut package = None;
     while let Some(flag) = args.next() {
         let flag = text(flag, "a flag")?;
@@ -287,6 +307,7 @@ fn parse_windows_request(
             "--published-under" => &mut published_under,
             "--cpu" => &mut cpu,
             "--current-build" => &mut current_build,
+            "--channel" => &mut channel,
             "--package" if with_package => &mut package,
             _ => return Err(refuse(Reason::Usage, "unknown flag")),
         };
@@ -310,6 +331,7 @@ fn parse_windows_request(
         published_under: required(published_under, "--published-under")?,
         cpu: WindowsCpu::from_name(&cpu).ok_or_else(|| refuse(Reason::Usage, "--cpu is x64 or arm64"))?,
         current_build,
+        channel: parse_channel(channel)?,
         package: match (with_package, package) {
             (true, value) => Some(absolute_path(required(value, "--package")?, "--package")?),
             (false, _) => None,
@@ -419,13 +441,14 @@ fn verify(request: &Request) -> Result<Package, Refusal> {
         "signature",
         Reason::Signature,
     )?;
-    verify_linux_update::<Backend>(
+    verify_linux_update_for::<Backend>(
         &key,
         &manifest,
         &signature,
         &request.version,
         &request.installed,
-        request.kind,
+        (request.cpu, request.kind),
+        request.channel,
     )
     .map_err(|error| {
         let message = match error {
@@ -434,9 +457,8 @@ fn verify(request: &Request) -> Result<Package, Refusal> {
             UpdateError::Kind => format!("the manifest has no {} package", request.kind.name()),
             UpdateError::TooLarge => "the manifest is too large".to_owned(),
             UpdateError::Version => "the manifest's version is malformed".to_owned(),
-            UpdateError::Manifest | UpdateError::Channel => {
-                "the manifest isn't a canonical format 1 manifest for this version".to_owned()
-            }
+            UpdateError::Channel => "the manifest is a nightly and this install takes stable only".to_owned(),
+            UpdateError::Manifest => "the manifest isn't a canonical format 1 manifest for this version".to_owned(),
         };
         refuse(Reason::of_update(error), message)
     })
@@ -463,6 +485,7 @@ fn verify_windows(request: &WindowsRequest) -> Result<VerifiedWindows, Refusal> 
         &request.published_under,
         request.cpu,
         request.current_build,
+        request.channel,
     )
     .map_err(|error| {
         let message = match error {
@@ -471,9 +494,8 @@ fn verify_windows(request: &WindowsRequest) -> Result<VerifiedWindows, Refusal> 
             UpdateError::Kind => format!("the manifest has no {} installer", request.cpu.name()),
             UpdateError::TooLarge => "the manifest is too large".to_owned(),
             UpdateError::Version => "the build number is invalid".to_owned(),
-            UpdateError::Manifest | UpdateError::Channel => {
-                "the manifest isn't a valid Windows update manifest".to_owned()
-            }
+            UpdateError::Channel => "the manifest is a nightly and this install takes stable only".to_owned(),
+            UpdateError::Manifest => "the manifest isn't a valid Windows update manifest".to_owned(),
         };
         refuse(Reason::of_update(error), message)
     })?;
@@ -541,7 +563,7 @@ fn run(args: Vec<OsString>) -> Result<String, Refusal> {
             }
             Ok(format!(
                 "ok {} {} {}",
-                package.kind.package_name(&request.version),
+                package.kind.package_name_for(&request.version, request.cpu),
                 hex(&package.sha256),
                 package.size
             ))

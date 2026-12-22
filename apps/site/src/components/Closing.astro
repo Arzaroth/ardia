@@ -21,17 +21,16 @@ const brewCommands = [
 <section class="closing paint edge dark" data-paint="night" aria-labelledby="closing-title" data-shot="closing">
   <div class="wrap closing-grid">
     <div class="closing-copy">
-      <p class="label kicker">Same engine as Chrome</p>
-      <h2 class="poster" id="closing-title" data-reveal>Better <br />view.</h2>
+      <h2 class="poster" id="closing-title" data-reveal>Get <br />Ardia.</h2>
       <p class="lede" data-reveal style="--i: 1">
-        Make Ardia your default. <span class="not-pc">It’s one drag into Applications.</span><span class="windows-only"
-          >Installs per user, no admin prompt.</span
-        ><span class="linux-only">One tarball, one install script.</span>
+        Free and open source. <span class="not-phone not-pc">Drag Ardia into Applications to install it.</span><span class="windows-only"
+          >Install it for your Windows account.</span
+        ><span class="linux-only">Unpack the archive and run the install script.</span>
       </p>
       <SendToMac location="closing" />
       <div class="cta" data-reveal style="--i: 2">
         <DownloadButton label={`Download ${VERSION}`} meta="DMG" location="closing" class="not-phone not-pc sun-btn" />
-        <DownloadButton label="Nightly" meta="Wet paint" location="closing" class="not-phone not-pc" nightly />
+        <DownloadButton label="Nightly" meta="Preview" location="closing" class="not-phone not-pc" nightly />
         <DownloadButton location="closing" platform="windows-x64" class="sun-btn" />
         <DownloadButton location="closing" platform="windows-arm64" class="sun-btn" />
         <DownloadButton location="closing" platform="linux" class="sun-btn" />
@@ -51,7 +50,7 @@ const brewCommands = [
               <button
                 class="brew-copy"
                 type="button"
-                data-liquid-glass="dark"
+                data-frost="control"
                 data-brew-copy={entry.command}
                 aria-label={`Copy ${entry.label} install command`}
               >
@@ -189,7 +188,6 @@ const brewCommands = [
     padding: 0 12px;
     border: 0;
     border-radius: 9px;
-    background: rgb(239 232 220 / 0.09);
     box-shadow: inset 0 0 0 1px rgb(239 232 220 / 0.22);
     color: var(--ink);
     font-family: var(--sans);
@@ -202,10 +200,6 @@ const brewCommands = [
       color 120ms var(--ease-out),
       background-color 120ms var(--ease-out),
       transform 120ms var(--ease-out);
-  }
-  .brew-copy[data-lg-ready] {
-    background: transparent;
-    box-shadow: 0 4px 12px rgb(5 8 18 / 0.2);
   }
   .brew-copy:hover,
   .brew-copy:focus-visible {
@@ -265,12 +259,22 @@ const brewCommands = [
     filter: blur(15px);
     translate: 0 22px;
   }
+  .hills-shade::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: #141c38;
+    -webkit-mask: var(--shade) 0 0 / 100% 100% no-repeat;
+    mask: var(--shade) 0 0 / 100% 100% no-repeat;
+    opacity: 0;
+    pointer-events: none;
+  }
   .closing-stage :global(.hills) {
     position: relative;
     display: block;
     width: 100%;
     height: auto;
-    filter: brightness(0.82) saturate(0.85);
+    filter: brightness(0.88) saturate(0.88);
   }
   @supports (animation-timeline: view()) {
     @media (prefers-reduced-motion: no-preference) {
@@ -279,7 +283,7 @@ const brewCommands = [
         animation-timeline: view();
         animation-range: cover 20% cover 85%;
       }
-      .closing-stage :global(.hills) {
+      .hills-shade::after {
         animation: dim linear both;
         animation-timeline: view();
         animation-range: cover 20% cover 85%;
@@ -296,10 +300,10 @@ const brewCommands = [
   }
   @keyframes dim {
     from {
-      filter: brightness(1) saturate(1) hue-rotate(0deg);
+      opacity: 0;
     }
     to {
-      filter: brightness(0.56) saturate(0.7) hue-rotate(10deg);
+      opacity: 0.42;
     }
   }
   @media (max-width: 1120px) {

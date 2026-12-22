@@ -9,12 +9,15 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/task/bind_post_task.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/media_session.h"
@@ -53,11 +56,8 @@ bool MayShowNotification(content::RenderFrameHost& frame) {
                  &frame) == blink::mojom::PermissionStatus::GRANTED;
 }
 
-bool MayRequestDisplayMedia(content::RenderFrameHost& frame) {
-  return frame.IsFeatureEnabled(
-             network::mojom::PermissionsPolicyFeature::kDisplayCapture) &&
-         frame.HasTransientUserActivation();
-}
+constexpr base::TimeDelta kDisplayMediaGestureLifespan = base::Seconds(30);
+constexpr size_t kMaxDisplayMediaGestures = 16;
 
 mojo::AssociatedRemote<mojom::ACPage> PageOf(content::RenderFrameHost* frame) {
   mojo::AssociatedRemote<mojom::ACPage> page;
@@ -87,7 +87,8 @@ PageChannel::PageChannel(content::WebContents* contents)
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<PageChannel>(*contents),
       receivers_(contents, this),
-      main_document_at_(base::TimeTicks::Now()) {
+      main_document_at_(base::TimeTicks::Now()),
+      gestures_(kDisplayMediaGestureLifespan, kMaxDisplayMediaGestures) {
   contents->ForEachRenderFrameHost(
       [&](content::RenderFrameHost* frame) { FrameDocumentChanged(frame); });
 }
@@ -131,6 +132,7 @@ void PageChannel::PrimaryMainFrameRenderProcessGone(
 
 void PageChannel::PrimaryPageChanged(content::Page& page) {
   MainDocumentChanged();
+  gestures_.Clear();
   main_page_.reset();
   held_.clear();
   held_bytes_ = 0;
@@ -222,11 +224,85 @@ void PageChannel::Post(const std::string& kind, const std::string& json) {
     return;
   }
   if (kind == "displayMedia" && !MayRequestDisplayMedia(frame)) {
+    RefuseDisplayMedia(frame, json);
     return;
   }
   if (!Deliver(frame, kind, json)) {
     Hold(frame, kind, json);
   }
+}
+
+bool PageChannel::MayRequestDisplayMedia(content::RenderFrameHost& frame) {
+  if (!frame.IsFeatureEnabled(
+          network::mojom::PermissionsPolicyFeature::kDisplayCapture)) {
+    return false;
+  }
+  if (frame.HasTransientUserActivation()) {
+    return true;
+  }
+  const url::Origin& origin = frame.GetLastCommittedOrigin();
+  const base::TimeTicks now = base::TimeTicks::Now();
+  if (GestureAllows(origin, now)) {
+    return true;
+  }
+  content::WebContents* opener =
+      GetWebContents().GetFirstWebContentsInLiveOriginalOpenerChain();
+  PageChannel* opener_channel =
+      opener ? PageChannel::FromWebContents(opener) : nullptr;
+  return opener_channel && opener_channel->GestureAllows(origin, now);
+}
+
+void PageChannel::RefuseDisplayMedia(content::RenderFrameHost& frame,
+                                     const std::string& json) {
+  std::optional<base::DictValue> request =
+      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  std::optional<int> id = request ? request->FindInt("id") : std::nullopt;
+  if (!id) {
+    return;
+  }
+  std::optional<std::string> reply = base::WriteJson(base::DictValue()
+                                                         .Set("id", *id)
+                                                         .Set("sourceId", base::Value())
+                                                         .Set("audio", false));
+  if (reply) {
+    CallFrame(FrameId(&frame), "displayMedia", *reply);
+  }
+}
+
+void PageChannel::NoteGesture(const url::Origin& origin, base::TimeTicks at) {
+  gestures_.Note(origin, at);
+}
+
+bool PageChannel::GestureAllows(const url::Origin& origin,
+                                base::TimeTicks now) const {
+  return gestures_.Allows(origin, now);
+}
+
+void PageChannel::FrameReceivedUserActivation(content::RenderFrameHost* frame) {
+  if (!frame || !commits_pending_.empty() || !frame->IsActive() ||
+      !frame->GetPage().IsPrimary()) {
+    return;
+  }
+  const url::Origin& origin = frame->GetLastCommittedOrigin();
+  if (origin.opaque()) {
+    return;
+  }
+  const base::TimeTicks now = base::TimeTicks::Now();
+  NoteGesture(origin, now);
+  if (content::WebContents* opener =
+          GetWebContents().GetFirstWebContentsInLiveOriginalOpenerChain()) {
+    PageChannel::GetOrCreate(opener)->NoteGesture(origin, now);
+  }
+}
+
+void PageChannel::NotePageScript(const blink::DocumentToken& document,
+                                 int32_t script_id) {
+  content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
+  if (frame.GetParentOrOuterDocument() || !frame.IsActive() ||
+      !content::ArdiaIsCurrentDocument(&frame, document.value())) {
+    return;
+  }
+  ardia::SetDocumentPageScriptId(&frame, script_id);
 }
 
 bool PageChannel::Deliver(content::RenderFrameHost& frame,

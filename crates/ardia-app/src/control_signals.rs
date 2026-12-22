@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::json;
+
+use crate::control_scope::{ControlScope, PerScope};
+use crate::coordinator::AppCoordinator;
+use crate::platform::control_signals as platform;
 
 const UNKNOWN: u8 = 0;
 const ACTIVE: u8 = 1;
@@ -11,10 +16,88 @@ const INACTIVE: u8 = 2;
 
 static APP_ACTIVE: AtomicU8 = AtomicU8::new(UNKNOWN);
 static ASLEEP: AtomicBool = AtomicBool::new(false);
+static WAKE_HOOKS: PerScope<Vec<Weak<AppCoordinator>>> = PerScope::new();
+
+impl AppCoordinator {
+    pub fn on_system_wake(self: &Arc<Self>) {
+        if self.is_shutting_down() {
+            return;
+        }
+        if let Some(clean_up) = self.auto_clean_up.get() {
+            clean_up.on_system_wake();
+        }
+        crate::gpu_access::on_system_wake(self);
+        let _ = self.ensure_control_socket();
+        let scope = self.control_socket_scope();
+        self.post(move |coordinator| {
+            scope.run(|| {
+                coordinator.reconcile_control_status();
+                coordinator.wake_user_scripts();
+            });
+        });
+    }
+}
+
+pub fn register_wake(coordinator: &Arc<AppCoordinator>) {
+    WAKE_HOOKS.with(|hooks| {
+        hooks.retain(|weak| weak.strong_count() > 0);
+        let target = Arc::downgrade(coordinator);
+        if !hooks.iter().any(|existing| existing.ptr_eq(&target)) {
+            hooks.push(target);
+        }
+    });
+    start();
+}
+
+fn live_in(hooks: &mut Vec<Weak<AppCoordinator>>) -> Vec<Arc<AppCoordinator>> {
+    let mut live = Vec::new();
+    hooks.retain(|weak| match weak.upgrade() {
+        Some(coordinator) => {
+            live.push(coordinator);
+            true
+        }
+        None => false,
+    });
+    live
+}
+
+pub fn notify_wake_in_scope() {
+    let coordinators = WAKE_HOOKS.with(live_in);
+    for coordinator in coordinators {
+        coordinator.on_system_wake();
+    }
+}
+
+fn live_in_every_scope() -> Vec<(ControlScope, Vec<Arc<AppCoordinator>>)> {
+    WAKE_HOOKS.each_scoped(|scope, hooks| (scope, live_in(hooks)))
+}
+
+pub fn notify_wake_in_every_scope() {
+    for (scope, group) in live_in_every_scope() {
+        scope.run(|| {
+            for coordinator in &group {
+                coordinator.on_system_wake();
+            }
+        });
+    }
+}
+
+fn check_health_in_every_scope() {
+    for (scope, group) in live_in_every_scope() {
+        scope.run(|| {
+            for coordinator in &group {
+                coordinator.check_control_socket_health();
+            }
+        });
+    }
+}
 
 pub fn note_app_active(active: bool) {
     let next = if active { ACTIVE } else { INACTIVE };
     let before = APP_ACTIVE.swap(next, Ordering::AcqRel);
+    if active {
+        check_health_in_every_scope();
+    }
     if before == UNKNOWN || before == next {
         return;
     }
@@ -27,7 +110,11 @@ pub fn note_app_active(active: bool) {
 }
 
 pub fn note_sleep(asleep: bool) {
-    if ASLEEP.swap(asleep, Ordering::AcqRel) == asleep {
+    let changed = ASLEEP.swap(asleep, Ordering::AcqRel) != asleep;
+    if !asleep {
+        notify_wake_in_every_scope();
+    }
+    if !changed {
         return;
     }
     let name = if asleep {
@@ -137,108 +224,6 @@ pub fn watch_user_idle(thresholds: BTreeSet<i64>) {
 
 pub fn start() {
     platform::observe();
-}
-
-#[cfg(target_os = "macos")]
-mod platform {
-    use std::ptr::NonNull;
-    use std::sync::Once;
-
-    use block2::RcBlock;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventSourceSecondsSinceLastEventType(source: i32, event_type: u32) -> f64;
-    }
-
-    const HID_SYSTEM_STATE: i32 = 1;
-    const ANY_INPUT: u32 = u32::MAX;
-
-    pub fn seconds_since_input() -> f64 {
-        let seconds =
-            unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT) };
-        if seconds.is_finite() {
-            seconds.max(0.0)
-        } else {
-            0.0
-        }
-    }
-
-    fn app_active() -> bool {
-        unsafe {
-            let app: Option<Retained<AnyObject>> =
-                msg_send![class!(NSApplication), sharedApplication];
-            app.is_some_and(|app| {
-                let active: Bool = msg_send![&*app, isActive];
-                active.as_bool()
-            })
-        }
-    }
-
-    fn add_observer(center: &AnyObject, name: &str, run: impl Fn() + 'static) {
-        unsafe {
-            let queue: Option<Retained<AnyObject>> = msg_send![class!(NSOperationQueue), mainQueue];
-            let Some(queue) = queue else {
-                return;
-            };
-            let block = RcBlock::new(move |_: NonNull<AnyObject>| run());
-            let name = NSString::from_str(name);
-            let nothing: *const AnyObject = std::ptr::null();
-            let observer: Option<Retained<AnyObject>> = msg_send![
-                center,
-                addObserverForName: &*name,
-                object: nothing,
-                queue: &*queue,
-                usingBlock: &*block
-            ];
-            std::mem::forget(observer);
-            std::mem::forget(block);
-        }
-    }
-
-    pub fn observe() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| unsafe {
-            super::note_app_active(app_active());
-            let center: Option<Retained<AnyObject>> =
-                msg_send![class!(NSNotificationCenter), defaultCenter];
-            if let Some(center) = center {
-                add_observer(&center, "NSApplicationDidBecomeActiveNotification", || {
-                    super::note_app_active(true)
-                });
-                add_observer(&center, "NSApplicationDidResignActiveNotification", || {
-                    super::note_app_active(false)
-                });
-            }
-            let workspace: Option<Retained<AnyObject>> =
-                msg_send![class!(NSWorkspace), sharedWorkspace];
-            let Some(workspace) = workspace else {
-                return;
-            };
-            let center: Option<Retained<AnyObject>> = msg_send![&*workspace, notificationCenter];
-            if let Some(center) = center {
-                add_observer(&center, "NSWorkspaceWillSleepNotification", || {
-                    super::note_sleep(true)
-                });
-                add_observer(&center, "NSWorkspaceDidWakeNotification", || {
-                    super::note_sleep(false)
-                });
-            }
-        });
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod platform {
-    pub fn seconds_since_input() -> f64 {
-        0.0
-    }
-
-    pub fn observe() {}
 }
 
 #[cfg(test)]

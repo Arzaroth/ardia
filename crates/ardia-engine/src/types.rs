@@ -7,6 +7,9 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod tab_offer;
+pub use tab_offer::TabOffer;
+
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {
         #[derive(
@@ -106,21 +109,14 @@ pub struct NativeView {
 
 impl NativeView {
     pub fn borrowed(handle: NativeViewHandle) -> Self {
-        Self {
-            handle,
-            ownership: None,
-        }
+        unsafe { Self::from_parts(handle, None) }
     }
 
-    #[cfg(any(target_os = "macos", test))]
-    pub(crate) unsafe fn adopt_retained(
+    pub(crate) unsafe fn from_parts(
         handle: NativeViewHandle,
-        ownership: ObjectOwnership,
+        ownership: Option<ObjectOwnership>,
     ) -> Self {
-        Self {
-            handle,
-            ownership: (!handle.is_null()).then_some(ownership),
-        }
+        Self { handle, ownership }
     }
 
     pub fn handle(&self) -> NativeViewHandle {
@@ -133,11 +129,6 @@ impl NativeView {
 
     pub fn is_owned(&self) -> bool {
         self.ownership.is_some()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn live_object(&self) -> Option<*mut c_void> {
-        self.ownership.map(|_| self.handle.as_ptr())
     }
 }
 
@@ -177,21 +168,14 @@ pub struct NativeWindow {
 
 impl NativeWindow {
     pub fn borrowed(handle: NativeWindowHandle) -> Self {
-        Self {
-            handle,
-            ownership: None,
-        }
+        unsafe { Self::from_parts(handle, None) }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) unsafe fn adopt_retained(
+    pub(crate) unsafe fn from_parts(
         handle: NativeWindowHandle,
-        ownership: ObjectOwnership,
+        ownership: Option<ObjectOwnership>,
     ) -> Self {
-        Self {
-            handle,
-            ownership: (!handle.is_null()).then_some(ownership),
-        }
+        Self { handle, ownership }
     }
 
     pub fn handle(&self) -> NativeWindowHandle {
@@ -200,11 +184,6 @@ impl NativeWindow {
 
     pub fn is_owned(&self) -> bool {
         self.ownership.is_some()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn live_object(&self) -> Option<*mut c_void> {
-        self.ownership.map(|_| self.handle.as_ptr())
     }
 }
 
@@ -270,6 +249,26 @@ impl Rect {
             .all(|v| v.is_finite())
             && self.width >= 0.0
             && self.height >= 0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageHole {
+    pub frame: Rect,
+    pub radius: f64,
+}
+
+impl PageHole {
+    pub const fn new(frame: Rect, radius: f64) -> Self {
+        Self { frame, radius }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.frame.is_valid()
+            && self.frame.width > 0.0
+            && self.frame.height > 0.0
+            && self.radius.is_finite()
+            && self.radius >= 0.0
     }
 }
 
@@ -429,7 +428,6 @@ impl Modifiers {
     pub const NUMERIC_PAD: Self = Self(1 << 21);
     pub const HELP: Self = Self(1 << 22);
     pub const FUNCTION: Self = Self(1 << 23);
-    pub const DEVICE_INDEPENDENT: Self = Self(0xffff_0000);
     pub const CHORD: Self =
         Self(Self::SHIFT.0 | Self::CONTROL.0 | Self::OPTION.0 | Self::COMMAND.0 | Self::FUNCTION.0);
 
@@ -614,6 +612,16 @@ pub struct OpenTab {
     pub url: String,
     pub profile: EngineProfileId,
     pub foreground: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+}
+
+pub const MAX_CONTAINER_ID_BYTES: usize = 128;
+
+pub fn valid_container_id(container: &str) -> bool {
+    !container.is_empty()
+        && container.len() <= MAX_CONTAINER_ID_BYTES
+        && !container.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -681,6 +689,10 @@ pub struct PasswordPrompt {
 pub const PASSWORD_PROMPT_GENERATION: &str = "generation";
 
 impl PasswordPrompt {
+    pub fn asks_to_save(&self) -> bool {
+        matches!(self.state.as_str(), "save" | "update")
+    }
+
     pub fn generation(&self) -> u64 {
         self.extra
             .get(PASSWORD_PROMPT_GENERATION)
@@ -865,19 +877,6 @@ pub struct PipState {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TabOffer {
-    pub id: String,
-    pub url: String,
-    pub foreground: bool,
-    pub profile: String,
-    pub opener: Option<EngineTabId>,
-    pub wants_window: bool,
-    pub popup: Option<Rect>,
-    pub from_click: bool,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DevToolsLayout {
@@ -985,12 +984,14 @@ pub enum ServiceTopic {
     ExtensionInstalled,
     ExtensionInstallInvalidated,
     ExtensionsAction,
+    ExtensionGrants,
     ExtensionsSync,
     ContentBlockerChanged,
     TabsStrips,
     CliControl,
     CliDevTools,
     EngineCounts,
+    PagePressed,
     Other,
 }
 
@@ -1003,12 +1004,14 @@ impl ServiceEvent {
             "extensionInstalled" => ServiceTopic::ExtensionInstalled,
             "extensionInstallInvalidated" => ServiceTopic::ExtensionInstallInvalidated,
             "extensions.action" => ServiceTopic::ExtensionsAction,
+            "extensions.grants" => ServiceTopic::ExtensionGrants,
             "extensions.sync" => ServiceTopic::ExtensionsSync,
             "contentBlocker.changed" => ServiceTopic::ContentBlockerChanged,
             "tabs.strips" => ServiceTopic::TabsStrips,
             "cliControl" => ServiceTopic::CliControl,
             "cliDevTools" => ServiceTopic::CliDevTools,
             "engine.counts" => ServiceTopic::EngineCounts,
+            "tab.pagePress" => ServiceTopic::PagePressed,
             _ => ServiceTopic::Other,
         }
     }
@@ -1074,6 +1077,27 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Valu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_macos_bridge_reports_every_tab_info_field() {
+        let bridge = include_str!("macos/bridge.mm");
+        let start = bridge
+            .find("NSDictionary *TabInfo(ArdiaCoreTab *tab) {")
+            .expect("the bridge builds TabInfo");
+        let end = start + bridge[start..].find("\n}\n").expect("TabInfo ends");
+        let block = &bridge[start..end];
+        let fields = serde_json::to_value(TabInfo::default()).expect("TabInfo serializes");
+        let missing: Vec<&String> = fields
+            .as_object()
+            .expect("TabInfo is an object")
+            .keys()
+            .filter(|key| !block.contains(&format!("@\"{key}\" :")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the macOS bridge leaves out {missing:?}"
+        );
+    }
 
     #[test]
     fn shift_tab_from_a_page_matches_the_back_tab_shortcut() {

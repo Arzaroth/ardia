@@ -1,26 +1,26 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { copyFile, mkdir, mkdtemp, open, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { inflateSync } from "node:zlib";
 import { basename, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SHELL_PREFIX, closeAllApps, killAllAppsNow, launchArdia, launchArguments, launchEnvironment } from "./lib/ardia.mjs";
 import { connectCdp, evaluate } from "./lib/cdp.mjs";
 import { errorText, js, nonce, until, withDeadline } from "./lib/util.mjs";
-import { selfieKeys } from "./ubo-seed.mjs";
+import { selfieKeys } from "../ubo/seed.mjs";
 
-export const USAGE = `Usage: node scripts/linux/smoke.mjs --package <Ardia-*linux-x64*.tar.xz|.deb|.rpm|.AppImage> --results <dir> [--timeout-ms N] [--keep] [--allow-old-engine]
+export const USAGE = `Usage: node scripts/linux/smoke.mjs --package <Ardia-*linux-<cpu>*.tar.xz|.deb|.rpm|.AppImage> --results <dir> [--cpu x64|arm64] [--timeout-ms N] [--keep] [--allow-old-engine]
 
 Strict smoke gate for a packaged Ardia Linux build. It extracts the tarball into
 a temporary folder, launches ardia/bin/ardia headless (ozone headless, SwiftShader,
 ARDIA_BACKGROUND=1, a throwaway profile and HOME, the sandbox on) without
 --ardia-ui-dir, and checks:
 
-  ldd               lib/ardia/chrome has no unresolved libraries
+  ldd               lib/ardia/ardia has no unresolved libraries
   shell-ui          chrome://ardia/ renders the bundled production UI from lib/ardia/ardia-ui
   bootstrap         the native bootstrap reports appBuild "linux-host"
   native-tab        a native tab loads a local HTTP fixture, visibly, without window.__ardiaHost
@@ -81,7 +81,7 @@ const DESKTOP_ENTRIES = ["ardia.desktop", ...WINDOW_DESKTOP_ENTRIES];
 const STAGED_FILES = [
   { path: "usr/bin/ardia", mode: 0o755 },
   ...DESKTOP_ENTRIES.map((name) => ({ path: `usr/share/applications/${name}`, mode: 0o644 })),
-  { path: "usr/lib/ardia/chrome", mode: 0o755 },
+  { path: "usr/lib/ardia/ardia", mode: 0o755 },
   { path: "usr/lib/ardia/ardia-ui/index.html", mode: 0o644 },
   { path: "usr/share/polkit-1/actions/dev.ardia.linux.policy", mode: 0o644 },
 ];
@@ -137,7 +137,10 @@ export function userScriptSource() {
 }
 export const CLI_INSTALLER = "ardia-cli-install.sh";
 const CLI_DIGEST = "ardia-cli.sha256";
-export const cliTarball = (version) => `ardia-cli-${version}-linux-x64.tar.gz`;
+const DEB_ARCH = { x64: "amd64", arm64: "arm64" };
+const RPM_ARCH = { x64: "x86_64", arm64: "aarch64" };
+export const packageCpu = (path) => (/-linux-arm64(?:[.-]|$)/.test(basename(path ?? "")) ? "arm64" : "x64");
+export const cliTarball = (version, cpu = "x64") => `ardia-cli-${version}-linux-${cpu}.tar.gz`;
 const CLI_VERSION_LINE = /^ardia [0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$/;
 const BRIDGE_DIR = new URL("../../engine/ardiacore-linux/content-blocker/", import.meta.url);
 const DEFAULT_TIMEOUT_MS = 300000;
@@ -150,7 +153,7 @@ export function packageFormat(path) {
   return null;
 }
 
-export function debLayoutProblems(listing, fields) {
+export function debLayoutProblems(listing, fields, cpu = "x64") {
   const problems = [];
   const entries = new Map(listing.split("\n").filter(Boolean).map((line) => {
     const parts = line.split(/\s+/);
@@ -163,6 +166,7 @@ export function debLayoutProblems(listing, fields) {
     else if (!check(entry)) problems.push(`${path} ${message} (${entry.mode} ${entry.owner})`);
   };
   for (const [path, entry] of entries) if (entry.owner !== "root/root") problems.push(`${path} is owned by ${entry.owner}, not root`);
+  expect("./usr/lib/ardia/ardia", (e) => e.mode === "-rwxr-xr-x", "is not 0755");
   expect("./usr/lib/ardia/chrome", (e) => e.mode === "-rwxr-xr-x", "is not 0755");
   expect("./usr/lib/ardia/ardia-launch", (e) => e.mode === "-rwxr-xr-x", "is not 0755");
   expect("./usr/bin/ardia", (e) => e.target === "../lib/ardia/ardia-launch", "is not a link to ../lib/ardia/ardia-launch");
@@ -170,12 +174,13 @@ export function debLayoutProblems(listing, fields) {
   expect("./usr/share/ardia/apparmor/ardia", (e) => e.mode === "-rw-r--r--", "is not 0644");
   for (const name of DESKTOP_ENTRIES) expect(`./usr/share/applications/${name}`, (e) => e.mode === "-rw-r--r--", "is not 0644");
   if (entries.has("./usr/lib/ardia/chrome-sandbox")) expect("./usr/lib/ardia/chrome-sandbox", (e) => e.mode === "-rwsr-xr-x", "is not setuid root 4755");
+  const expectedArch = DEB_ARCH[cpu] ?? "amd64";
   if (fields.Package !== "ardia") problems.push(`the package is called ${fields.Package}, not ardia`);
-  if (fields.Architecture !== "amd64") problems.push(`the architecture is ${fields.Architecture}, not amd64`);
+  if (fields.Architecture !== expectedArch) problems.push(`the architecture is ${fields.Architecture}, not ${expectedArch}`);
   return problems;
 }
 
-export function rpmLayoutProblems(listing, fields) {
+export function rpmLayoutProblems(listing, fields, cpu = "x64") {
   const problems = [];
   const entries = new Map(listing.split("\n").filter(Boolean).map((line) => {
     const parts = line.trim().split(/\s+/);
@@ -188,6 +193,7 @@ export function rpmLayoutProblems(listing, fields) {
     else if (!check(entry)) problems.push(`${path} ${message} (${entry.mode} ${entry.owner})`);
   };
   for (const [path, entry] of entries) if (entry.owner !== "root/root") problems.push(`${path} is owned by ${entry.owner}, not root`);
+  expect("/usr/lib/ardia/ardia", (e) => e.mode === "-rwxr-xr-x", "is not 0755");
   expect("/usr/lib/ardia/chrome", (e) => e.mode === "-rwxr-xr-x", "is not 0755");
   expect("/usr/lib/ardia/ardia-launch", (e) => e.mode === "-rwxr-xr-x", "is not 0755");
   expect("/usr/lib/ardia/chrome-sandbox", (e) => e.mode === "-rwsr-xr-x", "is not setuid root 4755");
@@ -196,8 +202,9 @@ export function rpmLayoutProblems(listing, fields) {
   expect("/usr/share/ardia/apparmor/ardia", (e) => e.mode === "-rw-r--r--", "is not 0644");
   for (const name of DESKTOP_ENTRIES) expect(`/usr/share/applications/${name}`, (e) => e.mode === "-rw-r--r--", "is not 0644");
   expect("/usr/share/licenses/ardia/copyright", (e) => e.mode === "-rw-r--r--", "is not 0644");
+  const expectedArch = RPM_ARCH[cpu] ?? "x86_64";
   if (fields.name !== "ardia") problems.push(`the package is called ${fields.name}, not ardia`);
-  if (fields.arch !== "x86_64") problems.push(`the architecture is ${fields.arch}, not x86_64`);
+  if (fields.arch !== expectedArch) problems.push(`the architecture is ${fields.arch}, not ${expectedArch}`);
   if (!/\/etc\/apparmor\.d\/ardia/.test(fields.scripts ?? "")) problems.push("the scriptlets never install the AppArmor profile");
   const bundled = new Set(fields.bundled ?? []);
   for (const requirement of (fields.requires ?? "").split("\n").map((line) => line.trim()).filter(Boolean)) {
@@ -219,7 +226,11 @@ export function parseArgs(argv) {
     if (arg === "-h" || arg === "--help") options.help = true;
     else if (arg === "--package") options.package = value();
     else if (arg === "--results") options.results = value();
-    else if (arg === "--timeout-ms") {
+    else if (arg === "--cpu") {
+      const cpu = value();
+      if (cpu !== "x64" && cpu !== "arm64") throw new Error(`--cpu must be x64 or arm64, not ${cpu}`);
+      options.cpu = cpu;
+    } else if (arg === "--timeout-ms") {
       const raw = value();
       const parsed = Number(raw);
       if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`--timeout-ms must be a positive integer, not ${raw}`);
@@ -333,10 +344,10 @@ export function modeProblems(entries) {
   return problems;
 }
 
-export function packageStagedFiles({ version = null, cli = false } = {}) {
+export function packageStagedFiles({ version = null, cli = false, cpu = "x64" } = {}) {
   const files = [];
   if (version) files.push({ path: "usr/lib/ardia/VERSION", mode: 0o644 });
-  if (cli && version) files.push({ path: `usr/lib/ardia/cli/${CLI_INSTALLER}`, mode: 0o755 }, { path: `usr/lib/ardia/cli/${cliTarball(version)}`, mode: 0o644 }, { path: `usr/lib/ardia/cli/${CLI_DIGEST}`, mode: 0o644 });
+  if (cli && version) files.push({ path: `usr/lib/ardia/cli/${CLI_INSTALLER}`, mode: 0o755 }, { path: `usr/lib/ardia/cli/${cliTarball(version, cpu)}`, mode: 0o644 }, { path: `usr/lib/ardia/cli/${CLI_DIGEST}`, mode: 0o644 });
   return files;
 }
 
@@ -609,6 +620,7 @@ class Smoke {
     this.assertions = [];
     this.started = new Date().toISOString();
     this.packagePath = resolve(options.package);
+    this.cpu = options.cpu ?? packageCpu(this.packagePath);
     this.results = resolve(options.results);
     this.apps = [];
   }
@@ -670,7 +682,7 @@ class Smoke {
     this.root = { tar: join(into, "ardia"), deb: join(into, "usr"), rpm: join(into, "usr"), appimage: join(into, "squashfs-root") }[this.format];
     this.launcher = { tar: join(this.root, "bin", "ardia"), deb: join(this.root, "bin", "ardia"), rpm: join(this.root, "bin", "ardia"), appimage: join(this.root, "AppRun") }[this.format];
     this.runtime = join(this.root, "lib", "ardia");
-    this.chrome = join(this.runtime, "chrome");
+    this.chrome = join(this.runtime, "ardia");
     for (const path of [this.launcher, this.chrome, join(this.runtime, "ardia-launch"), join(this.runtime, "ardia-ui", "index.html"), ...(this.format === "tar" ? [join(this.root, "install.sh")] : [])]) {
       if (!(await fileInfo(path))?.isFile) throw new Error(`the package has no ${path.slice(into.length + 1)}`);
     }
@@ -852,14 +864,14 @@ class Smoke {
     await writeFile(join(this.results, "install.log"), `${result.stdout}${result.stderr}`);
     if (result.code !== 0) throw new Error(`install.sh --destdir exited ${result.code}: ${result.stderr.slice(-400)}`);
     const entries = [];
-    for (const { path, mode } of [...STAGED_FILES, ...packageStagedFiles({ version: this.version, cli: this.hasCli })]) entries.push({ path, expected: mode, actual: await fileInfo(join(stage, path)) });
+    for (const { path, mode } of [...STAGED_FILES, ...packageStagedFiles({ version: this.version, cli: this.hasCli, cpu: this.cpu })]) entries.push({ path, expected: mode, actual: await fileInfo(join(stage, path)) });
     const problems = modeProblems(entries);
     if (this.version) {
       const staged = (await readFile(join(stage, "usr/lib/ardia/VERSION"), "utf8").catch(() => "")).trim();
       if (staged !== this.version) problems.push(`the staged lib/ardia/VERSION reads ${JSON.stringify(staged)}, not ${this.version}`);
     }
     if (this.hasCli && this.version) {
-      const name = cliTarball(this.version);
+      const name = cliTarball(this.version, this.cpu);
       const [staged, packaged] = await Promise.all([readFile(join(stage, "usr/lib/ardia/cli", name)).catch(() => null), readFile(join(this.cliDir, name)).catch(() => null)]);
       if (!staged || !packaged || !staged.equals(packaged)) problems.push(`the staged ${name} differs from the package's`);
     }
@@ -872,9 +884,9 @@ class Smoke {
     const policy = await readFile(join(stage, "usr/share/polkit-1/actions/dev.ardia.linux.policy")).catch(() => null);
     const packaged = await readFile(join(this.root, "share/polkit-1/actions/dev.ardia.linux.policy")).catch(() => null);
     if (!policy || !packaged || !policy.equals(packaged)) problems.push("the staged polkit policy differs from the package's");
-    const chrome = await fileInfo(join(stage, "usr/lib/ardia/chrome"));
+    const chrome = await fileInfo(join(stage, "usr/lib/ardia/ardia"));
     const original = await fileInfo(this.chrome);
-    if (chrome && original && chrome.size !== original.size) problems.push("the staged chrome differs in size from the package's");
+    if (chrome && original && chrome.size !== original.size) problems.push("the staged ardia binary differs in size from the package's");
     const stray = (await readdir(stage)).filter((name) => name !== "usr");
     if (stray.length) problems.push(`install.sh staged outside usr/: ${stray.join(", ")}`);
     if (problems.length) throw Object.assign(new Error(problems.join("; ")), { detail: entries });
@@ -886,7 +898,7 @@ class Smoke {
     if (listing.code !== 0) throw new Error(`dpkg-deb -c exited ${listing.code}: ${listing.stderr.slice(-400)}`);
     const control = await run("dpkg-deb", ["-f", this.packagePath], { timeout: 60000 });
     const fields = Object.fromEntries(control.stdout.split("\n").map((line) => /^([A-Za-z-]+): (.*)$/.exec(line)).filter(Boolean).map((m) => [m[1], m[2]]));
-    const problems = debLayoutProblems(listing.stdout, fields);
+    const problems = debLayoutProblems(listing.stdout, fields, this.cpu);
     if (this.version && fields.Version !== this.version.replace("-", "~")) problems.push(`the .deb version is ${fields.Version}, not ${this.version.replace("-", "~")}`);
     const scripts = join(this.work, "deb-control");
     const extracted = await run("dpkg-deb", ["-e", this.packagePath, scripts], { timeout: 60000 });
@@ -915,7 +927,7 @@ class Smoke {
     const requires = await run("rpm", ["-qpR", this.packagePath], { timeout: 60000 });
     if (requires.code !== 0) throw new Error(`rpm -qpR exited ${requires.code}: ${requires.stderr.slice(-400)}`);
     const bundled = (await readdir(join(this.root, "lib/ardia"))).filter((file) => /\.so(\.\d+)*$/.test(file));
-    const problems = rpmLayoutProblems(listing.stdout, { name, arch, scripts: scripts.stdout, requires: requires.stdout, bundled });
+    const problems = rpmLayoutProblems(listing.stdout, { name, arch, scripts: scripts.stdout, requires: requires.stdout, bundled }, this.cpu);
     if (this.version && version !== this.version.replace("-", "~")) problems.push(`the .rpm version is ${version}, not ${this.version.replace("-", "~")}`);
     const policy = await readFile(join(this.root, "share/polkit-1/actions/dev.ardia.linux.policy"), "utf8").catch(() => "");
     if (!policy.includes("dev.ardia.linux.reauthenticate")) problems.push("the .rpm's polkit policy has no reauthenticate action");
@@ -1009,7 +1021,7 @@ class Smoke {
   async cliInstall() {
     if (!this.hasCli) throw outcome("skip", "no lib/ardia/cli in the package");
     if (!this.version) throw new Error("the package has lib/ardia/cli but no lib/ardia/VERSION");
-    const name = cliTarball(this.version);
+    const name = cliTarball(this.version, this.cpu);
     const tarball = join(this.cliDir, name);
     const installer = join(this.cliDir, CLI_INSTALLER);
     const problems = modeProblems([
@@ -1319,6 +1331,6 @@ async function cli(argv) {
   return ok ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   process.exitCode = await cli(process.argv.slice(2));
 }

@@ -1,6 +1,8 @@
 import { Clock } from "../hlc.ts";
+import { pullSettled } from "../fileHealth.ts";
+import { recoverRemovedOutgoing } from "../outgoing.ts";
 import { syncScope, visible } from "../scope.ts";
-import { emptyScope, type Adapter, type Listing, type LogFile, type ScopeOptions, type ScopeState, type Transport } from "../scopeState.ts";
+import { emptyScope, type Adapter, type LogFile, type ScopeOptions, type ScopeState, type Transport } from "../scopeState.ts";
 import {
   bookmarksAdapter,
   deviceAdapter,
@@ -10,16 +12,17 @@ import {
   HISTORY_WINDOW_MS,
   isWebUrl,
   sendsAdapter,
-  SEND_LIFETIME_MS,
-  DAY_MS,
+  sendDeadline,
   type LocalTab,
   type BookmarkValue,
   type LocalVisit,
   type SendRecord,
 } from "./adapters.ts";
 import { fromLegacyUrl } from "./legacy.ts";
+import { pruneQueuedLogins, queuedLogins } from "./saves.ts";
 import { buildView, dataOwner, defaultProfileId, liveProfiles, type View } from "./view.ts";
-import { host, loaded, save, viewIsNew, type CompanionState } from "./state.ts";
+import { host, loaded, readCarrier, save, viewIsNew, type CompanionState } from "./state.ts";
+import { forgetOldSends, noteRecoveredSends } from "./sendState.ts";
 
 type ChainStatus = "ok" | "missing" | "unavailable";
 
@@ -27,6 +30,7 @@ export type CycleInput = {
   name: string;
   now?: number;
   retiring?: boolean;
+  drivePayloadBytes?: number;
   tabs?: LocalTab[] | null;
   visits?: LocalVisit[] | null;
   fetchedDue?: string[];
@@ -44,11 +48,34 @@ type CycleOutput = {
   published: number;
   changed: number;
   pending: number;
+  oversized?: number;
+  skippedOversized?: Record<string, number>;
   saved: boolean;
 };
 
 const APP = "app";
 const GHOST_MS = 30 * 86_400_000;
+
+const oversizedKinds = new Map([
+  ["tabs", "tab list"],
+  ["h", "history item"],
+  ["bm", "bookmark"],
+  ["send", "sent tab"],
+  ["dev", "device"],
+]);
+
+function oversizedByKind(scopes: (ScopeState | undefined)[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const scope of scopes) {
+    if (!scope) continue;
+    for (const [key, stamp] of Object.entries(scope.skippedOversized ?? {})) {
+      if (scope.records[key]?.h !== stamp) continue;
+      const kind = oversizedKinds.get(key.slice(0, key.indexOf(":"))) ?? "item";
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
 
 function removalsOf(c: CompanionState): Removal[] {
   const fallback = defaultProfileId(liveProfiles(c.scopes[APP]));
@@ -62,8 +89,8 @@ const dueOf = (c: CompanionState) => [...new Set(Object.values(c.due ?? {}).flat
 const profileScope = (syncId: string) => `p:${syncId}`;
 
 const transport: Transport = {
-  read: async (scope, known) => JSON.parse(host().read(scope, JSON.stringify(known))) as Listing,
-  write: async (scope, payload) => host().write(scope, payload),
+  read: readCarrier,
+  write: async (scope, payload, notAfterMs) => host().write(scope, payload, notAfterMs) || null,
   remove: async (scope, ids) => {
     host().remove(scope, JSON.stringify(ids));
   },
@@ -75,24 +102,25 @@ const persistJournal =
     if (host().persistJournal(scope, JSON.stringify(batches.map((batch) => JSON.stringify(batch)))) !== "ok") throw new Error("couldn't save the sync journal");
   };
 
-const scopeOptions = (scope: string, profile: boolean): ScopeOptions => ({
+const scopeOptions = (scope: string, profile: boolean, driveOptions: ScopeOptions): ScopeOptions => ({
+  ...driveOptions,
   persist: persistJournal(scope),
   compactAfterFiles: Infinity,
-  ...(profile ? { expired: historyExpired } : {}),
+  ...(profile ? { expired: historyExpired, writeDeadline: sendDeadline } : {}),
 });
 
 function dropFrom<T extends { scope: string; key: string }>(list: T[], scope: string, keys: Set<string>): T[] {
   return keys.size ? list.filter((x) => x.scope !== scope || !keys.has(x.key)) : list;
 }
 
-function profileOf(app: ScopeState | undefined, profiles: Set<string>, fallback: string | null, p: string | null | undefined): string | null {
+function profileOf(profiles: Set<string>, fallback: string | null, p: string | null | undefined): string | null {
   if (p && profiles.has(p)) return p;
   return fallback;
 }
 
 export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput> {
   const c = loaded();
-  const now = () => input.now ?? Date.now();
+  const now = () => input.now ?? Number(host().now?.() ?? Date.now());
   const empty = { received: [], historyRemoved: removalsOf(c), visitsDue: dueOf(c), published: 0, changed: 0, pending: 0 };
   const status = host().chainStatus() as ChainStatus;
   if (status !== "ok") return { status, ...empty, saved: save(false) };
@@ -102,22 +130,42 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
   let published = 0;
   let changed = 0;
   let pending = 0;
+  let oversized = 0;
+  let recovered = false;
+  const checkpointOutgoing = input.drivePayloadBytes === undefined ? undefined : () => {
+    c.clock = clock.last;
+    if (!save(true)) throw new Error("couldn't checkpoint the Google Drive sync journal");
+  };
+  const onOutgoingRecovery = (file: LogFile) => noteRecoveredSends(c, file, now());
+  const driveOptions: ScopeOptions = {
+    maxPayloadBytes: input.drivePayloadBytes,
+    checkpointOutgoing,
+    onOutgoingRecovery,
+    countOversized: (count) => { oversized += count; },
+  };
   const run = async (scope: string, adapters: Adapter[], profile: boolean) => {
     const state = (c.scopes[scope] ??= emptyScope());
-    const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options: scopeOptions(scope, profile) });
+    const options = scopeOptions(scope, profile, driveOptions);
+    const passes = retiring && !state.joined ? 2 : 1;
+    let remaining = 0;
+    for (let pass = 0; pass < passes; pass++) {
+      const result = await syncScope({ scope, state, transport, adapters, clock, device, now, options });
+      published += result.published;
+      changed += result.changed;
+      remaining = result.pending;
+    }
+    pending += remaining;
     state.unapplied = state.unapplied.filter((k) => adapters.some((a) => k.startsWith(a.prefix)));
     c.pulled[scope] = true;
-    published += result.published;
-    changed += result.changed;
-    pending += result.pending;
     return state;
   };
 
   c.ghosts = (c.ghosts ?? []).filter((g) => now() - g.since < GHOST_MS);
   const ghosts = c.ghosts.map((g) => g.id);
   const app = await run(APP, [deviceAdapter(device, input.name, retiring, ghosts)], false);
+  pruneQueuedLogins(c, app, now());
   if (retiring) {
-    for (const scope of Object.keys(c.scopes).filter((s) => s.startsWith("p:"))) await run(scope, [deviceTabsAdapter(device, input.name, [], true, ghosts)], true);
+    for (const scope of Object.keys(c.scopes).filter((s) => s.startsWith("p:"))) await run(scope, [deviceTabsAdapter(device, input.name, [], true, ghosts), queuedLogins(c, scope)], true);
   } else {
     const profiles = liveProfiles(app);
     const ids = new Set(profiles.keys());
@@ -125,7 +173,7 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     const owner = new Map([...ids].map((id) => [id, dataOwner(app, id)]));
     const tabsOf = new Map<string, LocalTab[]>();
     for (const t of input.tabs ?? []) {
-      const p = profileOf(app, ids, fallback, t.p);
+      const p = profileOf(ids, fallback, t.p);
       if (!p) continue;
       const list = tabsOf.get(p);
       if (list) list.push(t);
@@ -135,7 +183,7 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     const visited = (c.visited ??= {});
     const removing = new WeakMap<string[], Set<string>>();
     for (const v of input.visits ?? []) {
-      const p = profileOf(app, ids, fallback, v.p);
+      const p = profileOf(ids, fallback, v.p);
       if (!p || typeof v.u !== "string" || !Array.isArray(v.vt)) continue;
       const o = owner.get(p) ?? p;
       const list = visitsOf.get(o);
@@ -194,12 +242,21 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
                   c.bookmarks = dropFrom(c.bookmarks, s, keys);
                 },
               }),
+              queuedLogins(c, scope),
             ]
           : []),
       ];
       await run(scope, adapters, true);
       if (!Object.keys(floors).length) delete c.floors[scope];
       if (!Object.keys(mine).length) delete visited[scope];
+    }
+    if (app.joined) {
+      const discardAbsent = pullSettled(app);
+      for (const [scope, state] of Object.entries(c.scopes)) {
+        if (!state.journal?.length || !scope.startsWith("p:") || ids.has(scope.slice(2))) continue;
+        const settled = await recoverRemovedOutgoing(state, transport, scope, now(), (key) => key.startsWith("send:"), discardAbsent, onOutgoingRecovery);
+        recovered ||= settled;
+      }
     }
     const fetched = new Set(input.fetchedDue ?? []);
     for (const [scope, urls] of Object.entries(c.due ?? {})) {
@@ -231,6 +288,9 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     received.sort((a, z) => a.at - z.at || (a.key < z.key ? -1 : 1));
   }
 
+  const skippedOversized = input.drivePayloadBytes !== undefined && !retiring
+    ? oversizedByKind([app, ...[...liveProfiles(app).keys()].map((id) => c.scopes[profileScope(id)])])
+    : undefined;
   const out: CycleOutput = {
     status,
     received,
@@ -239,7 +299,9 @@ export async function runCompanionCycle(input: CycleInput): Promise<CycleOutput>
     published,
     changed,
     pending,
-    saved: save(published > 0 || changed > 0),
+    ...(oversized ? { oversized } : {}),
+    ...(skippedOversized && Object.keys(skippedOversized).length ? { skippedOversized } : {}),
+    saved: save(recovered || published > 0 || changed > 0),
   };
   if (!retiring) {
     const view = buildView(c.scopes, device);
@@ -258,20 +320,13 @@ export function companionView(): View {
 const scopeFor = (profile: string) => profileScope(dataOwner(loaded().scopes[APP], profile));
 const isLive = (profile: string) => liveProfiles(loaded().scopes[APP]).has(profile);
 const refused = { saved: false, refused: true } as const;
-const SEND_KEY_KEPT_MS = SEND_LIFETIME_MS + DAY_MS;
-
-function forgetOldSends(c: CompanionState, now: number) {
-  const sent = (c.sent ??= {});
-  for (const [key, at] of Object.entries(sent)) if (now - at > SEND_KEY_KEPT_MS) delete sent[key];
-  return sent;
-}
 
 export function companionSend(input: { profile: string; key: string; u: string; t: string; to: string; at: number }) {
   const c = loaded();
   if (!isLive(input.profile)) return refused;
   const key = `send:${input.key}`;
   const sent = forgetOldSends(c, input.at);
-  const known = key in sent || c.sends.some((s) => s.key === key);
+  const known = key in sent || c.publishedSends?.[key] !== undefined || c.sends.some((s) => s.key === key);
   sent[key] ??= input.at;
   if (!known) {
     c.sends.push({ scope: profileScope(input.profile), key, value: { u: input.u, t: input.t, to: input.to, from: c.device, at: input.at } });

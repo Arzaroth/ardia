@@ -4,24 +4,11 @@ import re
 import subprocess
 import tempfile
 import unittest
+from support import ROOT, SOURCE, DESKTOP_SOURCE, method as body
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src'
-DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 HOST = SOURCE / 'ardia/linux/ac_linux_host.cc'
 FILES = [DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_tab_policy.cc']
 FIXTURE = ROOT / 'tests/fixtures/media.h'
-
-
-def body(source, signature):
-    start = source.index(signature)
-    brace = source.index('{', start)
-    depth = 1
-    end = brace + 1
-    while depth:
-        depth += (source[end] == '{') - (source[end] == '}')
-        end += 1
-    return source[start:end]
 
 
 PRELUDE = r'''
@@ -59,6 +46,8 @@ class TabBinding {
   bool pane_visible = false;
   std::vector<std::pair<std::string, base::DictValue>> sent;
   bool wake_ready_pending = false;
+  int loading_reports = 0;
+  void ReportLoadingChange() { ++loading_reports; }
   void ReportPresentation(std::string name, base::DictValue data) { sent.emplace_back(std::move(name), std::move(data)); }
   bool PresentNow(std::string name, base::DictValue data) { ReportPresentation(std::move(name), std::move(data)); return true; }
   base::WeakPtr<TabBinding> GetWeakPtr() { return weak_.GetWeakPtr(); }
@@ -103,8 +92,13 @@ void Discards() {
   w.page.discarded = false;
   w.binding.DidStartNavigation(&reload);
   assert(w.binding.sent.size() == 2 && w.binding.sent[1].first == "ready" && !w.binding.discard_reported);
+  assert(w.binding.loading_reports == 1);
   w.binding.DidStartNavigation(&reload);
-  assert(w.binding.sent.size() == 2);
+  assert(w.binding.sent.size() == 2 && w.binding.loading_reports == 2);
+  content::NavigationHandle subframe;
+  subframe.primary = false;
+  w.binding.DidStartNavigation(&subframe);
+  assert(w.binding.sent.size() == 2 && w.binding.loading_reports == 2);
   assert(w.binding.Discard({true}) == "unsupported" && w.unit.discards == 1);
 }
 

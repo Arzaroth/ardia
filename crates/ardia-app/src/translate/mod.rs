@@ -30,8 +30,10 @@ pub const PROGRESS_AFTER_MS: u64 = 1200;
 const PAGE_CALL_DEADLINE: Duration = Duration::from_secs(10);
 const SAMPLE_CHARS: usize = 3000;
 const TOAST_MS: i64 = 4000;
-const PROGRESS_TOAST_ID: u64 = u64::MAX - 0x7472;
+pub const PROGRESS_TOAST_ID: u64 = u64::MAX - 0x7472;
 const TRANSLATE_ICON: &str = "translate";
+pub const PAGE_MENU_TRANSLATE: &str = "translatePage";
+pub const PAGE_MENU_SHOW_ORIGINAL: &str = "showOriginal";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TranslateState {
@@ -115,12 +117,14 @@ pub struct TranslateBook {
     tabs: HashMap<TabId, TranslateState>,
     stages: HashMap<TabId, TranslateStage>,
     watching: HashMap<TabId, u64>,
+    detections: HashMap<TabId, u64>,
     generations: u64,
     tokens: u64,
     user_languages: Option<Vec<String>>,
     supported: Option<Vec<String>>,
     loading_supported: bool,
     worlds: HashMap<TabId, i64>,
+    progress_owners: HashMap<WindowId, TabId>,
 }
 
 impl Default for TranslateBook {
@@ -136,13 +140,31 @@ impl TranslateBook {
             tabs: HashMap::new(),
             stages: HashMap::new(),
             watching: HashMap::new(),
+            detections: HashMap::new(),
             generations: 0,
             tokens: 0,
             user_languages: None,
             supported: None,
             loading_supported: false,
             worlds: HashMap::new(),
+            progress_owners: HashMap::new(),
         }
+    }
+
+    fn note_progress(&mut self, window: WindowId, tab: TabId) {
+        self.progress_owners.insert(window, tab);
+    }
+
+    fn take_progress(&mut self, tab: &TabId) -> Vec<WindowId> {
+        let mut windows: Vec<WindowId> = self
+            .progress_owners
+            .iter()
+            .filter(|(_, owner)| *owner == tab)
+            .map(|(window, _)| window.clone())
+            .collect();
+        self.progress_owners.retain(|_, owner| owner != tab);
+        windows.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        windows
     }
 
     pub fn state(&self, tab: &TabId) -> TranslateState {
@@ -198,15 +220,17 @@ impl TranslateBook {
         self.stages.remove(tab);
         self.worlds.remove(tab);
         self.watching.remove(tab);
+        self.detections.remove(tab);
         self.tabs
             .remove(tab)
             .and_then(|state| state.token().map(str::to_owned))
     }
 
     pub fn forget_missing(&mut self, exists: impl Fn(&TabId) -> bool) -> Vec<String> {
-        let gone: Vec<TabId> = self
+        let gone: HashSet<TabId> = self
             .tabs
             .keys()
+            .chain(self.detections.keys())
             .filter(|tab| !exists(tab))
             .cloned()
             .collect();
@@ -551,6 +575,7 @@ struct PageDrain {
     target: String,
     progress: Rc<RefCell<Progress>>,
     on_progress: Option<Box<dyn Fn(usize, usize)>>,
+    screen: bool,
 }
 
 impl PageDrain {
@@ -576,6 +601,7 @@ impl DrainPort for PageDrain {
                     json!(self.token),
                     json!(drain::PACK_PASSAGES),
                     json!(max_chars),
+                    json!(self.screen),
                 ],
             )
         });
@@ -710,6 +736,26 @@ impl AppCoordinator {
         }
     }
 
+    fn begin_detection(&self, tab: &TabId) -> u64 {
+        let mut bridge = self.bridge.lock();
+        bridge.translate.generations += 1;
+        let generation = bridge.translate.generations;
+        bridge.translate.detections.insert(tab.clone(), generation);
+        generation
+    }
+
+    fn detection_current(&self, tab: &TabId, generation: u64) -> bool {
+        self.bridge.lock().translate.detections.get(tab) == Some(&generation)
+    }
+
+    fn forget_detected_language(&self, tab: &TabId) {
+        self.bridge.lock().translate.detections.remove(tab);
+        let current = self.translate_state(tab);
+        if current.is_idle() && current.source().is_some() {
+            self.set_translate_state(tab, TranslateState::Idle { source: None });
+        }
+    }
+
     fn translate_holds(&self, tab: &TabId, token: &str) -> bool {
         self.bridge.lock().translate.holds(tab, token)
     }
@@ -797,16 +843,14 @@ impl AppCoordinator {
         };
         let now = ardia_state::store::now_ms();
         let id = if progress {
+            self.bridge
+                .lock()
+                .translate
+                .note_progress(window.clone(), tab.clone());
             PROGRESS_TOAST_ID
         } else {
             now.max(0) as u64
         };
-        if progress {
-            self.dispatch_quietly(Action::DismissToast {
-                window: window.clone(),
-                id,
-            });
-        }
         self.dispatch_quietly(Action::PushToast {
             window,
             toast: Toast {
@@ -824,11 +868,14 @@ impl AppCoordinator {
         });
     }
 
-    fn hide_progress_toast(&self, window: &WindowId) {
-        self.dispatch_quietly(Action::DismissToast {
-            window: window.clone(),
-            id: PROGRESS_TOAST_ID,
-        });
+    fn hide_progress_toast(&self, tab: &TabId) {
+        let windows = self.bridge.lock().translate.take_progress(tab);
+        for window in windows {
+            self.dispatch_quietly(Action::DismissToast {
+                window,
+                id: PROGRESS_TOAST_ID,
+            });
+        }
     }
 
     pub(crate) fn language_name(&self, language: &str) -> String {
@@ -864,6 +911,29 @@ impl AppCoordinator {
                 .unwrap_or_default(),
             target_name: translator.language_name(&target),
         }
+    }
+
+    pub(crate) fn translate_page_menu_item(&self, tab: &TabId) -> Option<(&'static str, String)> {
+        let translator = self.translator();
+        if !translator.available() {
+            return None;
+        }
+        let current = self.translate_state(tab);
+        if !current.is_idle() {
+            return Some((PAGE_MENU_SHOW_ORIGINAL, "Show Original".to_owned()));
+        }
+        current.source()?;
+        let target = translator.language_name(&self.default_target());
+        Some((PAGE_MENU_TRANSLATE, format!("Translate to {target}")))
+    }
+
+    pub(crate) fn translate_page_menu_command(self: &Arc<Self>, tab: TabId, item: &str) -> bool {
+        match item {
+            PAGE_MENU_TRANSLATE => self.translate_page_to(tab, None, TranslateOrigin::PageMenu),
+            PAGE_MENU_SHOW_ORIGINAL => self.show_original(tab),
+            _ => return false,
+        }
+        true
     }
 
     pub(crate) fn translate_languages_for(&self, tab: &TabId) -> Vec<TranslateLanguage> {
@@ -917,30 +987,36 @@ impl AppCoordinator {
     }
 
     pub(crate) fn detect_page_language(self: &Arc<Self>, tab: TabId) {
+        let generation = self.begin_detection(&tab);
         let me = Arc::clone(self);
-        self.spawn(async move { me.detect(&tab).await });
+        self.spawn(async move { me.detect(&tab, generation).await });
     }
 
-    async fn detect(self: &Arc<Self>, tab: &TabId) {
+    async fn detect(self: &Arc<Self>, tab: &TabId, generation: u64) {
         let url = self
             .store
             .snapshot()
             .tab(tab.as_str())
             .map(|t| t.url.clone());
         let translator = self.translator();
-        if !url.is_some_and(|url| translator.available() && !translatable_host(&url).is_empty()) {
+        if !url.is_some_and(|url| !translatable_host(&url).is_empty() && translator.available()) {
             self.set_translate_state(tab, TranslateState::default());
+            return;
+        }
+        if !self.detection_current(tab, generation) {
             return;
         }
         let before = self.translate_state(tab);
         let Some((language, active)) = self.page_language(tab).await else {
             return;
         };
-        if !active
-            && let Some(token) = before.token()
+        if !self.detection_current(tab, generation) || active {
+            return;
+        }
+        if let Some(token) = before.token()
             && self.translate_holds(tab, token)
         {
-            self.translate_to_idle(tab);
+            self.set_translate_state(tab, TranslateState::default());
         }
         if self.tab_never_translated(tab) {
             self.set_translate_source(tab, None);
@@ -963,11 +1039,15 @@ impl AppCoordinator {
                 .unwrap_or(LanguageStatus::Unsupported)
                 == LanguageStatus::Unsupported
             {
-                self.set_translate_source(tab, None);
+                if self.detection_current(tab, generation) {
+                    self.set_translate_source(tab, None);
+                }
                 return;
             }
         }
-        self.set_translate_source(tab, source);
+        if self.detection_current(tab, generation) {
+            self.set_translate_source(tab, source);
+        }
     }
 
     pub(crate) fn translate_page_to(
@@ -992,19 +1072,17 @@ impl AppCoordinator {
         let consent = crate::counted::token();
         let translator = self.translator();
         let window = self.window_of(tab);
-        let (Some(window), true, Some(_)) = (window, translator.available(), self.engine_tab(tab))
+        let (Some(_), true, Some(_)) = (window, translator.available(), self.engine_tab(tab))
         else {
             return;
         };
         self.revert_page(tab, true).await;
         let known = self.translate_state(tab).source().map(str::to_owned);
-        let source = match known {
-            Some(source) => Some(source),
-            None => self
-                .page_language(tab)
-                .await
-                .and_then(|(language, _)| language),
-        };
+        let source = self
+            .page_language(tab)
+            .await
+            .and_then(|(language, _)| language)
+            .or(known);
         let Some(source) = source else {
             return self.translate_toast(
                 tab,
@@ -1022,18 +1100,10 @@ impl AppCoordinator {
                 false,
             );
         }
-        let shown = Rc::new(Cell::new(false));
         let mut token: Option<String> = None;
         let watch = FirstPassWatch::default();
         let outcome = self
-            .run_translation(
-                tab,
-                &source,
-                &target,
-                &mut token,
-                Rc::clone(&shown),
-                watch.clone(),
-            )
+            .run_translation(tab, &source, &target, &mut token, watch.clone())
             .await;
         let progress = &watch.progress;
         if let Some(started) = watch.started.get() {
@@ -1056,10 +1126,12 @@ impl AppCoordinator {
                 consent.as_ref(),
             );
         }
+        let held = token.as_ref().is_some_and(|t| self.translate_holds(tab, t));
         match outcome {
             Ok(true) => {
                 let mine = token.unwrap_or_default();
                 if self.translate_holds(tab, &mine) {
+                    self.hide_progress_toast(tab);
                     self.set_translate_state(
                         tab,
                         TranslateState::Translated {
@@ -1076,21 +1148,20 @@ impl AppCoordinator {
                 self.spawn(async move { me.follow(&tab, &mine).await });
             }
             Ok(false) => {
-                if let Some(mine) = &token
-                    && self.translate_holds(tab, mine)
-                {
-                    self.translate_to_idle(tab);
+                if held || self.translate_state(tab).is_idle() {
+                    self.hide_progress_toast(tab);
                 }
-                if shown.get() && self.translate_state(tab).is_idle() {
-                    self.hide_progress_toast(&window);
+                if held {
+                    self.revert_page(tab, true).await;
+                    if self.translate_state(tab).is_idle() {
+                        self.detect_page_language(tab.clone());
+                    }
                 }
             }
             Err(error) => {
-                let replaced = token
-                    .as_deref()
-                    .is_some_and(|mine| !self.translate_holds(tab, mine));
-                if shown.get() && (!replaced || self.translate_state(tab).is_idle()) {
-                    self.hide_progress_toast(&window);
+                let replaced = token.is_some() && !held;
+                if !replaced || self.translate_state(tab).is_idle() {
+                    self.hide_progress_toast(tab);
                 }
                 if replaced {
                     return;
@@ -1114,7 +1185,6 @@ impl AppCoordinator {
         source: &str,
         target: &str,
         token: &mut Option<String>,
-        shown: Rc<Cell<bool>>,
         watch: FirstPassWatch,
     ) -> Result<bool, String> {
         let translator = self.translator();
@@ -1159,7 +1229,6 @@ impl AppCoordinator {
             if started_at.elapsed() < Duration::from_millis(PROGRESS_AFTER_MS) || total == 0 {
                 return;
             }
-            shown.set(true);
             if let Some(app) = weak.upgrade() {
                 let percent = ((done as f64 / total as f64) * 100.0).round().min(99.0) as u32;
                 app.translate_toast(
@@ -1178,13 +1247,16 @@ impl AppCoordinator {
             target: target.to_owned(),
             progress: watch.progress,
             on_progress: Some(reporter),
+            screen: true,
         });
         drain::drain_passages(port).await
     }
 
     async fn follow(self: &Arc<Self>, tab: &TabId, token: &str) {
         loop {
-            let _ = sleep(Duration::from_millis(FOLLOW_MS)).await;
+            if sleep(Duration::from_millis(FOLLOW_MS)).await.is_err() {
+                return;
+            }
             let current = self.translate_state(tab);
             if !matches!(current, TranslateState::Translated { .. })
                 || current.token() != Some(token)
@@ -1204,6 +1276,7 @@ impl AppCoordinator {
                 target,
                 progress: Rc::new(RefCell::new(Progress::default())),
                 on_progress: None,
+                screen: false,
             });
             if drain::drain_passages(port).await == Ok(true) {
                 continue;
@@ -1219,20 +1292,29 @@ impl AppCoordinator {
                 continue;
             }
             if self.translate_holds(tab, token) {
-                self.translate_to_idle(tab);
+                self.set_translate_state(tab, TranslateState::default());
+                self.detect_page_language(tab.clone());
             }
             return;
         }
     }
 
     async fn revert_page(self: &Arc<Self>, tab: &TabId, quiet: bool) {
+        self.bridge.lock().translate.detections.remove(tab);
         let before = self.translate_state(tab);
-        self.translate_to_idle(tab);
-        let _ = self.page_call(tab, PageOp::Revert, &[]).await;
-        if !quiet
-            && !before.is_idle()
-            && let Some(source) = before.source()
-        {
+        let loading = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|tab| tab.live.loading);
+        if loading || self.tab_never_translated(tab) {
+            self.set_translate_state(tab, TranslateState::default());
+        } else {
+            self.translate_to_idle(tab);
+        }
+        let token = before.token();
+        let _ = self.page_call(tab, PageOp::Revert, &[json!(token)]).await;
+        if !quiet && let Some(source) = token.and(before.source()) {
             let name = self.language_name(source);
             self.translate_toast(tab, &format!("Translated back to {name}"), None, false);
         }
@@ -1264,7 +1346,7 @@ impl AppCoordinator {
         let list = all.entry(current.profile_id.to_string()).or_default();
         list.retain(|known| *known != host);
         if never {
-            list.push(host);
+            list.push(host.clone());
         }
         self.dispatch(Action::UpdateSettings {
             patch: SettingsPatch::new().set(
@@ -1273,16 +1355,32 @@ impl AppCoordinator {
             ),
             from_sync: false,
         });
+        let others = state.tabs.values().filter(|other| {
+            other.id != *tab
+                && list_owner(&other.profile_id) == current.profile_id
+                && translatable_host(&other.url) == host
+        });
         if !never {
-            self.detect_page_language(tab.clone());
+            for other in others.filter(|other| !other.live.loading) {
+                self.detect_page_language(other.id.clone());
+            }
+            if !current.live.loading {
+                self.detect_page_language(tab.clone());
+            }
             return;
         }
+        for other in others {
+            self.forget_detected_language(&other.id);
+        }
+        self.forget_detected_language(tab);
         if !self.translate_state(tab).is_idle() {
             let me = Arc::clone(self);
             let tab = tab.clone();
             self.spawn(async move {
                 me.revert_page(&tab, true).await;
-                me.set_translate_source(&tab, None);
+                if me.tab_never_translated(&tab) {
+                    me.set_translate_source(&tab, None);
+                }
             });
         } else {
             self.set_translate_source(tab, None);
@@ -1300,6 +1398,7 @@ impl AppCoordinator {
 
     pub(crate) fn translate_loading_changed(self: &Arc<Self>, tab: &TabId, loading: bool) {
         if loading {
+            self.forget_detected_language(tab);
             self.watch_translated_document(tab.clone());
             return;
         }
@@ -1341,10 +1440,15 @@ impl AppCoordinator {
                     return;
                 }
                 if same == Some(false) && me.translate_holds(&tab, &token) {
-                    me.translate_to_idle(&tab);
+                    me.set_translate_state(&tab, TranslateState::default());
                     break;
                 }
-                let _ = sleep(Duration::from_millis(DOCUMENT_POLL_MS)).await;
+                if sleep(Duration::from_millis(DOCUMENT_POLL_MS))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
             if current(&me) {
                 me.bridge.lock().translate.watching.remove(&tab);
@@ -1364,6 +1468,42 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_the_tab_that_showed_a_window_s_progress_toast_takes_it_away() {
+        let mut book = TranslateBook::with(Arc::new(native::NoTranslator));
+        let window = WindowId::new("w1");
+        let (a, b) = (TabId::new("a"), TabId::new("b"));
+        book.note_progress(window.clone(), a.clone());
+        assert_eq!(
+            book.take_progress(&b),
+            Vec::<WindowId>::new(),
+            "B failing before its first progress leaves A's toast up"
+        );
+        assert_eq!(
+            book.take_progress(&a),
+            vec![window.clone()],
+            "a run on A, even a restarted one, takes A's toast away"
+        );
+        assert_eq!(book.take_progress(&a), Vec::<WindowId>::new());
+        book.note_progress(window.clone(), a.clone());
+        book.note_progress(window.clone(), b.clone());
+        assert_eq!(
+            book.take_progress(&a),
+            Vec::<WindowId>::new(),
+            "once B's progress took the window's toast over, A ending leaves it"
+        );
+        assert_eq!(book.take_progress(&b), vec![window.clone()]);
+        let other = WindowId::new("w2");
+        book.note_progress(window.clone(), a.clone());
+        book.note_progress(other.clone(), a.clone());
+        assert_eq!(
+            book.take_progress(&a),
+            vec![window, other],
+            "a tab moved to another window mid-run takes its toast away from both"
+        );
+        assert!(book.progress_owners.is_empty());
+    }
 
     #[test]
     fn base_languages_fold_regions_and_chinese_scripts() {

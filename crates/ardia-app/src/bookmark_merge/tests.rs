@@ -125,6 +125,36 @@ impl Profile {
 }
 
 #[test]
+fn untitled_links_keep_an_empty_title_and_untitled_folders_still_come_over() {
+    let mut p = Profile::start(&[]);
+    let bar = vec![
+        link("", "https://solo.example/"),
+        link("   ", "https://blank.example/"),
+        folder("", vec![link("Inside", "https://inside.example/")]),
+    ];
+    assert_eq!(p.import(dia(bar, vec![]), "Chrome"), 3);
+    let title = |url: &str| p.tree.find_url(url).unwrap().title().to_owned();
+    assert_eq!(title("https://solo.example/"), "");
+    assert_eq!(title("https://blank.example/"), "   ");
+    assert_eq!(
+        p.bar(),
+        vec![
+            u("https://solo.example/"),
+            u("https://blank.example/"),
+            f("", vec![u("https://inside.example/")]),
+        ]
+    );
+    let untitled = p
+        .tree
+        .children(p.tree.bar().as_str())
+        .iter()
+        .filter_map(|id| p.tree.get(id.as_str()))
+        .find(|node| matches!(node, BookmarkNode::Folder { .. }))
+        .unwrap();
+    assert_eq!(untitled.label(), ardia_state::bookmarks::UNTITLED_FOLDER);
+}
+
+#[test]
 fn importing_the_same_bookmarks_again_adds_no_second_imported_from_folder() {
     let mut p = Profile::start(&[("Mine", "https://mine.example/")]);
     let later = || vec![link("Later", "https://later.example/")];
@@ -1018,4 +1048,29 @@ fn which_folders_an_import_made_is_kept_for_the_next_run() {
             vec![u("https://a.example/"), u("https://b.example/")]
         )]
     );
+}
+
+#[test]
+fn only_an_empty_fragment_is_ignored_on_reimport() {
+    let urls = [
+        "https://a/",
+        "https://a/#",
+        "https://a/##",
+        "https://a/#x",
+        "https://a/#x#",
+        "https://a/#文#",
+    ];
+    for own in urls {
+        for incoming in urls {
+            let mut p = Profile::start(&[("own", own)]);
+            let root = dia(vec![link("new", incoming)], vec![]);
+            let fragment = |s: &str| s.split_once('#').map_or("", |(_, f)| f).to_owned();
+            assert_eq!(
+                p.import(root.clone(), "Dia"),
+                usize::from(fragment(own) != fragment(incoming)),
+                "{own} {incoming}"
+            );
+            assert_eq!(p.import(root, "Dia"), 0);
+        }
+    }
 }

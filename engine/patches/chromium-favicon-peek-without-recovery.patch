@@ -61,7 +61,7 @@ New unit test: ArdiaReadWithoutRecoveryLeavesCorruptFileAlone.
 --- a/components/favicon/core/favicon_database_unittest.cc
 +++ b/components/favicon/core/favicon_database_unittest.cc
 @@ -12,7 +12,9 @@
- #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
  #include "base/files/file_enumerator.h"
  #include "base/files/file_path.h"
 +#include "base/files/file_util.h"
@@ -79,7 +79,7 @@ New unit test: ArdiaReadWithoutRecoveryLeavesCorruptFileAlone.
  namespace {
  
  // Blobs for the bitmap tests.  These aren't real bitmaps.  Golden
-@@ -1216,6 +1220,38 @@ TEST_F(FaviconDatabaseTest, RecoveryLatest) {
+@@ -1208,6 +1212,38 @@ TEST_F(FaviconDatabaseTest, RecoveryLatest) {
    }
  }
  

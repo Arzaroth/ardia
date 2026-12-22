@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+mod selection;
+
 pub const MAX_THEME_STOPS: usize = 3;
 pub const PAD_LIGHTNESS: f64 = 0.6;
 pub const DEFAULT_THEME_ANGLE: f64 = 135.0;
@@ -25,6 +27,7 @@ const SAMPLE_POINTS: [f64; 3] = [0.0, 0.5, 1.0];
 const MIN_BLACK_TEXT_CONTRAST: f64 = 3.0;
 const MIN_WHITE_TEXT_CONTRAST: f64 = 2.0;
 const SIDEBAR_TEXT_CONTRAST: f32 = 4.5;
+pub const NEW_TAB_FILL_OPACITY: f32 = 0.5;
 const MAX_FALLBACK_ALPHA: f32 = 0.5;
 const MAX_LINE_ALPHA: f32 = 0.3;
 const NEUTRAL_LOOK_CHROMA: f64 = 0.08;
@@ -261,21 +264,6 @@ impl ThemeLook {
             .collect()
     }
 
-    pub fn flat_colors(&self) -> Vec<f32> {
-        self.stops
-            .iter()
-            .take(MAX_THEME_STOPS)
-            .flat_map(|s| {
-                [
-                    s.color.r as f32,
-                    s.color.g as f32,
-                    s.color.b as f32,
-                    s.color.a as f32,
-                ]
-            })
-            .collect()
-    }
-
     pub fn layer_alpha(&self) -> f64 {
         1.0 - clamp01(self.translucency) * (1.0 - arc_layer_alpha(self.intensity))
     }
@@ -287,11 +275,6 @@ impl ThemeLook {
 
     pub fn grain_alpha(&self) -> f64 {
         clamp01(self.grain) * self.texture.strength()
-    }
-
-    pub fn under_color(&self, dark: bool) -> RgbaColor {
-        let grey = backdrop_under_grey(self.underlay_alpha(dark), dark);
-        unit_color([grey, grey, grey])
     }
 
     fn composite(&self, dark: bool, x: f64, y: f64) -> [f64; 3] {
@@ -366,6 +349,23 @@ impl ThemeLook {
                 a: alpha,
                 ..pad_color(stop.x, stop.y, lightness)
             };
+        }
+        look
+    }
+
+    pub fn with_stop_color(&self, index: usize, color: ThemeColor) -> Self {
+        let mut look = self.clone();
+        if let Some(stop) = look.stops.get_mut(index) {
+            let opaque = ThemeColor {
+                r: clamp01(color.r),
+                g: clamp01(color.g),
+                b: clamp01(color.b),
+                a: stop.color.a,
+            };
+            let (x, y) = pad_position(opaque);
+            stop.x = x;
+            stop.y = y;
+            stop.color = opaque;
         }
         look
     }
@@ -979,6 +979,8 @@ fn ink_chroma(c: RgbaColor) -> f64 {
     r.max(g).max(b) - r.min(g).min(b)
 }
 
+const STOCK_GO_PRESET: ProfileColor = ProfileColor::Plum;
+
 fn look_go_button(roles: &mut ColorRoles, inks: &[RgbaColor]) {
     let stock = tokens::roles(roles.dark);
     let go = |r: &ColorRoles| [r.go_button, r.go_button_hover, r.go_button_pressed];
@@ -1173,7 +1175,7 @@ pub fn profile_name_color(look: ProfileLook<'_>, dark: bool) -> RgbaColor {
 
 impl Theme {
     pub fn preset(family: ThemeFamily, dark: bool) -> Self {
-        let roles = crate::theme_file::base_roles(family == ThemeFamily::Incognito || dark);
+        let mut roles = crate::theme_file::base_roles(family == ThemeFamily::Incognito || dark);
         let spec = family.preset().map(ProfileColor::spec);
         let neutral = spec.is_none_or(|s| s.is_neutral());
         let tint_color = spec.map_or(INCOGNITO_TINT, |s| {
@@ -1182,6 +1184,11 @@ impl Theme {
         });
         let tint = BackdropTint::new(tint_color, neutral);
         let power_up_color = spec.map(|s| s.power_up_color());
+        if let Some(accent) =
+            power_up_color.filter(|_| family != ThemeFamily::Preset(STOCK_GO_PRESET))
+        {
+            look_go_button(&mut roles, &[accent]);
+        }
         Theme {
             row_selected_text: roles.tab_selected_text,
             pinned_divider: roles.divider,
@@ -1214,6 +1221,16 @@ impl Theme {
         adaptive_ink: bool,
     ) -> Self {
         let shown = custom.shown(app_dark, source);
+        Self::custom_shown(custom, color, &shown, source, adaptive_ink)
+    }
+
+    pub fn custom_shown(
+        custom: &Arc<ProfileTheme>,
+        color: ProfileColor,
+        shown: &ShownLook,
+        source: LookSource,
+        adaptive_ink: bool,
+    ) -> Self {
         let dark = shown.dark;
         let look = &shown.look.look;
         let preset = Theme::preset(ThemeFamily::Preset(color), dark);
@@ -1226,17 +1243,14 @@ impl Theme {
         } else {
             vec![palette.first().copied().unwrap_or(accent)]
         };
-        let mut roles = preset.roles;
-        look_go_button(&mut roles, &look_inks(accent, &power_up_palette));
-        let tab_selected = if base.dark {
-            tokens::ARC_SELECTED_FILL_DARK
-        } else {
-            visible_selection(
-                tokens::ARC_SELECTED_FILL_LIGHT,
-                RgbaColor::BLACK,
-                &window_tint,
-            )
+        let mut roles = ColorRoles {
+            go_button: base.go_button,
+            go_button_hover: base.go_button_hover,
+            go_button_pressed: base.go_button_pressed,
+            ..preset.roles
         };
+        look_go_button(&mut roles, &look_inks(accent, &power_up_palette));
+        let tab_selected = selection::tab_selected(base.dark, adaptive_ink, &window_tint);
         let ink_over = |fill: RgbaColor, floor| {
             if adaptive_ink {
                 let rows = window_tint.map(|tint| backdrop_over(fill, tint));
@@ -1324,6 +1338,24 @@ impl Theme {
         self.roles.dark
     }
 
+    pub fn command_bar_selected(&self) -> RgbaColor {
+        let given = self.roles.command_bar_selected;
+        if given != tokens::roles(self.roles.dark).command_bar_selected {
+            return given;
+        }
+        let Some(color) = self.power_up_color else {
+            return given;
+        };
+        let alpha = if self.roles.dark {
+            tokens::COMMAND_BAR_POWER_UP_ALPHA_DARK
+        } else {
+            tokens::COMMAND_BAR_POWER_UP_ALPHA_LIGHT
+        };
+        let tint = color.with_alpha(color.a * alpha);
+        let panel = [self.roles.ntp_bar_solid];
+        visible_selection(tint, ink_on(&panel, self.roles.dark), &panel)
+    }
+
     pub fn treatment(&self) -> WindowTreatment {
         match &self.backdrop.custom {
             Some(custom) => WindowTreatment::custom(custom.clone(), self.roles.dark),
@@ -1368,8 +1400,18 @@ impl Theme {
         if self.adaptive_ink && self.custom.is_some() {
             let readable = |ink, contrast| sidebar_ink_opacity(ink, &self.window_tint, contrast);
             let roles = &mut tinted.roles;
-            roles.text_tab = readable(roles.text_tab, SIDEBAR_TEXT_CONTRAST);
-            roles.text_secondary = readable(roles.text_secondary, SIDEBAR_TEXT_CONTRAST);
+            let fill = roles.pinned_resting;
+            let fill = fill.with_alpha(fill.a * NEW_TAB_FILL_OPACITY);
+            let rows = self.window_tint.map(|surface| fill.over(surface.opaque()));
+            let row_text = |ink| {
+                sidebar_ink_opacity(
+                    readable(ink, SIDEBAR_TEXT_CONTRAST),
+                    &rows,
+                    SIDEBAR_TEXT_CONTRAST,
+                )
+            };
+            roles.text_tab = row_text(roles.text_tab);
+            roles.text_secondary = row_text(roles.text_secondary);
             roles.text_tertiary = readable(roles.text_tertiary, MIN_INK_CONTRAST);
             roles.placeholder = readable(roles.placeholder, SIDEBAR_TEXT_CONTRAST);
             roles.icon = readable(roles.icon, MIN_INK_CONTRAST);
@@ -1382,14 +1424,77 @@ impl Theme {
             return self.clone();
         }
         let ink = |alpha: f32| self.roles.text_primary.with_alpha(alpha);
+        let border = |color: RgbaColor, min_alpha: f32| color.with_alpha(color.a.max(min_alpha));
         let mut roles = self.roles;
         roles.text_tab = ink(HIGH_CONTRAST_INK.tab);
         roles.text_secondary = ink(HIGH_CONTRAST_INK.secondary);
         roles.text_tertiary = ink(HIGH_CONTRAST_INK.tertiary);
         roles.placeholder = ink(HIGH_CONTRAST_INK.placeholder);
         roles.icon = self.roles.icon.with_alpha(HIGH_CONTRAST_INK.icon);
+        roles.divider = border(roles.divider, 0.35);
+        roles.panel_border = border(roles.panel_border, 0.40);
+        roles.popover_border = border(roles.popover_border, 0.42);
+        roles.control_border = border(roles.control_border, 0.38);
+        roles.field_border = border(roles.field_border, 0.42);
+        let panel = self.opaque_surface(roles.panel);
+        let light_panel = panel.is_light();
+        let (
+            fallback_accent,
+            fallback_destructive,
+            fallback_form_accent,
+            fallback_form_pressed,
+            default_on_accent,
+            extreme_accent,
+        ) = if light_panel {
+            (
+                RgbaColor::hex(0x2659D6),
+                RgbaColor::hex(0xB80012),
+                RgbaColor::hex(0x2659D6),
+                RgbaColor::hex(0x1D47B5),
+                RgbaColor::WHITE,
+                RgbaColor::BLACK,
+            )
+        } else {
+            (
+                RgbaColor::hex(0x7CB2FF),
+                RgbaColor::hex(0xFF6961),
+                RgbaColor::hex(0x7CB2FF),
+                RgbaColor::hex(0x5B9BFF),
+                RgbaColor::BLACK,
+                RgbaColor::WHITE,
+            )
+        };
+        let passes = |color: RgbaColor, on: RgbaColor| {
+            let shown = color.over(panel);
+            let ink = on.over(shown);
+            shown.contrast_ratio(panel) >= 4.5 && ink.contrast_ratio(shown) >= 4.5
+        };
+        let all_pass = |on: RgbaColor, r: &ColorRoles| {
+            passes(r.accent, on)
+                && passes(r.destructive, on)
+                && passes(r.form_accent, on)
+                && passes(r.form_accent_pressed, on)
+        };
+        if !all_pass(roles.on_accent, &roles) {
+            roles.on_accent = default_on_accent;
+            let pick = |color: RgbaColor, fallback: RgbaColor| {
+                if passes(color, roles.on_accent) {
+                    color
+                } else if passes(fallback, roles.on_accent) {
+                    fallback
+                } else {
+                    extreme_accent
+                }
+            };
+            roles.accent = pick(roles.accent, fallback_accent);
+            roles.destructive = pick(roles.destructive, fallback_destructive);
+            roles.form_accent = pick(roles.form_accent, fallback_form_accent);
+            roles.form_accent_pressed = pick(roles.form_accent_pressed, fallback_form_pressed);
+        }
+        let pinned_divider = border(self.pinned_divider, 0.35);
         Theme {
             roles,
+            pinned_divider,
             high_contrast_text: true,
             ..self.clone()
         }
@@ -1448,34 +1553,6 @@ impl Theme {
         )
     }
 
-    pub fn caret_color_on_row(&self, fill: RgbaColor, stock_fill: RgbaColor) -> RgbaColor {
-        let stock = Theme::preset(self.nearest, self.roles.dark);
-        let worst_on = |backdrops: &[RgbaColor], row: RgbaColor, c: RgbaColor| {
-            backdrops
-                .iter()
-                .map(|t| shown_contrast(c, backdrop_over(row, *t)))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let preferred = if self.roles.dark {
-            tokens::CARET_DARK
-        } else {
-            tokens::CARET_LIGHT
-        };
-        let floor = MIN_INK_CONTRAST.min(worst_on(&stock.window_tint, stock_fill, preferred));
-        if worst_on(&self.window_tint, fill, preferred) >= floor {
-            return preferred;
-        }
-        [self.roles.text_primary, RgbaColor::BLACK, RgbaColor::WHITE]
-            .into_iter()
-            .fold(preferred, |best, c| {
-                if worst_on(&self.window_tint, fill, c) > worst_on(&self.window_tint, fill, best) {
-                    c
-                } else {
-                    best
-                }
-            })
-    }
-
     fn quiet_ink(&self) -> RgbaColor {
         if self.roles.dark || self.high_contrast_text {
             self.roles.text_tertiary
@@ -1489,19 +1566,6 @@ impl Theme {
             self.quiet_ink(),
             self.roles.ntp_bar_solid,
             self.stock_roles().ntp_bar_solid,
-        )
-    }
-
-    pub fn idle_go_fill(&self) -> RgbaColor {
-        backdrop_over(self.roles.go_button_idle, self.roles.ntp_bar_solid)
-    }
-
-    pub fn quiet_go_label(&self) -> RgbaColor {
-        let stock = self.stock_roles();
-        self.readable_ink(
-            self.quiet_ink(),
-            self.idle_go_fill(),
-            backdrop_over(stock.go_button_idle, stock.ntp_bar_solid),
         )
     }
 
@@ -1534,6 +1598,23 @@ mod tests {
                 {"color": {"a": 1, "b": 0.8458532186887178, "g": 0.6102686258229979, "r": 0.3541467813112822}, "x": 0.23055959302325582, "y": 0.3521984011627907}
             ]
         })
+    }
+
+    #[test]
+    fn with_stop_color_keeps_the_exact_colour_and_moves_the_knob_onto_it() {
+        let look = ProfileTheme::starting(RgbaColor::hex(0x3B82F6))
+            .look
+            .with_added_stop();
+        let picked = ThemeColor::from_rgba(RgbaColor::hex(0x1A2B3C));
+        let next = look.with_stop_color(1, picked);
+        assert_eq!(next.stops[0], look.stops[0]);
+        assert_eq!(next.stops[1].color.to_rgba().to_hex_rgb(), "#1A2B3C");
+        let (x, y) = pad_position(picked);
+        assert_eq!((next.stops[1].x, next.stops[1].y), (x, y));
+        let lightness = stop_lightness(&next.stops[1]);
+        let round_trip = pad_color(x, y, lightness).to_rgba().to_hex_rgb();
+        assert_eq!(round_trip, "#1A2B3C");
+        assert_eq!(look.with_stop_color(9, picked), look);
     }
 
     #[test]
@@ -1698,18 +1779,24 @@ mod tests {
     fn a_custom_theme_tints_the_go_button_with_its_most_vivid_colour() {
         let theme = blue_black_theme();
         let blue = hue_of(RgbaColor::new(0.1, 0.25, 0.85, 1.0));
-        for dark in [true, false] {
-            let custom = Theme::custom(&theme, ProfileColor::Plum, dark, LookSource::App, true);
+        for (dark, profile) in [true, false]
+            .into_iter()
+            .flat_map(|dark| [ProfileColor::Plum, ProfileColor::Green].map(|color| (dark, color)))
+        {
+            let custom = Theme::custom(&theme, profile, dark, LookSource::App, true);
             let stock = tokens::roles(custom.dark());
             for (shown, stock) in [
                 (custom.roles.go_button, stock.go_button),
                 (custom.roles.go_button_hover, stock.go_button_hover),
                 (custom.roles.go_button_pressed, stock.go_button_pressed),
             ] {
-                assert_ne!(shown, stock, "dark {dark}: no longer the stock colour");
+                assert_ne!(
+                    shown, stock,
+                    "dark {dark} {profile:?}: no longer the stock colour"
+                );
                 assert!(
                     hue_gap(hue_of(shown), blue) < 0.01,
-                    "dark {dark}: {} takes the theme's blue hue",
+                    "dark {dark} {profile:?}: {} takes the theme's blue hue, not the profile preset's",
                     shown.to_hex()
                 );
                 let (_, stock_s, stock_l) =
@@ -1742,6 +1829,31 @@ mod tests {
         for dark in [true, false] {
             let preset = Theme::preset(ThemeFamily::Preset(ProfileColor::Plum), dark);
             assert_eq!(preset.roles.go_button, tokens::roles(dark).go_button);
+        }
+    }
+
+    #[test]
+    fn every_preset_but_plum_tints_the_go_button_with_its_own_hue() {
+        for dark in [true, false] {
+            let stock = tokens::roles(dark).go_button;
+            for color in ProfileColor::ALL {
+                let preset = Theme::preset(ThemeFamily::Preset(color), dark);
+                let go = preset.roles.go_button;
+                if color == ProfileColor::Plum {
+                    assert_eq!(go, stock, "Plum keeps the stock Go button");
+                    continue;
+                }
+                assert_ne!(go, stock, "{color:?} dark={dark} tints the Go button");
+                let accent = color.spec().power_up_color();
+                if ink_chroma(accent) >= NEUTRAL_LOOK_CHROMA {
+                    assert!(
+                        hue_gap(hue_of(go), hue_of(accent)) < 2.0 / 360.0,
+                        "{color:?} dark={dark} Go hue {} follows its accent {}",
+                        hue_of(go),
+                        hue_of(accent)
+                    );
+                }
+            }
         }
     }
 
@@ -1856,7 +1968,7 @@ mod tests {
 
     #[test]
     fn adaptive_sidebar_ink_uses_dark_labels_and_marks_across_mid_bright_tints() {
-        for rgb in [0x56a470, 0x4899a7, 0xb48640] {
+        for rgb in [0x56a470, 0x4899a7, 0xb48640, 0xff00ff] {
             let tint = RgbaColor::hex(rgb);
             assert!((3.0..4.5).contains(&RgbaColor::WHITE.contrast_ratio(tint)));
             for (mode, app_dark) in [
@@ -1898,7 +2010,13 @@ mod tests {
                     assert_eq!(sidebar.roles.mark, RgbaColor::BLACK);
                     assert_eq!(sidebar.pinned_divider.to_u8()[..3], [0, 0, 0]);
                     assert_eq!(sidebar.row_selected_text, RgbaColor::BLACK);
+                    let fill = sidebar.roles.pinned_resting;
+                    let row = fill.with_alpha(fill.a * NEW_TAB_FILL_OPACITY).over(tint);
                     for label in [sidebar.roles.text_tab, sidebar.roles.text_secondary] {
+                        assert!(
+                            shown_contrast(label, row) >= SIDEBAR_TEXT_CONTRAST,
+                            "{rgb:x} {mode:?} {label:?}"
+                        );
                         assert!(shown_contrast(label, tint) >= 4.5, "{rgb:x} {mode:?}");
                     }
                 }
@@ -1995,10 +2113,6 @@ mod tests {
         assert_eq!(odd.caret_color(FieldSurface::NtpBarSolid), RgbaColor::BLACK);
         let light = Theme::preset(ThemeFamily::Preset(ProfileColor::Plum), false);
         assert_eq!(light.caret_color(FieldSurface::Field), tokens::CARET_LIGHT);
-        assert!(
-            light.caret_color_on_row(RgbaColor::white(0.7), RgbaColor::white(0.7))
-                == tokens::CARET_LIGHT
-        );
         let quiet = light.quiet_bar_glyph();
         assert!(quiet.a > 0.0);
     }
@@ -2070,6 +2184,113 @@ mod tests {
         assert_eq!(theme.selected_tab_glow(SelectedTabGlow::Off).opacity, 0.0);
     }
 
+    #[test]
+    fn high_contrast_strengthens_borders_and_accents_without_changing_defaults() {
+        for dark in [false, true] {
+            let base = Theme::preset(ThemeFamily::Preset(ProfileColor::Blue), dark);
+            let expected_default = if dark {
+                tokens::DARK.accent
+            } else {
+                tokens::LIGHT.accent
+            };
+            assert_eq!(base.roles.accent, expected_default);
+            let hc = base.high_contrast();
+            assert!(hc.roles.divider.a >= 0.35);
+            assert!(hc.pinned_divider.a >= 0.35);
+            assert!(hc.roles.panel_border.a >= 0.40);
+            assert!(hc.roles.popover_border.a >= 0.42);
+            assert!(hc.roles.control_border.a >= 0.38);
+            assert!(hc.roles.field_border.a >= 0.42);
+            assert!(hc.roles.accent.contrast_ratio(hc.roles.panel) >= 4.5);
+            assert!(hc.roles.accent.contrast_ratio(hc.roles.on_accent) >= 4.5);
+            assert!(hc.roles.destructive.contrast_ratio(hc.roles.panel) >= 4.5);
+            assert!(hc.roles.destructive.contrast_ratio(hc.roles.on_accent) >= 4.5);
+            assert!(hc.roles.form_accent.contrast_ratio(hc.roles.panel) >= 4.5);
+            assert!(hc.roles.form_accent.contrast_ratio(hc.roles.on_accent) >= 4.5);
+            assert!(
+                hc.roles
+                    .form_accent_pressed
+                    .contrast_ratio(hc.roles.on_accent)
+                    >= 4.5
+            );
+        }
+        let mut custom = Theme::preset(ThemeFamily::Preset(ProfileColor::Blue), false);
+        let strong_custom = RgbaColor::hex(0x005500);
+        let strong_form = RgbaColor::hex(0x0044AA);
+        let strong_pressed = RgbaColor::hex(0x003388);
+        custom.roles.accent = strong_custom;
+        custom.roles.form_accent = strong_form;
+        custom.roles.form_accent_pressed = strong_pressed;
+        let custom_hc = custom.high_contrast();
+        assert_eq!(custom_hc.roles.accent, strong_custom);
+        assert_eq!(custom_hc.roles.form_accent, strong_form);
+        assert_eq!(custom_hc.roles.form_accent_pressed, strong_pressed);
+
+        let mut dark_custom = Theme::preset(ThemeFamily::Preset(ProfileColor::Blue), true);
+        dark_custom.roles.panel = RgbaColor::hex(0x000000);
+        dark_custom.roles.accent = RgbaColor::hex(0x757575);
+        let dark_hc = dark_custom.high_contrast();
+        assert!(dark_hc.roles.accent.contrast_ratio(dark_hc.roles.panel) >= 4.5);
+        assert!(dark_hc.roles.accent.contrast_ratio(dark_hc.roles.on_accent) >= 4.5);
+        assert!(
+            dark_hc
+                .roles
+                .form_accent
+                .contrast_ratio(dark_hc.roles.on_accent)
+                >= 4.5
+        );
+        assert!(
+            dark_hc
+                .roles
+                .form_accent_pressed
+                .contrast_ratio(dark_hc.roles.on_accent)
+                >= 4.5
+        );
+        assert!(
+            dark_hc
+                .roles
+                .destructive
+                .contrast_ratio(dark_hc.roles.on_accent)
+                >= 4.5
+        );
+
+        let mut bright_dark = Theme::preset(ThemeFamily::Preset(ProfileColor::Blue), true);
+        let bright_custom = RgbaColor::hex(0x88E5A0);
+        let bright_pressed = RgbaColor::hex(0x6ED48A);
+        bright_dark.roles.accent = bright_custom;
+        bright_dark.roles.form_accent = bright_custom;
+        bright_dark.roles.form_accent_pressed = bright_pressed;
+        bright_dark.roles.on_accent = RgbaColor::BLACK;
+        let bright_hc = bright_dark.high_contrast();
+        assert_eq!(bright_hc.roles.accent, bright_custom);
+        assert_eq!(bright_hc.roles.form_accent, bright_custom);
+        assert_eq!(bright_hc.roles.form_accent_pressed, bright_pressed);
+        assert_eq!(bright_hc.roles.on_accent, RgbaColor::BLACK);
+
+        for (dark, panel_hex, accent) in [
+            (true, 0x555555, RgbaColor::hex(0x5B9BFF)),
+            (true, 0x757575, RgbaColor::hex(0x7CB2FF)),
+            (false, 0xFFFFFF, RgbaColor::hex(0x000000).with_alpha(0.2)),
+        ] {
+            let mut mid = Theme::preset(ThemeFamily::Preset(ProfileColor::Blue), dark);
+            mid.roles.panel = RgbaColor::hex(panel_hex);
+            mid.roles.accent = accent;
+            let mid_hc = mid.high_contrast();
+            let panel = mid_hc.opaque_surface(mid_hc.roles.panel);
+            for token in [
+                mid_hc.roles.accent,
+                mid_hc.roles.destructive,
+                mid_hc.roles.form_accent,
+                mid_hc.roles.form_accent_pressed,
+            ] {
+                let shown = token.over(panel);
+                let ink = mid_hc.roles.on_accent.over(shown);
+                assert!(shown.contrast_ratio(panel) >= 4.5);
+                assert!(ink.contrast_ratio(shown) >= 4.5);
+            }
+        }
+    }
+
     proptest! {
         #[test]
         fn theme_area_stays_finite(r in -3.9f64..3.9, g in 0f64..1.0, b in 0f64..1.0, x in 0f64..1.0, y in 0f64..1.0, angle in -720f64..720.0) {
@@ -2087,3 +2308,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "command_bar_theme_tests.rs"]
+mod command_bar_theme_tests;

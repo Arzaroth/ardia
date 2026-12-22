@@ -1,21 +1,15 @@
 use std::time::Duration;
 
-use gpui::{
-    AppContext as _, Bounds, Modifiers, Pixels, ScaledPixels, TestAppContext, VisualTestContext,
-    point, px,
-};
+use gpui::{Bounds, Modifiers, Pixels, ScaledPixels, TestAppContext, point, px};
 
-use super::support::Browser;
+use super::support::MacGlass;
+use super::support::{Browser, InWindow, near};
 
 #[derive(Debug)]
 struct CardPaint {
     group_alpha: Option<f32>,
     plate_fill: Option<f32>,
     groups: usize,
-}
-
-fn near(a: f32, b: f32) -> bool {
-    (a - b).abs() <= 1.0
 }
 
 fn same_frame(scaled: Bounds<ScaledPixels>, scale: f32, card: Bounds<Pixels>) -> bool {
@@ -43,7 +37,7 @@ fn plate_fill(scene: &gpui::Scene, scale: f32, card: Bounds<Pixels>) -> Option<f
 }
 
 fn card_paint(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) -> CardPaint {
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
@@ -66,7 +60,6 @@ fn card_paint(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) 
             },
         }
     })
-    .expect("the window is open")
 }
 
 fn step(cx: &mut TestAppContext, browser: &Browser, millis: u64) {
@@ -102,8 +95,8 @@ fn the_hover_card_fades_in_and_out_as_one_layer(cx: &mut TestAppContext) {
     browser.settle_rows(cx);
     let row_selector: &'static str =
         Box::leak(format!("tab-row:{}", first.as_str()).into_boxed_str());
-    let row = browser.bounds(cx, row_selector).expect("the row");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let row = browser.drawn(cx, row_selector);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(row.center(), None, Modifiers::none());
     visual.run_until_parked();
     visual.simulate_mouse_move(
@@ -131,7 +124,7 @@ fn the_hover_card_fades_in_and_out_as_one_layer(cx: &mut TestAppContext) {
     let rest_fill = rest.plate_fill.expect("the resting plate");
     assert_one_faded_layer(&fading_in, rest_fill, "fade in");
 
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(
         point(card.right() + px(40.), card.bottom() + px(120.)),
         None,
@@ -151,20 +144,77 @@ fn the_hover_card_fades_in_and_out_as_one_layer(cx: &mut TestAppContext) {
     assert_one_faded_layer(&fading_out, rest_fill, "fade out");
 }
 
-fn card_glass(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) -> Vec<f32> {
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+#[derive(Debug)]
+struct CardGlass {
+    surface_alpha: Option<f32>,
+    tiles: Vec<f32>,
+    outlined_tiles: usize,
+    under_metal: usize,
+    on_tiles: usize,
+}
+
+fn card_glass(browser: &Browser, cx: &mut TestAppContext, card: Bounds<Pixels>) -> CardGlass {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
-        window
-            .rendered_scene()
-            .liquid_glass_regions
+        let scene = window.rendered_scene();
+        let on_card = |bounds: Bounds<ScaledPixels>| {
+            encloses(card_scaled(card, scale), 1.0, pixel_bounds(bounds))
+        };
+        let surface = scene
+            .groups
             .iter()
-            .filter(|region| encloses(card_scaled(card, scale), 1.0, pixel_bounds(region.bounds)))
-            .map(|region| region.alpha)
-            .collect()
+            .find(|group| group.surface.is_some() && same_frame(group.bounds, scale, card));
+        let tiles = surface.map_or_else(Vec::new, |group| {
+            group
+                .surface_glass
+                .iter()
+                .filter(|region| {
+                    on_card(region.bounds)
+                        && region.style == gpui::LiquidGlassStyle::InteractiveClear
+                })
+                .copied()
+                .collect::<Vec<_>>()
+        });
+        CardGlass {
+            surface_alpha: surface.map(|group| group.alpha),
+            tiles: tiles.iter().map(|region| region.alpha).collect(),
+            outlined_tiles: surface.map_or(0, |group| {
+                let content = group.content.borrow();
+                tiles
+                    .iter()
+                    .filter(|tile| {
+                        content.quads.iter().any(|quad| {
+                            quad.bounds == tile.bounds
+                                && quad.border_widths.left.0 >= scale
+                                && quad.border_color.l < 0.5
+                                && quad.border_color.a >= 0.1
+                        })
+                    })
+                    .count()
+            }),
+            under_metal: scene
+                .liquid_glass_regions
+                .iter()
+                .filter(|region| on_card(region.bounds))
+                .count(),
+            on_tiles: surface.map_or(0, |group| {
+                group
+                    .content
+                    .borrow()
+                    .quads
+                    .iter()
+                    .filter(|quad| quad.background.as_solid().is_some_and(|fill| fill.a > 0.0))
+                    .filter(|quad| {
+                        tiles
+                            .iter()
+                            .any(|tile| encloses(tile.bounds, 1.0, pixel_bounds(quad.bounds)))
+                    })
+                    .count()
+            }),
+        }
     })
-    .expect("the window is open")
 }
 
 fn card_scaled(card: Bounds<Pixels>, scale: f32) -> Bounds<ScaledPixels> {
@@ -178,25 +228,44 @@ fn pixel_bounds(bounds: Bounds<ScaledPixels>) -> Bounds<Pixels> {
     }
 }
 
+fn assert_tiles_ride_on_the_card_glass(glass: &CardGlass, rest: &CardGlass, phase: &str) {
+    assert_eq!(
+        glass.tiles, rest.tiles,
+        "{phase}: every action tile stays native glass on the card's own glass, at its resting alpha, since the card's layer fades it: {glass:?}"
+    );
+    assert_eq!(
+        glass.under_metal, 0,
+        "{phase}: no glass on the card sits under GPUI's Metal layer: {glass:?}"
+    );
+    assert_eq!(
+        glass.on_tiles, rest.on_tiles,
+        "{phase}: no frost stands in for a tile inside the card: {glass:?}"
+    );
+}
+
 #[gpui::test]
-fn the_hover_cards_tiles_are_native_glass_that_fades_with_the_card(cx: &mut TestAppContext) {
+fn the_hover_card_is_one_native_glass_surface_above_the_page_through_the_whole_fade(
+    cx: &mut TestAppContext,
+) {
     let browser = Browser::open(cx);
-    VisualTestContext::from_window(browser.handle.into(), cx).set_composites_liquid_glass(true);
+    browser.visual(cx).composite_mac_glass(true);
     crate::look::note_liquid_glass_available(true);
     let first = browser.new_tab(cx, "https://example.org/");
     browser.new_tab(cx, "https://example.net/");
     browser.act(
         cx,
         ardia_state::Action::UpdateSettings {
-            patch: ardia_state::settings::SettingsPatch::new().set("glassTintAmount", 0.5),
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("appearance", "light")
+                .set("glassTintAmount", 0.5),
             from_sync: false,
         },
     );
     browser.settle_rows(cx);
     let row_selector: &'static str =
         Box::leak(format!("tab-row:{}", first.as_str()).into_boxed_str());
-    let row = browser.bounds(cx, row_selector).expect("the row");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let row = browser.drawn(cx, row_selector);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(row.center(), None, Modifiers::none());
     visual.run_until_parked();
     visual.simulate_mouse_move(
@@ -214,22 +283,87 @@ fn the_hover_cards_tiles_are_native_glass_that_fades_with_the_card(cx: &mut Test
         }
         assert!(waited < 2000, "the card shows once the pointer rests");
     };
-    step(cx, &browser, 30);
-    let fading = card_glass(&browser, cx, card);
+    let mut fading_in = Vec::new();
+    let mut waited = 0;
+    loop {
+        let glass = card_glass(&browser, cx, card);
+        match glass.surface_alpha {
+            Some(alpha) if alpha >= 1.0 => break,
+            Some(_) => fading_in.push(glass),
+            None => {}
+        }
+        step(cx, &browser, 15);
+        waited += 15;
+        assert!(waited < 1000, "the card settles: {fading_in:?}");
+    }
     step(cx, &browser, 400);
     let rest = card_glass(&browser, cx, card);
     let strength = crate::primitives::glass::CONTROL_GLASS_STRENGTH;
-    assert!(
-        rest.len() >= 2,
-        "each action tile is native glass: {rest:?}"
+    assert_eq!(rest.surface_alpha, Some(1.0), "{rest:?}");
+    assert_eq!(
+        rest.tiles.len(),
+        3,
+        "each of the three action tiles is native glass on the card: {rest:?}"
     );
     assert!(
-        rest.iter().all(|alpha| (alpha - strength).abs() < 1e-5),
+        rest.tiles
+            .iter()
+            .all(|alpha| (alpha - strength).abs() < 1e-5),
         "{rest:?}"
     );
-    assert_eq!(fading.len(), rest.len(), "the tiles stay native mid-fade");
+    assert_eq!(
+        rest.outlined_tiles,
+        rest.tiles.len(),
+        "each light glass action needs a dark edge even over white: {rest:?}"
+    );
+    assert_tiles_ride_on_the_card_glass(&rest, &rest, "rest");
     assert!(
-        fading.iter().all(|alpha| *alpha > 0.0 && *alpha < strength),
-        "the tiles fade with the card: {fading:?}"
+        fading_in.len() >= 3,
+        "the fade in spans several frames: {fading_in:?}"
+    );
+    let mut last_alpha = 0.0;
+    for glass in &fading_in {
+        assert_tiles_ride_on_the_card_glass(glass, &rest, "fade in");
+        let alpha = glass.surface_alpha.expect("the card is a glass surface");
+        assert!(
+            alpha > last_alpha && alpha < 1.0,
+            "fade in: the card's glass brightens on every frame: {fading_in:?}"
+        );
+        last_alpha = alpha;
+    }
+
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(
+        point(card.right() + px(40.), card.bottom() + px(120.)),
+        None,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let mut fading_out = Vec::new();
+    let mut waited = 0;
+    loop {
+        let glass = card_glass(&browser, cx, card);
+        match glass.surface_alpha {
+            Some(alpha) if alpha < 1.0 => fading_out.push(glass),
+            None if !fading_out.is_empty() => break,
+            _ => {}
+        }
+        step(cx, &browser, 15);
+        waited += 15;
+        assert!(waited < 1500, "the card leaves once the pointer is gone");
+    }
+    let mut last_alpha = 1.0;
+    for glass in &fading_out {
+        assert_tiles_ride_on_the_card_glass(glass, &rest, "fade out");
+        let alpha = glass.surface_alpha.expect("the card is a glass surface");
+        assert!(
+            alpha > 0.0 && alpha < last_alpha,
+            "fade out: the card's glass dims on every frame: {fading_out:?}"
+        );
+        last_alpha = alpha;
+    }
+    assert!(
+        fading_out.len() >= 2,
+        "fade out: the card leaves as native glass over several frames: {fading_out:?}"
     );
 }

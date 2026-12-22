@@ -1,51 +1,52 @@
 pub mod abi;
 pub mod bridge_event;
+pub mod capture;
 pub mod commands;
 pub mod desktop;
 pub mod engine_api;
 pub mod error;
+mod event_weight;
 pub mod events;
 pub mod launch;
 pub mod loader;
 pub mod mock;
 pub mod mock_gate;
+mod page_script;
 pub mod policy;
+pub mod recent;
 pub mod reply;
 pub mod services;
 pub mod types;
+mod wire_engine;
 
-#[cfg(target_os = "linux")]
-pub mod linux;
-#[cfg(target_os = "macos")]
-pub mod macos;
-#[cfg(target_os = "windows")]
-pub mod windows;
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+mod platform;
+pub use platform::host::*;
 
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+pub use bridge_event::LinkActivation;
+pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
 pub use commands::{
     EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
 };
 pub use error::{EngineError, EngineResult};
 pub use events::{
-    DEFAULT_EVENT_CAPACITY, EngineEvent, EventBus, EventStamp, EventSubscription,
-    OPEN_PROMPT_LIMIT, PromptKey, UrlSender,
+    DEFAULT_EVENT_CAPACITY, EXTENSION_ACTIVATION, EngineEvent, EventBus, EventStamp,
+    EventSubscription, OPEN_PROMPT_LIMIT, PromptKey, UrlSender,
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
+pub use page_script::{PAGE_SCRIPT, page_script_block};
 pub use policy::{
     ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
 };
 pub use reply::{Reply, Responder};
 pub use services::{DownloadCommand, SecretValue, ServiceName, Services};
 pub use types::*;
-
-pub const PAGE_SCRIPT: &str = include_str!("page_script.js");
 
 pub const KEPT_ALREADY_ASLEEP: i32 = -1;
 pub const KEPT_SLEPT_PAST_SOFT_KEEPS: i32 = 200;
@@ -78,13 +79,17 @@ pub trait BrowserEngine {
     fn set_page_script(&self, script: Option<&str>) -> EngineResult<()>;
     fn global(&self, command: GlobalCommand) -> EngineResult<()>;
 
-    fn begin_tracing(&self) -> Reply<bool> {
-        Reply::err(EngineError::Unsupported("trace the engine"))
+    fn begin_tracing(&self) -> Reply<bool>;
+
+    fn end_tracing(&self, keep: bool) -> Reply<Option<String>>;
+
+    fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {
+        let _ = window;
+        Reply::err(EngineError::Unsupported("pick in macOS's share picker"))
     }
 
-    fn end_tracing(&self, keep: bool) -> Reply<Option<String>> {
-        let _ = keep;
-        Reply::err(EngineError::Unsupported("trace the engine"))
+    fn read_clipboard_text(&self) -> Reply<String> {
+        Reply::err(EngineError::Unsupported("read the clipboard"))
     }
 
     fn default_profile(&self) -> EngineResult<EngineProfileId>;
@@ -101,16 +106,13 @@ pub trait BrowserEngine {
         &self,
         profile: EngineProfileId,
         path: &str,
-    ) -> EngineResult<Option<String>>;
+    ) -> Reply<Option<String>>;
     fn sleep_idle_profile(
         &self,
         profile: EngineProfileId,
         hosted_tabs: &[EngineTabId],
     ) -> EngineResult<Option<String>>;
-    fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
-        let _ = holds;
-        Err(EngineError::Unsupported("keep tabs for the ardia command"))
-    }
+    fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept>;
     fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String>;
     fn fetch_icon(
         &self,
@@ -124,6 +126,15 @@ pub trait BrowserEngine {
         kinds: &[BrowsingDataKind],
         since_ms: Option<f64>,
     ) -> Reply<()>;
+    fn clear_container(
+        &self,
+        profile: EngineProfileId,
+        container: &str,
+        kinds: &[BrowsingDataKind],
+        since_ms: Option<f64>,
+        origin: Option<&str>,
+    ) -> Reply<()>;
+    fn delete_container(&self, profile: EngineProfileId, container: &str) -> Reply<()>;
 
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId>;
     fn app_owns_windows(&self) -> bool {
@@ -142,6 +153,18 @@ pub trait BrowserEngine {
     fn detach_app_window(&self, window: EngineWindowId) {
         let _ = window;
     }
+    fn presents_extension_windows(&self) -> bool;
+    fn set_tab_slot(
+        &self,
+        _window: EngineWindowId,
+        _tab: EngineTabId,
+        _frame: Option<Rect>,
+        _holes: &[PageHole],
+    ) -> EngineResult<()> {
+        Err(EngineError::Unsupported(
+            "placing tabs in app-owned windows",
+        ))
+    }
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo>;
     fn native_window_handle(&self, window: EngineWindowId) -> EngineResult<NativeWindow>;
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView>;
@@ -150,6 +173,7 @@ pub trait BrowserEngine {
     fn open_extension_view(
         &self,
         window: EngineWindowId,
+        source: EngineTabId,
         url: &str,
         profile: EngineProfileId,
         kind: ExtensionViewKind,
@@ -160,6 +184,7 @@ pub trait BrowserEngine {
         state: Option<&str>,
         profile: EngineProfileId,
         foreground: bool,
+        container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>>;
     fn duplicate_tab(
         &self,
@@ -167,6 +192,7 @@ pub trait BrowserEngine {
         source: EngineTabId,
         profile: EngineProfileId,
         foreground: bool,
+        container: Option<&str>,
     ) -> EngineResult<Option<EngineTabId>>;
     fn adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption>;
     fn can_adopt_tab(&self, window: EngineWindowId, tab: EngineTabId) -> EngineResult<Adoption>;
@@ -196,13 +222,17 @@ pub trait BrowserEngine {
     fn autofill_prompt(&self, tab: EngineTabId) -> EngineResult<Option<AutofillPrompt>>;
     fn tab_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()>;
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool>;
+    fn adopt_offer(&self, window: EngineWindowId, offer: &str) -> EngineResult<EngineTabId> {
+        let _ = (window, offer);
+        Err(EngineError::Unsupported("adopt engine tabs"))
+    }
+    fn refuse_offer(&self, offer: &str) -> EngineResult<()> {
+        let _ = offer;
+        Err(EngineError::Unsupported("refuse engine tabs"))
+    }
     fn sleep_if_hidden(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>>;
-    fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
-        self.sleep_if_hidden(tab, seconds)
-    }
-    fn wake_if_sleeping(&self, _tab: EngineTabId) -> EngineResult<bool> {
-        Ok(false)
-    }
+    fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>>;
+    fn wake_if_sleeping(&self, tab: EngineTabId) -> EngineResult<bool>;
     fn execute_extension_action(
         &self,
         tab: EngineTabId,
@@ -237,6 +267,37 @@ pub trait BrowserEngine {
         let _ = (tab, cover, fade);
         Err(EngineError::Unsupported("cover pages on this platform"))
     }
+    fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<CaptureFrame>> {
+        let _ = tab;
+        Reply::err(EngineError::Unsupported("capture pages on this platform"))
+    }
+    fn copy_capture(&self, frame: u64, area: CaptureArea) -> Reply<CapturedImage> {
+        let _ = (frame, area);
+        Reply::err(EngineError::Unsupported("capture pages on this platform"))
+    }
+    fn copy_capture_image(
+        &self,
+        png: Vec<u8>,
+        points: (f64, f64),
+        job: u64,
+    ) -> Reply<CapturedImage> {
+        let _ = (png, points, job);
+        Reply::err(EngineError::Unsupported("capture pages on this platform"))
+    }
+    fn begin_capture_copy(&self, tab: EngineTabId, job: u64) -> bool {
+        let _ = (tab, job);
+        false
+    }
+    fn cancel_capture_copy(&self, job: u64) {
+        let _ = job;
+    }
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        let _ = job;
+        false
+    }
+    fn release_capture(&self, frame: u64) {
+        let _ = frame;
+    }
     fn devtools_call(
         &self,
         tab: EngineTabId,
@@ -245,12 +306,11 @@ pub trait BrowserEngine {
         timeout: Duration,
     ) -> Reply<Value>;
 
-    fn devtools_layout(&self, tab: EngineTabId, size: Size) -> EngineResult<DevToolsLayout> {
-        let _ = (tab, size);
-        Err(EngineError::Unsupported("lay out DevTools"))
-    }
+    fn devtools_layout(&self, tab: EngineTabId, size: Size) -> EngineResult<DevToolsLayout>;
 
     fn call_service(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Value>;
+
+    fn call_service_raw(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Vec<u8>>;
 
     fn call_service_secret(
         &self,
@@ -285,8 +345,21 @@ pub trait BrowserEngine {
         self.global(GlobalCommand::SetAutoPictureInPicture { enabled })
     }
 
+    fn set_pip_close_pauses_video(&self, pauses: bool) -> EngineResult<()> {
+        self.global(GlobalCommand::SetPictureInPictureClosePausesVideo { pauses })
+    }
+
+    fn set_pip_glass(&self, glass: bool) -> EngineResult<()> {
+        self.global(GlobalCommand::SetPictureInPictureGlass { glass })
+    }
+
     fn set_video_upscaling(&self, enabled: bool) -> EngineResult<()> {
         self.global(GlobalCommand::SetVideoUpscaling { enabled })
+    }
+
+    fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
+        let _ = (peek, split);
+        Err(EngineError::Unsupported("set the link peek keys"))
     }
 
     fn resolve_permission(
@@ -324,13 +397,6 @@ pub trait BrowserEngine {
 
     fn select_device(&self, chooser_id: i32, index: i32) -> EngineResult<()> {
         self.global(GlobalCommand::SelectDevice { chooser_id, index })
-    }
-
-    fn cancel_device_chooser(&self, chooser_id: i32) -> EngineResult<()> {
-        self.global(GlobalCommand::DeviceChooserAction {
-            chooser_id,
-            action: DevicePickerAction::Cancel,
-        })
     }
 
     fn start_casting(&self, dialog_id: i32, sink_id: &str, mode: i32) -> EngineResult<()> {
@@ -398,19 +464,6 @@ pub trait BrowserEngine {
         on: bool,
     ) -> EngineResult<()> {
         self.profile_command(profile, ProfileCommand::SetFlag { flag, on })
-    }
-
-    fn unload_component_extension(
-        &self,
-        profile: EngineProfileId,
-        extension_id: &str,
-    ) -> EngineResult<()> {
-        self.profile_command(
-            profile,
-            ProfileCommand::UnloadComponentExtension {
-                extension_id: extension_id.to_owned(),
-            },
-        )
     }
 
     fn set_active_profile(
@@ -523,10 +576,6 @@ pub trait BrowserEngine {
         self.tab_action(tab, TabAction::Discard)
     }
 
-    fn set_frozen(&self, tab: EngineTabId, frozen: bool) -> EngineResult<()> {
-        self.tab_command(tab, TabCommand::SetFrozen { frozen })
-    }
-
     fn show_devtools(&self, tab: EngineTabId) -> EngineResult<()> {
         self.tab_command(tab, TabCommand::ShowDevTools)
     }
@@ -542,16 +591,6 @@ pub trait BrowserEngine {
 
     fn close_devtools(&self, tab: EngineTabId) -> EngineResult<()> {
         self.tab_command(tab, TabCommand::CloseDevTools)
-    }
-
-    fn execute_js(&self, tab: EngineTabId, code: &str, frame: Option<&str>) -> EngineResult<()> {
-        self.tab_command(
-            tab,
-            TabCommand::ExecuteJavaScript {
-                code: code.to_owned(),
-                frame: frame.map(str::to_owned),
-            },
-        )
     }
 
     fn call_page(&self, tab: EngineTabId, kind: &str, json: &str) -> EngineResult<()> {
@@ -581,10 +620,6 @@ pub trait BrowserEngine {
         )
     }
 
-    fn exit_pip(&self, tab: EngineTabId) -> EngineResult<()> {
-        self.tab_command(tab, TabCommand::ExitPictureInPicture)
-    }
-
     fn show_cast_dialog(&self, tab: EngineTabId) -> EngineResult<bool> {
         self.tab_action(tab, TabAction::ShowCastDialog)
     }
@@ -599,20 +634,7 @@ pub trait BrowserEngine {
         action: PasswordPromptAction,
         username: Option<&str>,
         password: Option<&str>,
-    ) -> EngineResult<()> {
-        if password.is_some() {
-            return Err(EngineError::Unsupported(
-                "save an edited password on this platform",
-            ));
-        }
-        self.tab_command(
-            tab,
-            TabCommand::ResolvePasswordPrompt {
-                action,
-                username: username.map(str::to_owned),
-            },
-        )
-    }
+    ) -> EngineResult<()>;
 
     fn resolve_shown_password_prompt(
         &self,
@@ -649,15 +671,6 @@ pub trait BrowserEngine {
         )
     }
 
-    fn set_page_background_color(&self, tab: EngineTabId, color: Option<Rgba>) -> EngineResult<()> {
-        self.tab_command(
-            tab,
-            TabCommand::SetPageBackgroundColor {
-                color: color.map(Rgba::clamped),
-            },
-        )
-    }
-
     fn note_shown(&self, tab: EngineTabId, shown: bool) -> EngineResult<()> {
         self.tab_command(tab, TabCommand::NoteShown { shown })
     }
@@ -666,90 +679,6 @@ pub trait BrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn page_script_is_the_page_channel_function() {
-        assert!(PAGE_SCRIPT.starts_with("(function (post) {"));
-        assert!(PAGE_SCRIPT.trim_end().ends_with("})"));
-        assert!(PAGE_SCRIPT.contains("return receive;"));
-        assert!(
-            !PAGE_SCRIPT
-                .lines()
-                .any(|line| line.trim_start().starts_with("//"))
-        );
-        assert!(!PAGE_SCRIPT.contains("/*"));
-    }
-
-    #[test]
-    fn command_wheel_passes_through_zero_delta_y_without_cancelling_or_disarming() {
-        let script_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/page_script.js");
-        let harness = r#"
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
-const script = readFileSync(process.argv[1], "utf8");
-const start = script.indexOf("    const getterOf = (proto, name) =>");
-const end = script.indexOf("  handlers.config = (config) =>");
-assert.ok(start > 0 && end > start);
-const block = script.slice(script.lastIndexOf("  try {", start), end);
-const sent = [];
-const listeners = new Set();
-class Event {
-  constructor({ cancelable = true } = {}) {
-    this._cancelable = cancelable;
-    this._prevented = false;
-  }
-  get cancelable() { return this._cancelable; }
-  get defaultPrevented() { return this._prevented; }
-  preventDefault() { if (this._cancelable) this._prevented = true; }
-}
-class MouseEvent extends Event {
-  constructor(init = {}) { super(init); this._meta = !!init.metaKey; }
-  get metaKey() { return this._meta; }
-}
-class WheelEvent extends MouseEvent {
-  constructor(init = {}) { super(init); this._deltaY = init.deltaY ?? 0; }
-  get deltaY() { return this._deltaY; }
-}
-class EventTarget {
-  addEventListener(type, fn) { if (type === "wheel") listeners.add(fn); }
-  removeEventListener(type, fn) { if (type === "wheel") listeners.delete(fn); }
-}
-const window = new EventTarget();
-const handlers = Object.create(null);
-const apply = Reflect.apply;
-const guard = (fn) => function () { try { return apply(fn, this, arguments); } catch (e) {} };
-const send = (kind, data) => sent.push({ kind, data });
-runInNewContext(block, { window, handlers, apply, guard, send, Event, MouseEvent, WheelEvent, EventTarget, Object, Reflect });
-const wheel = ({ deltaY, cancelable = true, metaKey = true }) => {
-  const e = new WheelEvent({ deltaY, cancelable, metaKey });
-  for (const fn of [...listeners]) fn.call(window, e);
-  return e;
-};
-handlers.commandWheel({ armed: true });
-const horizontal = wheel({ deltaY: 0 });
-assert.equal(horizontal.defaultPrevented, false);
-assert.equal(listeners.size, 1);
-assert.deepEqual(sent, []);
-const vertical = wheel({ deltaY: -24 });
-assert.equal(vertical.defaultPrevented, true);
-assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ kind: "commandWheel", data: { handled: false, dy: -24 } }]);
-const plain = wheel({ deltaY: 12, metaKey: false });
-assert.equal(plain.defaultPrevented, false);
-assert.equal(listeners.size, 0);
-"#;
-        let output = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", harness])
-            .arg(&script_path)
-            .output()
-            .expect("node runs page_script commandWheel check");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
 
     #[test]
     fn engine_version_is_the_workspace_version() {

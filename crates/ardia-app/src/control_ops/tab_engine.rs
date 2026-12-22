@@ -1,11 +1,18 @@
 use std::time::Duration;
 
+use crate::control_ops::interceptors::with_tab;
+use ardia_engine::{EngineError, EngineResult};
 use ardia_state::TabId;
 use serde_json::{Map, Value, json};
 
+use super::kit::{bad, failed, or_done};
 use super::redact::{redact_text, redact_url};
-use super::table::{Done, Run, SocketMethod};
+use super::source_maps::safe_whole;
+pub use super::tab_engine_act::checked_act_params;
+use super::tab_engine_act::{ACT_KEYS, ACT_WHOLE_KEYS, act_params};
+use super::table::{Done, SocketMethod, method};
 use super::targets::{Serving, tab_of};
+use super::trace::n as number;
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -19,10 +26,28 @@ pub const INPUT_ACTIONS: [&str; 8] = [
 ];
 const INPUT_BUTTONS: [&str; 2] = ["left", "middle"];
 const INPUT_MODIFIERS: [&str; 4] = ["shift", "control", "alt", "meta"];
-const MAX_COORDINATE: f64 = 100_000.0;
+pub(super) const MAX_COORDINATE: f64 = 100_000.0;
 const MAX_WHEEL_DELTA: f64 = 10_000.0;
 const MAX_TEXT_LENGTH: usize = 4096;
 const MAX_KEY_LENGTH: usize = 32;
+
+pub const PLUGIN_LOCAL_PAGE: &str =
+    "Plugins can't read a tab showing a file on this computer or a privileged page.";
+pub const PLUGIN_FILE_ISOLATION_UNCONFIRMED: &str =
+    "This Ardia engine build can't enforce file-page isolation for plugin page reads.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageReader {
+    Anyone,
+    Plugin,
+}
+
+pub fn plugin_refuses_tab(state: &ardia_state::BrowserState, tab: &TabId) -> bool {
+    state.tab(tab.as_str()).is_none_or(|tab| {
+        crate::plugins::v3::env::shows_local_file(&tab.url)
+            || crate::plugins::v3::host::browser::disallowed_url(&tab.url)
+    })
+}
 
 pub struct EngineTab {
     pub tab: TabId,
@@ -47,11 +72,11 @@ pub fn engine_tab(c: &AppCoordinator, tab: &TabId) -> Option<EngineTab> {
 }
 
 pub fn engine_failure(problem: impl std::fmt::Display) -> ControlError {
-    ControlError::new("failed", problem.to_string())
+    failed(problem.to_string())
 }
 
 fn no_page(tab: &TabId) -> ControlError {
-    ControlError::new("failed", format!("Tab {tab} has no page open."))
+    failed(format!("Tab {tab} has no page open."))
 }
 
 fn defined(params: &Value, keys: &[&str], into: &mut Map<String, Value>) {
@@ -86,13 +111,25 @@ pub fn call_engine(
     });
 }
 
-fn with_tab(tab: &TabId, answer: Value) -> Value {
-    let mut out = Map::new();
-    out.insert("tab".into(), json!(tab.as_str()));
-    if let Value::Object(fields) = answer {
-        out.extend(fields);
+fn shape_page_answer(
+    tab: &TabId,
+    reader: PageReader,
+    mut answer: Value,
+) -> Result<Value, ControlError> {
+    if reader == PageReader::Plugin {
+        let confirmed = answer
+            .as_object_mut()
+            .and_then(|fields| fields.remove("allowFilePages"))
+            .and_then(|value| value.as_bool())
+            == Some(false);
+        if !confirmed {
+            return Err(ControlError::new(
+                "unsupported",
+                PLUGIN_FILE_ISOLATION_UNCONFIRMED,
+            ));
+        }
     }
-    Value::Object(out)
+    Ok(with_tab(tab, answer))
 }
 
 fn target_tab(
@@ -107,6 +144,12 @@ fn target_tab(
     Ok((target, Serving::new(c, connection, method)))
 }
 
+struct Forward {
+    method: &'static str,
+    engine_call: &'static str,
+    keys: &'static [&'static str],
+}
+
 fn forward(
     c: &AppCoordinator,
     connection: u64,
@@ -114,13 +157,44 @@ fn forward(
     done: Done,
     method: &'static str,
     engine_call: &'static str,
-    keys: &[&str],
+    keys: &'static [&'static str],
 ) {
-    let (target, serving) = match target_tab(c, &params, method, connection) {
-        Ok(found) => found,
-        Err(problem) => return done(Err(problem)),
-    };
+    forward_as(
+        c,
+        connection,
+        params,
+        done,
+        Forward {
+            method,
+            engine_call,
+            keys,
+        },
+        PageReader::Anyone,
+    );
+}
+
+fn forward_with_transform(
+    c: &AppCoordinator,
+    connection: u64,
+    params: Value,
+    done: Done,
+    route: Forward,
+    reader: PageReader,
+    transform: fn(Value) -> Value,
+) {
+    let Forward {
+        method,
+        engine_call,
+        keys,
+    } = route;
+    let (target, serving) = or_done!(target_tab(c, &params, method, connection), done);
     let mut args = Map::new();
+    if reader == PageReader::Plugin {
+        if plugin_refuses_tab(&c.store().snapshot(), &target.tab) {
+            return done(Err(ControlError::new("refused", PLUGIN_LOCAL_PAGE)));
+        }
+        args.insert("allowFilePages".into(), json!(false));
+    }
     args.insert("owner".into(), json!(super::devtools::owner_of(connection)));
     defined(&params, keys, &mut args);
     let tab = target.tab.clone();
@@ -130,9 +204,20 @@ fn forward(
         &target,
         args,
         serving,
-        move |answer| Ok(with_tab(&tab, answer)),
+        move |answer| shape_page_answer(&tab, reader, answer).map(transform),
         done,
     );
+}
+
+fn forward_as(
+    c: &AppCoordinator,
+    connection: u64,
+    params: Value,
+    done: Done,
+    route: Forward,
+    reader: PageReader,
+) {
+    forward_with_transform(c, connection, params, done, route, reader, |v| v);
 }
 
 fn point_problem(params: &Value) -> Option<ControlError> {
@@ -140,49 +225,174 @@ fn point_problem(params: &Value) -> Option<ControlError> {
     let has_x = params.get("x").is_some();
     let has_y = params.get("y").is_some();
     let has_point = has_x || has_y;
-    (has_ref == has_point || (has_point && !(has_x && has_y))).then(|| {
-        ControlError::new(
-            "bad_request",
-            "Give a ref, or a point as x and y, not both.",
-        )
-    })
+    (has_ref == has_point || (has_point && !(has_x && has_y)))
+        .then(|| bad("Give a ref, or a point as x and y, not both."))
+}
+
+const SNAPSHOT: Forward = Forward {
+    method: "tabs.snapshot",
+    engine_call: "ac_cli_snapshot",
+    keys: &[
+        "maxRefs",
+        "maxTextBytes",
+        "interactiveOnly",
+        "wholePage",
+        "occlusion",
+        "sinceGen",
+        "maxDeltaBytes",
+    ],
+};
+
+const PAGE_DELTA: Forward = Forward {
+    method: "tabs.pageDelta",
+    engine_call: "ac_cli_page_delta",
+    keys: &[
+        "sinceGen",
+        "maxRefs",
+        "maxTextBytes",
+        "interactiveOnly",
+        "wholePage",
+        "occlusion",
+        "maxDeltaBytes",
+    ],
+};
+
+const NETWORK_DELTA: Forward = Forward {
+    method: "tabs.networkDelta",
+    engine_call: "ac_cli_network_delta",
+    keys: &["after", "generation", "limit"],
+};
+
+const WAIT_SETTLED: Forward = Forward {
+    method: "tabs.waitSettled",
+    engine_call: "ac_cli_wait_settled",
+    keys: &[
+        "timeoutMs",
+        "quietMs",
+        "longRequestMs",
+        "maxInflight",
+        "idle",
+        "frame",
+    ],
+};
+
+const ACT: Forward = Forward {
+    method: "tabs.act",
+    engine_call: "ac_cli_act",
+    keys: ACT_KEYS,
+};
+
+pub fn redact_network_delta(mut value: Value) -> Value {
+    if let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) {
+        for entry in entries {
+            if let Some(url) = entry.get("url").and_then(Value::as_str).map(str::to_owned) {
+                entry["url"] = json!(redact_url(&url, false));
+            }
+        }
+    }
+    value
+}
+
+fn redact_console_delta(mut value: Value) -> Value {
+    if let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) {
+        for entry in entries {
+            if let Some(text) = entry.get("text").and_then(Value::as_str).map(str::to_owned) {
+                entry["text"] = json!(redact_text(&text, false));
+            }
+            if let Some(source) = entry
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                entry["source"] = json!(redact_url(&source, false));
+            }
+        }
+    }
+    value
+}
+
+pub fn redact_act_reply(mut value: Value) -> Value {
+    if let Some(console) = value.get_mut("consoleDelta").map(Value::take) {
+        value["consoleDelta"] = redact_console_delta(console);
+    }
+    if let Some(network) = value.get_mut("networkDelta").map(Value::take) {
+        value["networkDelta"] = redact_network_delta(network);
+    }
+    value
 }
 
 fn snapshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward(
+    forward_as(c, connection, params, done, SNAPSHOT, PageReader::Anyone);
+}
+
+fn page_delta(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    let reader = if connection == 0 {
+        PageReader::Plugin
+    } else {
+        PageReader::Anyone
+    };
+    forward_as(c, connection, params, done, PAGE_DELTA, reader);
+}
+
+fn network_delta(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    let reader = if connection == 0 {
+        PageReader::Plugin
+    } else {
+        PageReader::Anyone
+    };
+    forward_with_transform(
         c,
         connection,
         params,
         done,
-        "tabs.snapshot",
-        "ac_cli_snapshot",
-        &[
-            "maxRefs",
-            "maxTextBytes",
-            "interactiveOnly",
-            "wholePage",
-            "occlusion",
-        ],
+        NETWORK_DELTA,
+        reader,
+        redact_network_delta,
     );
 }
 
 fn wait_settled(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward(
+    forward_as(
         c,
         connection,
         params,
         done,
-        "tabs.waitSettled",
-        "ac_cli_wait_settled",
-        &[
-            "timeoutMs",
-            "quietMs",
-            "longRequestMs",
-            "maxInflight",
-            "idle",
-            "frame",
-        ],
+        WAIT_SETTLED,
+        PageReader::Anyone,
     );
+}
+
+pub fn plugin_reads_page(method: &str) -> bool {
+    method == SNAPSHOT.method
+        || method == PAGE_DELTA.method
+        || method == NETWORK_DELTA.method
+        || method == WAIT_SETTLED.method
+        || method == ACT.method
+}
+
+pub fn read_page_for_plugin(c: &AppCoordinator, method: &str, params: Value, done: Done) {
+    if method == ACT.method {
+        return act_as(c, 0, params, done, PageReader::Plugin);
+    }
+    if method == NETWORK_DELTA.method {
+        return forward_with_transform(
+            c,
+            0,
+            params,
+            done,
+            NETWORK_DELTA,
+            PageReader::Plugin,
+            redact_network_delta,
+        );
+    }
+    let route = if method == WAIT_SETTLED.method {
+        WAIT_SETTLED
+    } else if method == PAGE_DELTA.method {
+        PAGE_DELTA
+    } else {
+        SNAPSHOT
+    };
+    forward_as(c, 0, params, done, route, PageReader::Plugin);
 }
 
 fn hit_test(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -204,6 +414,25 @@ fn hit_test(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     );
 }
 
+fn agent_point(params: &Value) -> Option<(i32, i32)> {
+    let x = params.get("x")?.as_f64()?;
+    let y = params.get("y")?.as_f64()?;
+    Some((x.round() as i32, y.round() as i32))
+}
+
+fn reply_point(answer: &Value) -> Option<(i32, i32)> {
+    let pair = answer.get("point")?.as_array()?;
+    if pair.len() != 2 {
+        return None;
+    }
+    let x = pair[0].as_f64()?;
+    let y = pair[1].as_f64()?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    Some((x.round() as i32, y.round() as i32))
+}
+
 fn click(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let state = c.store().snapshot();
     if let Err(problem) = tab_of(&state, params.get("tab")) {
@@ -212,13 +441,14 @@ fn click(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     if let Some(problem) = point_problem(&params) {
         return done(Err(problem));
     }
-    forward(
-        c,
-        connection,
-        params,
-        done,
-        "tabs.click",
-        "ac_cli_click",
+    let (target, serving) = or_done!(target_tab(c, &params, "tabs.click", connection), done);
+    let Some(engine) = c.engine() else {
+        return done(Err(no_page(&target.tab)));
+    };
+    let mut args = Map::new();
+    args.insert("owner".into(), json!(super::devtools::owner_of(connection)));
+    defined(
+        &params,
         &[
             "ref",
             "x",
@@ -228,15 +458,60 @@ fn click(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             "clickCount",
             "modifiers",
         ],
+        &mut args,
     );
+    args.insert("tab".into(), json!(target.chrome_tab));
+    let fallback_point = agent_point(&params);
+    let tab = target.tab.clone();
+    let stamp = c.note_agent_input(connection, tab.clone());
+    let reply = engine.call_service(
+        "ac_cli_click",
+        &target.profile,
+        &Value::Object(args).to_string(),
+    );
+    let weak = c.weak();
+    c.spawn(async move {
+        let answer = reply.await;
+        if let Err(problem) = serving.still() {
+            if let Some(coordinator) = weak.upgrade() {
+                coordinator.clear_agent_input(connection, &tab, stamp);
+            }
+            return done(Err(problem));
+        }
+        match answer {
+            Ok(answer) => {
+                if let Some(coordinator) = weak.upgrade() {
+                    if answer.get("clicked") == Some(&Value::Bool(true)) {
+                        let point = reply_point(&answer).or(fallback_point);
+                        coordinator.land_agent_input(connection, tab.clone(), stamp, point);
+                    } else {
+                        coordinator.clear_agent_input(connection, &tab, stamp);
+                    }
+                }
+                done(Ok(with_tab(&tab, answer)))
+            }
+            Err(problem) => {
+                if let Some(coordinator) = weak.upgrade() {
+                    coordinator.clear_agent_input(connection, &tab, stamp);
+                }
+                done(Err(engine_failure(problem)))
+            }
+        }
+    });
 }
 
 fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let mut params = params;
+    if params.get("clip").is_some() && params.get("ref").is_some() {
+        return done(Err(bad("Give clip or ref, not both.")));
+    }
     if let Some(clip) = params.get("clip").cloned() {
         params["clip"] = json!({
             "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"],
         });
+    }
+    if let Some(edge) = safe_whole(params.get("maxEdge")) {
+        params["maxEdge"] = json!(edge);
     }
     forward(
         c,
@@ -245,8 +520,52 @@ fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         done,
         "tabs.screenshot",
         "ac_cli_screenshot",
-        &["format", "quality", "clip", "scale"],
+        &[
+            "format",
+            "quality",
+            "clip",
+            "ref",
+            "scale",
+            "maxEdge",
+            "freshFrame",
+            "marks",
+            "ifHashMatches",
+        ],
     );
+}
+
+fn act_as(c: &AppCoordinator, connection: u64, mut params: Value, done: Done, reader: PageReader) {
+    let state = c.store().snapshot();
+    if let Err(problem) = tab_of(&state, params.get("tab")) {
+        return done(Err(problem));
+    }
+    if let Err(problem) = checked_act_params(&params) {
+        return done(Err(problem));
+    }
+    if reader == PageReader::Plugin
+        && params.get("action").and_then(Value::as_str) == Some("navigate")
+        && params
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|u| u.to_ascii_lowercase().starts_with("file://"))
+    {
+        return done(Err(ControlError::new("refused", PLUGIN_LOCAL_PAGE)));
+    }
+    for key in ACT_WHOLE_KEYS {
+        if let Some(n) = safe_whole(params.get(key)) {
+            params[key] = json!(n);
+        }
+    }
+    forward_with_transform(c, connection, params, done, ACT, reader, redact_act_reply);
+}
+
+fn act(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    let reader = if connection == 0 {
+        PageReader::Plugin
+    } else {
+        PageReader::Anyone
+    };
+    act_as(c, connection, params, done, reader);
 }
 
 fn refusal_code(code: &str) -> &'static str {
@@ -279,14 +598,6 @@ fn finite(value: Option<&Value>, fallback: f64) -> f64 {
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .unwrap_or(fallback)
-}
-
-fn number(value: f64) -> Value {
-    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
-        json!(value as i64)
-    } else {
-        json!(value)
-    }
 }
 
 fn utf16_take(text: &str, units: usize) -> String {
@@ -471,15 +782,29 @@ fn count(consent: &Option<ardia_telemetry::consent::Consent>, field: &'static st
     ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
 }
 
+fn tab_tool_reply(
+    reply: EngineResult<Value>,
+    consent: &Option<ardia_telemetry::consent::Consent>,
+) -> Result<Value, ControlError> {
+    let message = match reply {
+        Ok(value) if value.is_object() => return Ok(value),
+        Ok(_) | Err(EngineError::MissingService(_)) => MISSING.to_owned(),
+        Err(problem) => problem.to_string(),
+    };
+    count(consent, "cli_tab_tools_engine_missing");
+    Err(failed(if message.is_empty() {
+        MISSING.to_owned()
+    } else {
+        message
+    }))
+}
+
 fn diagnostics(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let consent = ardia_telemetry::counts::consent_in_scope();
-    let (target, serving) = match target_tab(c, &params, "tabs.diagnostics", connection) {
-        Ok(found) => found,
-        Err(problem) => return done(Err(problem)),
-    };
+    let (target, serving) = or_done!(target_tab(c, &params, "tabs.diagnostics", connection), done);
     let Some(engine) = c.engine() else {
         count(&consent, "cli_tab_tools_engine_missing");
-        return done(Err(ControlError::new("failed", MISSING)));
+        return done(Err(failed(MISSING)));
     };
     let since = params.get("since").and_then(Value::as_f64).unwrap_or(0.0);
     let kind = params
@@ -510,21 +835,7 @@ fn diagnostics(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         if let Err(problem) = serving.still() {
             return done(Err(problem));
         }
-        let read = match reply {
-            Ok(read) if read.is_object() => read,
-            Ok(_) => {
-                count(&consent, "cli_tab_tools_engine_missing");
-                return done(Err(ControlError::new("failed", MISSING)));
-            }
-            Err(problem) => {
-                count(&consent, "cli_tab_tools_engine_missing");
-                let text = problem.to_string();
-                return done(Err(ControlError::new(
-                    "failed",
-                    if text.is_empty() { MISSING.to_owned() } else { text },
-                )));
-            }
-        };
+        let read = or_done!(tab_tool_reply(reply, &consent), done);
         if is_refusal(&read) {
             count(&consent, "cli_tab_diagnostics_refusals");
             return done(Err(refused(&read)));
@@ -560,10 +871,6 @@ fn diagnostics(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         }
         done(Ok(answer))
     });
-}
-
-fn bad(message: impl Into<String>) -> ControlError {
-    ControlError::new("bad_request", message)
 }
 
 fn coordinate(value: Option<&Value>, name: &str) -> Result<f64, ControlError> {
@@ -801,10 +1108,7 @@ fn input_field(action: &str) -> &'static str {
 
 fn input(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let consent = ardia_telemetry::counts::consent_in_scope();
-    let (target, serving) = match target_tab(c, &params, "tabs.input", connection) {
-        Ok(found) => found,
-        Err(problem) => return done(Err(problem)),
-    };
+    let (target, serving) = or_done!(target_tab(c, &params, "tabs.input", connection), done);
     let checked = match checked_input(&params) {
         Ok(checked) => checked,
         Err(problem) => {
@@ -815,8 +1119,10 @@ fn input(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let action = checked["action"].as_str().unwrap_or_default().to_owned();
     let Some(engine) = c.engine() else {
         count(&consent, "cli_tab_tools_engine_missing");
-        return done(Err(ControlError::new("failed", MISSING)));
+        return done(Err(failed(MISSING)));
     };
+    let point = agent_point(&Value::Object(checked.clone()));
+    let stamp = c.note_agent_input(connection, target.tab.clone());
     let send = move |extra: Map<String, Value>| {
         let mut args = checked.clone();
         args.insert("tab".into(), json!(target.chrome_tab));
@@ -829,27 +1135,20 @@ fn input(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     };
     let primed = send(Map::from_iter([("prime".to_owned(), json!(true))]));
     let tab = target.tab.clone();
+    let weak = c.weak();
     c.spawn(async move {
-        let missing = |problem: String, consent: &Option<ardia_telemetry::consent::Consent>| {
-            count(consent, "cli_tab_tools_engine_missing");
-            ControlError::new(
-                "failed",
-                if problem.is_empty() {
-                    MISSING.to_owned()
-                } else {
-                    problem
-                },
-            )
+        let clear = || {
+            if let Some(coordinator) = weak.upgrade() {
+                coordinator.clear_agent_input(connection, &tab, stamp);
+            }
         };
+        let input_reply = |reply| tab_tool_reply(reply, &consent).inspect_err(|_| clear());
         let first = primed.await;
         if let Err(problem) = serving.still() {
+            clear();
             return done(Err(problem));
         }
-        let first = match first {
-            Ok(reply) if reply.is_object() => reply,
-            Ok(_) => return done(Err(missing(String::new(), &consent))),
-            Err(problem) => return done(Err(missing(problem.to_string(), &consent))),
-        };
+        let first = or_done!(input_reply(first), done);
         let reply = if !is_refusal(&first) && first.get("painted") == Some(&Value::Bool(true)) {
             let mut extra = Map::new();
             if let Some(token) = first.get("token") {
@@ -857,26 +1156,29 @@ fn input(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             }
             let second = send(extra).await;
             if let Err(problem) = serving.still() {
+                clear();
                 return done(Err(problem));
             }
-            match second {
-                Ok(reply) if reply.is_object() => reply,
-                Ok(_) => return done(Err(missing(String::new(), &consent))),
-                Err(problem) => return done(Err(missing(problem.to_string(), &consent))),
-            }
+            or_done!(input_reply(second), done)
         } else {
             first
         };
         if !is_refusal(&reply) && reply.get("painted").is_some() {
+            clear();
             count(&consent, "cli_tab_input_refusals");
-            return done(Err(ControlError::new("failed", NOT_PAINTED)));
+            return done(Err(failed(NOT_PAINTED)));
         }
         if is_refusal(&reply) {
+            clear();
             count(&consent, "cli_tab_input_refusals");
             return done(Err(refused(&reply)));
         }
         let acked = reply.get("acked") == Some(&Value::Bool(true));
         let sent = reply.get("sent") == Some(&Value::Bool(true));
+        if let Some(coordinator) = weak.upgrade() {
+            let drawn = point.filter(|_| acked || sent);
+            coordinator.land_agent_input(connection, tab.clone(), stamp, drawn);
+        }
         count(&consent, input_field(&action));
         if !(acked || sent) {
             count(&consent, "cli_tab_input_unacked");
@@ -890,19 +1192,19 @@ fn input(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     });
 }
 
-fn tab_param() -> Value {
+pub(super) fn tab_param() -> Value {
     json!({ "type": "string", "description": "A tab id from windows or tabs.list" })
 }
 
-fn int(description: &str, minimum: i64, maximum: i64) -> Value {
+pub(super) fn int(description: &str, minimum: i64, maximum: i64) -> Value {
     json!({ "type": "integer", "description": description, "minimum": minimum, "maximum": maximum })
 }
 
-fn flag(description: &str) -> Value {
+pub(super) fn flag(description: &str) -> Value {
     json!({ "type": "boolean", "description": description })
 }
 
-fn coord() -> Value {
+pub(super) fn coord() -> Value {
     json!({ "type": "number", "minimum": -100000, "maximum": 100000 })
 }
 
@@ -921,7 +1223,7 @@ fn target_props(props: &mut Map<String, Value>) {
     );
 }
 
-fn object(props: Map<String, Value>, required: &[&str]) -> Value {
+pub(super) fn object(props: Map<String, Value>, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
@@ -952,6 +1254,49 @@ fn snapshot_params() -> Value {
         "occlusion".into(),
         flag("Hit-test elements in view to find covered ones (default true)"),
     );
+    p.insert(
+        "sinceGen".into(),
+        int(
+            "Return an incremental diff since this snapshotGen when available, falling back to a full snapshot when stale or oversized",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert(
+        "maxDeltaBytes".into(),
+        int(
+            "Fall back to a full snapshot if the incremental diff would exceed this many bytes (default 262144)",
+            4096,
+            262144,
+        ),
+    );
+    object(p, &["tab"])
+}
+
+fn page_delta_params() -> Value {
+    snapshot_params()
+}
+
+fn network_delta_params() -> Value {
+    let mut p = Map::new();
+    p.insert("tab".into(), tab_param());
+    p.insert(
+        "after".into(),
+        int(
+            "The next of the previous reply; 0 or absent reads the whole ring",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert(
+        "generation".into(),
+        int(
+            "The generation of the previous reply",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert("limit".into(), int("At most this many entries", 1, 200));
     object(p, &["tab"])
 }
 
@@ -1032,9 +1377,12 @@ fn screenshot_params() -> Value {
     p.insert("tab".into(), tab_param());
     p.insert(
         "format".into(),
-        json!({ "type": "string", "enum": ["jpeg", "png"], "description": "Image format (default jpeg)" }),
+        json!({ "type": "string", "enum": ["jpeg", "png", "webp"], "description": "Image format (default jpeg)" }),
     );
-    p.insert("quality".into(), int("JPEG quality (default 80)", 1, 100));
+    p.insert(
+        "quality".into(),
+        int("JPEG or WebP quality (default 80)", 1, 100),
+    );
     let mut clip = Map::new();
     clip.insert("x".into(), coord());
     clip.insert("y".into(), coord());
@@ -1050,6 +1398,30 @@ fn screenshot_params() -> Value {
     p.insert(
         "scale".into(),
         json!({ "type": "number", "minimum": 0.1, "maximum": 4, "description": "Scale the image (default 1, the screen's pixels)" }),
+    );
+    p.insert(
+        "maxEdge".into(),
+        int(
+            "Shrink on the GPU so the longest edge is at most this many pixels (64 to 8192)",
+            64,
+            8192,
+        ),
+    );
+    p.insert(
+        "freshFrame".into(),
+        json!({ "type": "boolean", "description": "Ask the page for a fresh compositor frame before copying a visible tab; false reuses the active surface only when a frame has already committed for the current frame tree (default true)" }),
+    );
+    p.insert(
+        "ref".into(),
+        json!({ "type": "string", "pattern": "^@?e[0-9]{1,9}$", "description": "Crop directly on the GPU to this ref's box from tabs.snapshot (mutually exclusive with clip)" }),
+    );
+    p.insert(
+        "marks".into(),
+        json!({ "type": "boolean", "description": "Draw numbered Set-of-Marks boxes onto the copied bitmap with Skia without touching the page DOM, and return their output-scaled boxes" }),
+    );
+    p.insert(
+        "ifHashMatches".into(),
+        json!({ "type": "string", "pattern": "^[0-9a-fA-F]{1,64}$", "description": "Skip encoding and return unchanged: true when the post-scale/post-overlay bitmapHash matches this hash" }),
     );
     object(p, &["tab"])
 }
@@ -1089,7 +1461,7 @@ fn diagnostics_params() -> Value {
 }
 
 fn number_param(description: &str, minimum: f64, maximum: f64) -> Value {
-    json!({ "type": "number", "minimum": super::trace::n(minimum), "maximum": super::trace::n(maximum), "description": description })
+    json!({ "type": "number", "minimum": number(minimum), "maximum": number(maximum), "description": description })
 }
 
 fn input_params() -> Value {
@@ -1165,68 +1537,55 @@ fn input_params() -> Value {
 const ENGINE_WAIT: Option<Duration> = Some(Duration::from_secs(70));
 
 pub const METHODS: &[SocketMethod] = &[
-    SocketMethod {
-        name: "tabs.snapshot",
-        mutates: false,
-        description: "The tab's page as a compact list of elements read from Chromium's accessibility tree across every frame (cross-site iframes and closed shadow roots included), each with a ref, role, accessible name, box in CSS pixels from the viewport's top left and a fingerprint of its role and name. When a modal dialog is open, only the topmost one is listed (scope: modal) unless wholePage. Interactive elements in view are hit-tested: one covered by something else says occludedBy with the covering element's ref. Refs stay the same for the same element; one whose element was replaced is found again by role and name when it's used",
-        params: snapshot_params,
-        result: "{tab, generation, viewport, scope, modal?, focused?, refs, truncated, counts, occlusion}",
-        run: Run::Later(snapshot),
-        wait: ENGINE_WAIT,
+    method! {
+        "tabs.snapshot", false, Later(snapshot) wait ENGINE_WAIT, "{tab, generation, snapshotGen, frameId?, mainNavSeq, viewport, scope, modal?, focused?, refs?, added?, removed?, changed?, unchanged?, fullRequired?, truncated?, counts?, occlusion?}",
+        "The tab's page as a compact list of elements read from Chromium's accessibility tree across every frame (cross-site iframes and closed shadow roots included), each with a ref, role, accessible name, box in CSS pixels from the viewport's top left and a fingerprint of its role and name. When a modal dialog is open, only the topmost one is listed (scope: modal) unless wholePage. Interactive elements in view are hit-tested: one covered by something else says occludedBy with the covering element's ref. Refs stay the same for the same element; one whose element was replaced is found again by role and name when it's used",
+        snapshot_params()
     },
-    SocketMethod {
-        name: "tabs.waitSettled",
-        mutates: false,
-        description: "Wait until the tab's page has settled: no navigation in flight, the page done loading, no network request started since the wait began still running (requests longer than longRequestMs and event streams don't count) for quietMs, then the renderer's main thread idle and the next frame committed. Answers settled: false with waitingOn when timeoutMs passes; the wait ends early if the tab closes or this connection does",
-        params: wait_params,
-        result: "{tab, settled, waitedMs, timedOut?, waitingOn?, navigations, network, idle, frame, loops, quietAtMs?, idleMs, frameMs}",
-        run: Run::Later(wait_settled),
-        wait: ENGINE_WAIT,
+    method! {
+        "tabs.pageDelta", false, Later(page_delta) wait ENGINE_WAIT, "{tab, snapshotGen, sinceGen?, frameId, mainNavSeq, generation, unchanged, fullRequired, reason?, url, title, modal?, focused?, scope, viewport, added, removed, changed}",
+        "Incremental accessibility-tree diff since an earlier snapshotGen on the exact same ref space, returning added, removed and changed elements or fullRequired: true when stale, navigated or oversized",
+        page_delta_params()
     },
-    SocketMethod {
-        name: "tabs.hitTest",
-        mutates: false,
-        description: "What a click at a ref's element, or at a point, would reach, across frames. When something else covers the element (a cookie banner, a dialog, an overlay), blocked is true and blocker names the covering layer with its box, and dismiss names the button inside it that most likely closes it (close, then reject, then accept), with up to 4 choices",
-        params: hit_params,
-        result: "{tab, point, verified, hit?, target?, rebound?, blocked, blocker?, dismiss?, choices?}",
-        run: Run::Later(hit_test),
-        wait: ENGINE_WAIT,
+    method! {
+        "tabs.networkDelta", false, Later(network_delta) wait ENGINE_WAIT, "{tab, entries, generation, reset, next, last, dropped, withheld, failed, slow, more}",
+        "Failed (net error or HTTP 4xx/5xx) and slow (>= 2000 ms) network loads recorded in the tab's built-in ring buffer since a watermark, with URLs stripped of userinfo, query and fragment",
+        network_delta_params()
     },
-    SocketMethod {
-        name: "tabs.click",
-        mutates: true,
-        description: "Click a ref's element, or a point, with trusted mouse input after the same hit test as tabs.hitTest: scrolls the element into view first, and when something covers it answers clicked: false with the blocker and the dismiss button instead of clicking it, unless force. It also refuses when the hit test can't confirm what the click reaches (reason: unverified) or when something moved over it after the pointer arrived (reason: moved)",
-        params: click_params,
-        result: "{tab, clicked, point, verified, hit?, target?, rebound?, blocked, blocker?, dismiss?, choices?}",
-        run: Run::Later(click),
-        wait: ENGINE_WAIT,
+    method! {
+        "tabs.act", true, Later(act) wait ENGINE_WAIT, "{tab, ok, action, inputDelivered, presented, url, title, navigated, navigatedUrl, jsDialog, details?, settle?, consoleDelta, networkDelta, pageDelta}",
+        "Atomically run one action (click, clickBatch, type, press or navigate), wait for settle quiescence and presentation, and return consoleDelta, networkDelta, jsDialog and pageDelta captured from before-action watermarks in one round trip",
+        act_params()
     },
-    SocketMethod {
-        name: "tabs.screenshot",
-        mutates: false,
-        description: "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked; the page is asked for a fresh frame first. JPEG (quality 80) unless format is png",
-        params: screenshot_params,
-        result: "{tab, data, format, width, height, hidden, freshFrame}",
-        run: Run::Later(screenshot),
-        wait: ENGINE_WAIT,
+    method! {
+        "tabs.waitSettled", false, Later(wait_settled) wait ENGINE_WAIT, "{tab, settled, waitedMs, timedOut?, waitingOn?, navigations, network, idle, frame, loops, quietAtMs?, idleMs, frameMs}",
+        "Wait until the tab's page has settled: no navigation in flight, the page done loading, no network request started since the wait began still running (requests longer than longRequestMs and event streams don't count) for quietMs, then the renderer's main thread idle and the next frame committed. Answers settled: false with waitingOn when timeoutMs passes; the wait ends early if the tab closes or this connection does",
+        wait_params()
     },
-    SocketMethod {
-        name: "tabs.diagnostics",
-        mutates: true,
-        description: "A tab's console messages (every level, with uncaught exceptions and unhandled promise rejections marked by kind) and its network requests (method, address without its query, status, type, error and time taken), kept by the engine from the moment the tab was created, without DevTools attached. Entries share one sequence: pass the reply's nextSeq as since on the next call to get only what came after. dropped counts entries in that range the tab's fixed ring had already overwritten. Addresses lose their user name, password, query and fragment, and tokens, keys and passwords in messages read [redacted]. Private tabs keep none",
-        params: diagnostics_params,
-        result: "{tab, nextSeq, cleared?, console: [{seq, time, level, kind, message, source, line, frame, clipped?}], network: [{seq, time, method, url, status, type, frame, durationMs?, error?, failed, cached?}], dropped, more, capacity}",
-        run: Run::Later(diagnostics),
-        wait: None,
+    method! {
+        "tabs.hitTest", false, Later(hit_test) wait ENGINE_WAIT, "{tab, point, verified, hit?, target?, rebound?, blocked, blocker?, dismiss?, choices?}",
+        "What a click at a ref's element, or at a point, would reach, across frames. When something else covers the element (a cookie banner, a dialog, an overlay), blocked is true and blocker names the covering layer with its box, and dismiss names the button inside it that most likely closes it (close, then reject, then accept), with up to 4 choices",
+        hit_params()
     },
-    SocketMethod {
-        name: "tabs.input",
-        mutates: true,
-        description: "Real input to a tab's page, as the renderer gets it from the mouse and keyboard, so the page sees event.isTrusted true. It works on a tab in the background or off-screen without showing it, focusing its window or taking focus from another app, and attaches no debugger. x and y are CSS pixels from the page viewport's top left and must fall inside it; key takes a key value (a character, Enter, Tab, Backspace, Escape, ArrowLeft…) and code a key code (KeyA, Digit1…); text is inserted where the page's caret is, as typing or pasting does. Keys never reach Ardia's own shortcuts. acked says the renderer answered the last event within 2 s; text, which has no event to answer, says sent instead",
-        params: input_params,
-        result: "{tab, action, acked, sent?, viewport: {width, height}}",
-        run: Run::Later(input),
-        wait: None,
+    method! {
+        "tabs.click", true, Later(click) wait ENGINE_WAIT, "{tab, clicked, point, verified, hit?, target?, rebound?, blocked, blocker?, dismiss?, choices?}",
+        "Click a ref's element, or a point, with trusted mouse input after the same hit test as tabs.hitTest: scrolls the element into view first, and when something covers it answers clicked: false with the blocker and the dismiss button instead of clicking it, unless force. It also refuses when the hit test can't confirm what the click reaches (reason: unverified) or when something moved over it after the pointer arrived (reason: moved)",
+        click_params()
+    },
+    method! {
+        "tabs.screenshot", false, Later(screenshot) wait ENGINE_WAIT, "{tab, data?, format?, unchanged?, bitmapHash?, hash?, boxes?, width, height, hidden, freshFrame}",
+        "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked. By default it asks the page for a fresh frame first; pass freshFrame false to reuse the active surface on a visible tab whose frame tree has already committed, and maxEdge to downscale on the GPU. JPEG (quality 80) unless format is png or webp",
+        screenshot_params()
+    },
+    method! {
+        "tabs.diagnostics", true, Later(diagnostics), "{tab, nextSeq, cleared?, console: [{seq, time, level, kind, message, source, line, frame, clipped?}], network: [{seq, time, method, url, status, type, frame, durationMs?, error?, failed, cached?}], dropped, more, capacity}",
+        "A tab's console messages (every level, with uncaught exceptions and unhandled promise rejections marked by kind) and its network requests (method, address without its query, status, type, error and time taken), kept by the engine from the moment the tab was created, without DevTools attached. Entries share one sequence: pass the reply's nextSeq as since on the next call to get only what came after. dropped counts entries in that range the tab's fixed ring had already overwritten. Addresses lose their user name, password, query and fragment, and tokens, keys and passwords in messages read [redacted]. Private tabs keep none",
+        diagnostics_params()
+    },
+    method! {
+        "tabs.input", true, Later(input), "{tab, action, acked, sent?, viewport: {width, height}}",
+        "Real input to a tab's page, as the renderer gets it from the mouse and keyboard, so the page sees event.isTrusted true. It works on a tab in the background or off-screen without showing it, focusing its window or taking focus from another app, and attaches no debugger. x and y are CSS pixels from the page viewport's top left and must fall inside it; key takes a key value (a character, Enter, Tab, Backspace, Escape, ArrowLeft…) and code a key code (KeyA, Digit1…); text is inserted where the page's caret is, as typing or pasting does. Keys never reach Ardia's own shortcuts. acked says the renderer answered the last event within 2 s; text, which has no event to answer, says sent instead",
+        input_params()
     },
 ];
 
@@ -1308,5 +1667,143 @@ mod tests {
         assert_eq!(errors["console"].as_array().unwrap().len(), 1);
         assert_eq!(errors["console"][0]["message"], "token=[redacted]");
         assert_eq!(errors["nextSeq"], 10);
+    }
+
+    #[test]
+    fn plugin_page_reads_require_engine_file_isolation_confirmation() {
+        let tab = TabId::new("t1");
+        for unconfirmed in [
+            json!({ "generation": 1, "refs": [] }),
+            json!({ "generation": 1, "allowFilePages": true }),
+            json!({ "generation": 1, "allowFilePages": "false" }),
+        ] {
+            let error = shape_page_answer(&tab, PageReader::Plugin, unconfirmed).unwrap_err();
+            assert_eq!(error.code, "unsupported");
+            assert_eq!(error.message, PLUGIN_FILE_ISOLATION_UNCONFIRMED);
+        }
+        let confirmed = shape_page_answer(
+            &tab,
+            PageReader::Plugin,
+            json!({ "generation": 1, "allowFilePages": false }),
+        )
+        .unwrap();
+        assert_eq!(confirmed, json!({ "tab": "t1", "generation": 1 }));
+        let cli = shape_page_answer(&tab, PageReader::Anyone, json!({ "generation": 1 })).unwrap();
+        assert_eq!(cli, json!({ "tab": "t1", "generation": 1 }));
+    }
+
+    #[test]
+    fn act_params_check_basic_shape() {
+        assert!(checked_act_params(&json!({ "action": "click", "ref": "@e1" })).is_ok());
+        assert!(checked_act_params(&json!({ "action": "click", "x": 12, "y": 34 })).is_ok());
+        assert!(
+            checked_act_params(&json!({ "action": "type", "text": "hello", "ref": "e2" })).is_ok()
+        );
+        assert!(checked_act_params(&json!({ "action": "press", "key": "Enter" })).is_ok());
+        assert!(
+            checked_act_params(&json!({ "action": "navigate", "url": "https://example.com/" }))
+                .is_ok()
+        );
+        assert!(
+            checked_act_params(&json!({
+                "action": "clickBatch",
+                "points": [[10, 20], { "x": 30.5, "y": 40.5 }],
+                "mode": "click",
+                "clickCount": 2,
+                "delayMs": 25
+            }))
+            .is_ok()
+        );
+        assert!(
+            checked_act_params(&json!({
+                "action": "clickBatch",
+                "points": [[0, 0], [10, 10], [20, 20]],
+                "mode": "stroke",
+                "button": "left",
+                "delayMs": 0
+            }))
+            .is_ok()
+        );
+        let too_many_points: Vec<Value> = (0..257).map(|i| json!([i, i])).collect();
+        let over_delay_points: Vec<Value> = (0..32).map(|i| json!([i, i])).collect();
+        for bad_req in [
+            json!({ "action": "click" }),
+            json!({ "action": "click", "ref": "e1", "x": 1, "y": 2 }),
+            json!({ "action": "click", "x": 1 }),
+            json!({ "action": "clickBatch" }),
+            json!({ "action": "clickBatch", "points": [] }),
+            json!({ "action": "clickBatch", "points": too_many_points }),
+            json!({ "action": "clickBatch", "points": [[10]] }),
+            json!({ "action": "clickBatch", "points": [{ "x": 10 }] }),
+            json!({ "action": "clickBatch", "points": [{ "x": 10, "y": 20, "z": 30 }] }),
+            json!({ "action": "clickBatch", "points": [[100_001, 10]] }),
+            json!({ "action": "clickBatch", "points": [[10, 20]], "mode": "stroke" }),
+            json!({ "action": "clickBatch", "points": [[10, 20], [30, 40]], "mode": "drag" }),
+            json!({ "action": "clickBatch", "points": [[10, 20], [30, 40]], "mode": "stroke", "clickCount": 2 }),
+            json!({ "action": "clickBatch", "points": [[10, 20]], "modifiers": 16 }),
+            json!({ "action": "clickBatch", "points": [[10, 20]], "modifiers": -1 }),
+            json!({ "action": "clickBatch", "points": [[10, 20]], "delayMs": 1001 }),
+            json!({ "action": "clickBatch", "points": [[10, 20]], "delayMs": -1 }),
+            json!({ "action": "clickBatch", "points": over_delay_points, "delayMs": 1000 }),
+            json!({ "action": "clickBatch", "points": [[10, 20]], "ref": "e1" }),
+            json!({ "action": "type" }),
+            json!({ "action": "press", "key": "" }),
+            json!({ "action": "navigate", "url": "" }),
+            json!({ "action": "scroll" }),
+        ] {
+            assert_eq!(
+                checked_act_params(&bad_req).unwrap_err().code,
+                "bad_request"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_reads_page_covers_new_track_b_methods_and_redacts_secrets() {
+        assert!(plugin_reads_page("tabs.snapshot"));
+        assert!(plugin_reads_page("tabs.pageDelta"));
+        assert!(plugin_reads_page("tabs.networkDelta"));
+        assert!(plugin_reads_page("tabs.waitSettled"));
+        assert!(plugin_reads_page("tabs.act"));
+
+        let redacted_net = redact_network_delta(json!({
+            "entries": [{
+                "seq": 1,
+                "url": "https://user:pass@api.example/v1?token=secret#frag",
+                "status": 500
+            }]
+        }));
+        assert_eq!(redacted_net["entries"][0]["url"], "https://api.example/v1");
+
+        let redacted_act = redact_act_reply(json!({
+            "ok": true,
+            "consoleDelta": {
+                "entries": [{
+                    "seq": 1,
+                    "text": "Authorization: Bearer s3cr3t-token",
+                    "source": "https://user:pw@app.example/main.js?key=abc"
+                }]
+            },
+            "networkDelta": {
+                "entries": [{
+                    "seq": 2,
+                    "url": "https://u:p@api.example/pay?secret=1"
+                }]
+            }
+        }));
+        assert_eq!(
+            redacted_act["consoleDelta"]["entries"][0]["source"],
+            "https://app.example/main.js"
+        );
+        assert!(
+            !redacted_act["consoleDelta"]["entries"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("s3cr3t-token")
+        );
+        assert_eq!(
+            redacted_act["networkDelta"]["entries"][0]["url"],
+            "https://api.example/pay"
+        );
     }
 }

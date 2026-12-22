@@ -71,7 +71,7 @@ test("the helper takes the names from base and reads entries with Chromium's own
   const decides = functionBody(switchesSource, "bool CommandLineDecidesFeature(const base::CommandLine& command_line, std::string_view feature)");
   assert.match(decides, /EnableListDecidesFeature\(command_line\.GetSwitchValueASCII\(switches::kEnableFeatures\), feature\)/);
   assert.match(decides, /DisableListNamesFeature\(command_line\.GetSwitchValueASCII\(switches::kDisableFeatures\), feature\)/);
-  const enables = functionBody(switchesSource, "bool EnableListDecidesFeature(std::string_view value, std::string_view feature)");
+  const enables = functionBody(switchesSource, "bool EnableListDecidesFeature(");
   assert.match(enables, /base::FeatureList::ParseEnableFeatureString\(entry, &name, &study, &group, &params\)/);
   const disables = functionBody(switchesSource, "bool DisableListNamesFeature(std::string_view value, std::string_view feature)");
   assert.match(disables, /SameFeature\(entry\.substr\(0, entry\.find\('<'\)\), feature\)/);
@@ -102,13 +102,10 @@ test("the soft navigation patch takes Chromium's Fuchsia early return on the Mac
   assert.match(softNavigationPatch, /\n {5}if \(context->TimeOrigin\(\) <= loader->GetTiming\(\)\.ReferenceMonotonicTime\(\)\) \{\n/);
 });
 
-test("the soft navigation patch is in the Mac series only, and Windows skips it so its engine key stays", () => {
+test("the soft navigation patch is in the Mac series only, so the Windows engine key stays", () => {
   const steps = series.filter((step) => step.name === softNavigationPatchName);
   assert.deepEqual(steps, [{ kind: "chromium", name: softNavigationPatchName, platform: "mac" }]);
   const firstLayer = series.findIndex((step) => step.kind === "layer");
   assert.ok(series.indexOf(steps[0]) < firstLayer);
-  assert.deepEqual(
-    seriesWin.filter((step) => step.name === softNavigationPatchName),
-    [{ kind: "skip", name: softNavigationPatchName, platform: "all" }],
-  );
+  assert.deepEqual(seriesWin.filter((step) => step.name === softNavigationPatchName), []);
 });
