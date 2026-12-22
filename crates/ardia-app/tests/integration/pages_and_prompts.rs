@@ -253,7 +253,7 @@ fn a_question_shows_its_tab_and_leaves_raising_the_window_to_the_shell() {
     let draft = h.open(&window, "https://draft.example/");
     let live = h.live(&draft);
     let front = h.open(&window, "https://browsing.example/");
-    assert_eq!(h.active(&window), Some(front));
+    assert_eq!(h.active(&window), front);
     let effects = |reason: &str| {
         h.app.take_effects();
         h.engine.emit(EngineEvent::ActivationRequested {
@@ -273,7 +273,7 @@ fn a_question_shows_its_tab_and_leaves_raising_the_window_to_the_shell() {
         )
     };
     assert_eq!(effects(QUESTION_ACTIVATION), (true, false));
-    assert_eq!(h.active(&window), Some(draft));
+    assert_eq!(h.active(&window), draft);
     assert_eq!(effects("page"), (false, true));
 }
 
