@@ -12,6 +12,8 @@ import { deflateSync } from "node:zlib";
 
 import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
 import { blockerSeedProblems } from "../ubo/seed.mjs";
+import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
+import { checkLaunchWork, skipReason } from "./launch-work.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -52,6 +54,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
        afterwards each take a click, a key and a wheel event
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
+  5. Launches once more on the same data folder and compares the main thread's work before the first window with
+     scripts/linux/launch-work.json (scripts/linux/launch-work.mjs).
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
   and writes the backtrace to crash-backtrace.log beside smoke-gpui.md.
 
@@ -90,6 +94,8 @@ Options:
   --no-menu              skip the X11 sidebar menu, command bar and extension popup checks
   --features-known ID    report feature check ID as a known gap on top of its KNOWN_GAPS (repeatable)
   -h, --help             show this help`;
+
+export { isTransientStartupTimeout, statusReady };
 
 export const SOCKET_NAME = "ArdiaControl.sock";
 export const CONTROL_PROTOCOL = 4;
@@ -1991,14 +1997,6 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
   });
 }
 
-export function isTransientStartupTimeout(error) {
-  return Boolean(error && error.code === "failed" && /Ardia didn't answer in time/.test(String(error.message ?? "")));
-}
-
-export function statusReady(status) {
-  return Boolean(status && status.started === true && typeof status.windows === "number" && status.windows >= 1);
-}
-
 export function tabLoaded(tab, url, hits) {
   return Boolean(tab && hits >= 1 && tab.url === url && tab.title === SMOKE_TITLE && tab.loading === false);
 }
@@ -2853,6 +2851,16 @@ export async function runSmoke(options) {
       if (/starting again on X11/.test(stderrText)) throw new Error("the app host fell back to X11 instead of running on Wayland");
       results.push(`PASS  pages ran natively on Wayland (${sway.name})`);
     }
+    if (options.launchWork) {
+      const skipped = skipReason({ ...options, browser: info.chrome });
+      if (skipped) results.push(`SKIP  launch work: ${skipped}`);
+      else {
+        if (family) await family.stop();
+        const lines = await checkLaunchWork({ layout, dataDir, env: process.env, out: outRoot, noSandbox: options.noSandbox, onFamily: trackFamily });
+        results.push(...lines);
+        if (lines.some((line) => line.startsWith("FAIL"))) throw new Error("this launch does more work before its first window than scripts/linux/launch-work.json allows");
+      }
+    }
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
@@ -2899,7 +2907,7 @@ async function main() {
     return;
   }
   try {
-    await runSmoke(options);
+    await runSmoke({ ...options, launchWork: true });
   } catch (error) {
     console.error(`smoke-gpui.mjs: ${error.message}`);
     process.exit(1);
