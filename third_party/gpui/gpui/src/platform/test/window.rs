@@ -97,6 +97,7 @@ pub(crate) struct TestWindowState {
     skipped_awaited_frame: bool,
     films_while_hidden: bool,
     films_while_hidden_queries: usize,
+    owns_active_window: bool,
     background_appearance: WindowBackgroundAppearance,
     composites_liquid_glass: bool,
     liquid_glass: Vec<LiquidGlassRegion>,
@@ -224,6 +225,7 @@ impl TestWindow {
             skipped_awaited_frame: false,
             films_while_hidden: false,
             films_while_hidden_queries: 0,
+            owns_active_window: false,
             background_appearance: WindowBackgroundAppearance::Opaque,
             composites_liquid_glass: false,
             liquid_glass: Vec::new(),
@@ -599,6 +601,11 @@ impl TestWindow {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_owns_active_window(&self, owns: bool) {
+        self.0.lock().owns_active_window = owns;
+    }
+
+    #[cfg(test)]
     pub(crate) fn films_while_hidden_queries(&self) -> usize {
         self.0.lock().films_while_hidden_queries
     }
@@ -762,6 +769,10 @@ impl PlatformWindow for TestWindow {
 
     fn is_active(&self) -> bool {
         false
+    }
+
+    fn owns_active_window(&self) -> bool {
+        self.0.lock().owns_active_window
     }
 
     fn visibility(&self) -> WindowVisibility {

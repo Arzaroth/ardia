@@ -3496,13 +3496,18 @@ impl Window {
                 );
 
                 let should_throttle = !request_frame_options.require_presentation;
-                let (thermal_state, power_mode, films_while_hidden) = power_state.unwrap_or((
-                    ThermalState::Nominal,
-                    crate::PowerMode::Unknown,
-                    false,
-                ));
-                let inactive_without_high_rate_input =
-                    should_throttle && !active.get() && !high_rate_input && !films_while_hidden;
+                let (thermal_state, power_mode, films_while_hidden, owns_active_window) =
+                    power_state.unwrap_or((
+                        ThermalState::Nominal,
+                        crate::PowerMode::Unknown,
+                        false,
+                        false,
+                    ));
+                let inactive_without_high_rate_input = should_throttle
+                    && !active.get()
+                    && !owns_active_window
+                    && !high_rate_input
+                    && !films_while_hidden;
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
@@ -13522,7 +13527,10 @@ mod tests {
             .expect("window");
     }
 
-    fn inactive_frames_presented(cx: &mut TestAppContext, films_while_hidden: bool) -> usize {
+    fn inactive_frames_presented(
+        cx: &mut TestAppContext,
+        prepare: impl FnOnce(&crate::TestWindow),
+    ) -> usize {
         cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
         let window = cx
             .app
@@ -13536,7 +13544,7 @@ mod tests {
             )
             .expect("open inactive test window");
         let platform_window = cx.test_window(window.into());
-        platform_window.set_films_while_hidden(films_while_hidden);
+        prepare(&platform_window);
         platform_window.simulate_active_status_change(false);
         platform_window.simulate_frame_request(RequestFrameOptions::default());
         let frames = Rc::new(RefCell::new(Vec::new()));
@@ -13560,14 +13568,25 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         assert_eq!(
-            inactive_frames_presented(cx, false),
+            inactive_frames_presented(cx, |_| {}),
             0,
             "an inactive window waits out its frame interval"
         );
         assert_eq!(
-            inactive_frames_presented(cx, true),
+            inactive_frames_presented(cx, |window| window.set_films_while_hidden(true)),
             3,
             "a window filmed while hidden presents every frame it is asked for"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_window_whose_own_page_window_has_the_keyboard_is_not_throttled(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(
+            inactive_frames_presented(cx, |window| window.set_owns_active_window(true)),
+            3,
+            "a window in use through one it owns presents every frame it is asked for"
         );
     }
 

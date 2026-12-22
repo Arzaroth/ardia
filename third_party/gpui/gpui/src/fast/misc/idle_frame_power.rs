@@ -10,7 +10,7 @@ pub(crate) fn power_state(
     has_frame_demand: bool,
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,
-) -> Option<(ThermalState, PowerMode, bool)> {
+) -> Option<(ThermalState, PowerMode, bool, bool)> {
     if !has_frame_demand {
         return None;
     }
@@ -20,6 +20,7 @@ pub(crate) fn power_state(
                 cx.cached_thermal_state(),
                 cx.power_mode(),
                 window.platform_window.films_while_hidden(),
+                window.platform_window.owns_active_window(),
             )
         })
         .with_context(|| {
