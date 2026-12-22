@@ -20,4 +20,12 @@ rule:
     - not:
         inside:
           kind: closure_expression
+          nthChild: 3
+          inside:
+            kind: arguments
+            inside:
+              kind: call_expression
+              has:
+                field: function
+                regex: ^check_challenge_off_main$
           stopBy: end

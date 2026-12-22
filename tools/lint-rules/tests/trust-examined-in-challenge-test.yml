@@ -8,3 +8,5 @@ invalid:
   - "unsafe fn exception_check(trust: usize) -> Option<ExceptionCheck> { let print = security::fingerprint(trust)?; None }"
   - "fn answer_challenge(trust: usize) { let errors = security::evaluate(trust); }"
   - "fn answer_challenge(trust: usize) { let examined = examined::Examined::of(trust); }"
+  - "fn answer_challenge() { check_challenge_off_main(answer, trust, |trust| Examined::of(trust.address()), move |examined| examined.matches(security::fingerprint(address)), spawn, on_main); }"
+  - "fn answer_challenge() { later(answer, trust, |trust| security::evaluate(trust.address())); }"
