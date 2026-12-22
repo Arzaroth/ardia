@@ -62,11 +62,13 @@ fn a_tab_someone_removed_from_a_shared_folder_goes_to_recently_closed() {
     assert!(matches!(entry, ClosedEntry::Tab(c) if c.tab_id.as_ref() == Some(&first)));
     store
         .dispatch(Action::CloseTabs {
-            tabs: vec![second],
+            tabs: vec![second.clone()],
             last_closes_window: false,
         })
         .unwrap();
-    assert!(store.snapshot().newest_closed(Some(&window)).is_some());
+    let state = store.snapshot();
+    let entry = state.newest_closed(Some(&window)).expect("an entry");
+    assert!(matches!(entry, ClosedEntry::Tab(c) if c.tab_id.as_ref() == Some(&second)));
 }
 
 #[test]

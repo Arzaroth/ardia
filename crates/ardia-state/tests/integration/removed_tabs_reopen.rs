@@ -127,8 +127,11 @@ fn a_tab_removed_from_a_shared_folder_comes_back_as_an_ordinary_tab() {
 
 #[test]
 fn an_empty_shared_folder_row_leaves_no_entry() {
-    let mut s = setup(WindowKind::Main);
-    let blank = s.w.open_tab(&s.window, "");
-    s.w.act(Action::CloseSyncedTabs { tabs: vec![blank] });
-    assert!(s.w.state.closed.tabs.is_empty());
+    for url in ["", "about:blank"] {
+        let mut s = setup(WindowKind::Main);
+        let blank = s.w.open_tab(&s.window, url);
+        assert_eq!(s.w.state.tabs[&blank].url, url);
+        s.w.act(Action::CloseSyncedTabs { tabs: vec![blank] });
+        assert!(s.w.state.closed.tabs.is_empty(), "{url:?}");
+    }
 }

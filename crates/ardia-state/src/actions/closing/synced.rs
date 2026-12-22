@@ -15,6 +15,7 @@ impl Tx<'_> {
         let entries: Vec<ClosedTab> = ids
             .iter()
             .filter_map(|id| self.s.tabs.get(id))
+            .filter(|tab| !crate::tabs::is_blank_address(&tab.url))
             .filter(|tab| !crate::tabs::is_new_tab_url(&tab.url))
             .map(|tab| ClosedTab {
                 group: None,
