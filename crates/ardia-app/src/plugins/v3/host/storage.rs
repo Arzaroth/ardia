@@ -138,6 +138,7 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Default)]
 struct Loaded {
     entries: BTreeMap<String, Value>,
     damaged_on_disk: bool,
@@ -289,9 +290,8 @@ impl KvStore {
             if self.revoked.load(Ordering::Acquire) {
                 return Ok(());
             }
-            loaded.entries.clear();
-            loaded.damaged_on_disk = false;
-            self.save(loaded)?;
+            let before = std::mem::take(loaded);
+            self.save(loaded).inspect_err(|_| *loaded = before)?;
             state_files::remove_kept_aside(&self.path).map_err(|error| error.to_string())
         })
     }
@@ -847,6 +847,19 @@ mod tests {
             Ok(vec!["note".to_owned(), "other".to_owned()])
         );
         assert!(copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_clear_that_fails_still_keeps_the_damaged_file_before_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(STORAGE_FILE);
+        std::fs::write(&file, "{\"secret").unwrap();
+        let store = KvStore::new(dir.path());
+        let refused = ardia_fs::durable::refuse_writes_to(&file);
+        assert!(store.clear().is_err());
+        drop(refused);
+        store.set("a", json!(1)).unwrap();
+        assert_eq!(copies(dir.path()), [b"{\"secret".to_vec()]);
     }
 
     #[test]
