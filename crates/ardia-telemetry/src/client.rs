@@ -1,3 +1,4 @@
+mod after_events;
 pub(crate) mod deferred;
 
 use std::collections::{HashSet, VecDeque};
@@ -1085,15 +1086,6 @@ impl Client {
         self.save(patch);
     }
 
-    pub(crate) fn save_after_queued_events(&self, patch: Map<String, Value>) {
-        {
-            let mut saved = self.saved.lock();
-            saved.apply(patch);
-            self.revision.fetch_add(1, Ordering::SeqCst);
-        }
-        self.deliver(Msg::SaveChoice);
-    }
-
     fn begin_session(&self, continuing: bool) -> ClientSession {
         let info = self.info();
         let saved = self.saved.lock().clone();
@@ -2052,6 +2044,8 @@ pub(crate) mod tests {
         let _serial = consent::TEST_PERIOD.lock();
         let _scope = crate::scope::isolated();
         let h = harness(true);
+        h.client
+            .save_fields(Map::from_iter([("crashCursor".to_owned(), json!(1))]));
         let fill_all_but = |free: usize| {
             while h.client.tx.try_send(Msg::Flush(None)).is_ok() {}
             h._messages.try_iter().take(free).for_each(drop);

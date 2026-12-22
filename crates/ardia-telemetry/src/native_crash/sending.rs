@@ -16,7 +16,10 @@ pub fn report_new(
     consent: Option<&Consent>,
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
-    let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
+    let Some(since) = sharing_since(client) else {
+        return 0;
+    };
+    let since = since as f64;
     let mut reports = read_since(dir, since, owner);
     layout::restore(client, &mut reports, consent);
     let epoch = consent.map(Consent::epoch).unwrap_or_default();
@@ -46,6 +49,17 @@ pub fn report_new(
         )]));
     }
     sent.accepted
+}
+
+pub(super) fn sharing_since(client: &Client) -> Option<i64> {
+    let since = client.saved_number("crashCursor");
+    if since.is_none() {
+        client.save_fields(Map::from_iter([(
+            "crashCursor".to_owned(),
+            json!(now_ms()),
+        )]));
+    }
+    since
 }
 
 pub(super) struct Outgoing<'a> {

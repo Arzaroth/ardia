@@ -303,7 +303,7 @@ fn dumps_from_before_the_engine_kept_them_apart_are_never_read() {
         };
         assert_eq!(
             client.saved_number("crashCursor"),
-            None,
+            Some(1),
             "sharing cuts nothing"
         );
         dump(&one, "before.dmp");

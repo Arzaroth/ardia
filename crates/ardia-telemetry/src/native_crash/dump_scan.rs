@@ -320,7 +320,9 @@ pub fn report_new_dumps(
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
     let trusted_since = trusted_folders(client).get(&folder_key(database)).copied();
-    let sharing_since = client.saved_number("crashCursor").unwrap_or(0);
+    let Some(sharing_since) = super::sending::sharing_since(client) else {
+        return 0;
+    };
     let cutoff = sharing_since.max(trusted_since.unwrap_or(0));
     let (before, tries) = progress_in(client, database);
     let scan = read_after(database, cutoff, &before, &tries, &DISK);
