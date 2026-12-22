@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserStore, WindowId};
@@ -258,6 +258,7 @@ mod tests {
     use super::*;
     use crate::{MockUiHost, UiHost};
     use gpui::{IntoElement, Modifiers, Render, TestAppContext, div, point, prelude::*, px};
+    use std::time::Duration;
 
     fn click(tracker: &mut Tracker, tag: u16, dispatched: bool, at: Instant) -> Option<Attempt> {
         let consent = Consent::from_epoch("test").unwrap();
