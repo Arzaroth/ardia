@@ -61,10 +61,10 @@ public static class FilmInput {
   public static string Close(uint pid, string title) { foreach (var h in Tops(pid)) if (Name(h).Contains(title)) { PostMessageW(h, 0x10, IntPtr.Zero, IntPtr.Zero); return "WM_CLOSE to " + Name(h); } return "no window called " + title; }
   public static string Focus() { var info = new GUI(); info.size = Marshal.SizeOf(typeof(GUI)); GetGUIThreadInfo(0, ref info); return "front " + Name(GetForegroundWindow()) + ", active " + Name(info.active) + ", keyboard " + Name(info.focus) + ", menu mode " + ((info.flags & 4) != 0); }
   static System.Collections.Generic.List<IntPtr> Every(uint wanted) { var all = new System.Collections.Generic.List<IntPtr>(); EnumWindows((h, l) => { uint owner; GetWindowThreadProcessId(h, out owner); if (owner == wanted) all.Add(h); return true; }, IntPtr.Zero); return all; }
-  public static string AskAndCancel(uint pid) {
+  public static string AskAndCancel(uint pid, bool appOnly) {
     IntPtr r; var logoff = new IntPtr(unchecked((int)0x80000000)); int yes = 0; var watch = System.Diagnostics.Stopwatch.StartNew(); long longest = 0;
     foreach (var h in Every(pid)) { var at = watch.ElapsedMilliseconds; if (SendMessageTimeoutW(h, 0x11, IntPtr.Zero, logoff, 2, 5000, out r) != IntPtr.Zero && r != IntPtr.Zero) yes++; longest = Math.Max(longest, watch.ElapsedMilliseconds - at); }
-    foreach (var h in Every(pid)) SendMessageTimeoutW(h, 0x16, IntPtr.Zero, logoff, 2, 5000, out r);
+    foreach (var h in Every(pid)) if (!appOnly || !Name(h).StartsWith("Chrome_")) SendMessageTimeoutW(h, 0x16, IntPtr.Zero, logoff, 2, 5000, out r);
     return yes + " windows said yes, the slowest after " + longest + " ms; then the sign-out was cancelled";
   }
   public static string EndSession(uint pid, bool browserFirst, bool engineFirst) {
@@ -271,7 +271,7 @@ try {
         $env:ARDIA_DATA_DIR = $script:dataDir
         Start-Ardia
       }
-      "asksession" { Say "$([FilmInput]::AskAndCancel([uint32]$script:proc.Id))  ->  $(State)" }
+      "asksession" { Say "$([FilmInput]::AskAndCancel([uint32]$script:proc.Id, $rest -eq "app-only"))  ->  $(Rest 700; State)" }
       "start" {
         if (-not $script:proc.HasExited) { Say "had to end it by force"; $script:proc.Kill($true) }
         if ($script:pipe) { $script:pipe.Dispose() }
