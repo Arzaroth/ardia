@@ -117,10 +117,10 @@ pub fn write_choices_each(
         };
         if waiting {
             let written = match choice {
-                SyncChoice::Stop { .. } => {
+                SyncChoice::Stop { delete_data } => {
                     drop(held);
                     let written = write_unmigrated(&handle, data_dir, fs.as_ref(), choice);
-                    if written.is_ok() {
+                    if *delete_data && written.is_ok() {
                         handle.lock().run_effects(&outside, false);
                     }
                     written
@@ -292,4 +292,32 @@ fn write_unmigrated(
         }
     }
     super::store::migrate::patch_legacy_doc(fs, data_dir, &before, &doc).map(|_| Unmigrated::Saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turning_sync_off_keeps_a_folder_but_not_a_drive() {
+        for (location, kept) in [
+            ("/shared/Ardia Sync".to_owned(), true),
+            (
+                ardia_state::sync_api::google_drive_location("someone"),
+                false,
+            ),
+        ] {
+            let mut doc = ardia_state::sync::SyncDoc {
+                enabled: true,
+                folder: Some(location.clone()),
+                device_id: Some("dev".into()),
+                ..ardia_state::sync::SyncDoc::default()
+            };
+            doc.types.insert("history".into(), false);
+            let off = turned_off(&mut doc);
+            assert_eq!(off.folder, kept.then_some(location));
+            assert!(!off.enabled && off.device_id.is_none());
+            assert_eq!(off.types.get("history"), Some(&false));
+        }
+    }
 }

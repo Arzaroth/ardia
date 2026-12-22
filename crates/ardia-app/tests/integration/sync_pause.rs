@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_app::sync_engine::choices::DRIVE_CLEANUP_PENDING;
 use ardia_app::sync_engine::phrase_entropy;
 use ardia_app::sync_engine::store::codec::LOCK;
 use ardia_app::sync_engine::store::migrate::current_doc;
@@ -12,6 +13,7 @@ use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::MockBrowserEngine;
 use ardia_state::ids::IdGen;
 use ardia_state::model::TabPin;
+use ardia_state::sync_api::google_drive_location;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, BrowserStore, ProfileId};
 use ardia_ui::UiHost;
@@ -495,6 +497,32 @@ fn deleting_the_data_without_its_key_fails_and_changes_nothing() {
     let after = [folder.path(), &store_root(dir.path())].map(contents);
     assert_eq!(after, before);
     assert_eq!(unfinished(dir.path()), Some(2));
+}
+
+#[test]
+fn deleting_from_a_drive_that_cannot_be_reached_waits_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = json!({"v": 1, "enabled": true, "folder": google_drive_location("someone"), "deviceId": "dev"});
+    std::fs::write(dir.path().join("sync.json"), doc.to_string()).unwrap();
+    std::fs::write(dir.path().join(KEY), [7u8; 32]).unwrap();
+    let app = coordinator(dir.path());
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    app.begin_shutdown();
+    after_two_crashes(dir.path());
+
+    let app = paused_start(dir.path());
+    let waits = answer(&app, SyncAction::Stop { delete_data: true });
+    assert!(
+        matches!(&waits, SyncAnswer::Failed(why) if why == DRIVE_CLEANUP_PENDING),
+        "{waits:?}"
+    );
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    assert!(!app.sync_status().enabled);
+    app.begin_shutdown();
+    assert!(!keys_in(dir.path()).is_empty(), "the key waits too");
+    let off = current_doc(&RealFs, dir.path()).unwrap().unwrap();
+    assert_eq!((off.enabled, off.folder), (false, None));
+    assert_eq!(unfinished(dir.path()), None);
 }
 
 #[test]
