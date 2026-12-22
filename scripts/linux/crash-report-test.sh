@@ -113,7 +113,7 @@ main() {
   chmod 755 "$work"
   if [ "$install" = 1 ]; then echo "Installing packages…"; install_packages; fi
   if [ -z "$app" ]; then echo "Downloading $version…"; download; else cp -a "$app" "$work/app"; fi
-  launcher=$(find "$work/app" -type f -name ardia-launch | head -1)
+  launcher=$(find "$work/app" -type f -name ardia-launch | awk 'NR == 1')
   [ -n "$launcher" ] || die "no ardia-launch in the package"
   chown -R root:root "$work/app"
   if [ -f "$(dirname "$launcher")/chrome-sandbox" ]; then chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
@@ -138,7 +138,7 @@ main() {
 
 driver() {
   cat <<'PY'
-import argparse, base64, collections, concurrent.futures, http.server, json, os, pwd, re, secrets, signal, socket, subprocess, threading, time, urllib.parse, urllib.request, uuid
+import argparse, base64, concurrent.futures, http.server, json, os, pwd, re, secrets, signal, socket, subprocess, threading, time, urllib.parse, urllib.request, uuid
 
 parser = argparse.ArgumentParser()
 for name in ("launcher", "home", "account", "version", "out"):
@@ -465,8 +465,8 @@ class Lab:
         if count:
             wait_for(lambda: self.receiver.crashes(), options.patience)
         time.sleep(options.settle)
-        ids = collections.Counter(event.get("uuid") for event in self.receiver.crashes())
-        self.check(len(ids) == count, f"{len(ids)} crash reports {when}, expected {count}")
+        reports = self.receiver.crashes()
+        self.check(len(reports) == count, f"{len(reports)} crash reports {when}, expected {count}")
 
     def judge(self, process, *numbers):
         reports = self.receiver.crashes()
@@ -538,6 +538,7 @@ def case_off(lab):
     lab.start_silent(path)
     lab.expect(0, "with sharing off")
     lab.local_launches(path)
+    lab.check(wait_for(lambda: lab.receiver.named("daily_active"), options.patience), "the anonymous daily count never arrived")
     sent = sorted({str(event.get("event")) for event in lab.receiver.events} - {"daily_active"})
     lab.check(not sent, f"sent with sharing off: {', '.join(sent)}")
     lab.check(not any(install.encode() in body for install in lab.installs for body in lab.receiver.bodies), "the install ID was sent with sharing off")

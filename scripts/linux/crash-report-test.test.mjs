@@ -74,7 +74,8 @@ server.bind(data + "/ArdiaControl.sock")
 server.listen()
 threading.Thread(target=control, args=(server,), daemon=True).start()
 send("app_launched")
-send("daily_active", distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()))
+if bug != "forgets-the-daily-count":
+    send("daily_active", distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()))
 if bug == "sends-something-unreadable":
     urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], b"\x1f\x8bnot json"))
 if bug == "uploads-elsewhere":
@@ -95,9 +96,10 @@ for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"
     frames = [{"module": "libardia app.so", "image_offset": f"0x{n}000", "in_app": True} for n in (1, 2, 3)]
     version = "0.0.1" if bug == "wrong-version" else "9.9.9"
     where = data if bug == "leaks-path" else ""
-    for _ in range(2 if bug == "sends-twice" else 1):
+    again = {"uuid": str(uuid.uuid4())} if bug == "repeats-the-same-report" else {}
+    for _ in range(2 if bug in ("sends-twice", "repeats-the-same-report") else 1):
         send("$exception", source="native_crash", crash_process=process, crash_signal=name, crashed_version=version, note=where,
-             crash_images=json.dumps([{"name": "libardia app.so", "uuid": "ab" * 20}]), **{"$exception_list": json.dumps([{"stacktrace": {"frames": frames}}])})
+             crash_images=json.dumps([{"name": "libardia app.so", "uuid": "ab" * 20}]), **again, **{"$exception_list": json.dumps([{"stacktrace": {"frames": frames}}])})
 state["crashCursor"] = int(time.time() * 1000) + 1
 if state["sharing"] and bug != "forgets":
     json.dump(state, open(data + "/telemetry.json", "w"))
@@ -146,6 +148,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
 
   for (const [bug, name, problem] of [
     ["sends-twice", "on", /2 crash reports after the next start/],
+    ["repeats-the-same-report", "on", /2 crash reports after the next start/],
     ["forgets", "on", /2 crash reports after a third start/],
     ["no-dump", "on", /0 dumps after SIGSEGV/],
     ["no-dump", "page", /0 dumps after the page crashed/],
@@ -154,6 +157,7 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["wrong-version", "on", /crashed version 0\.0\.1/],
     ["leaks-path", "on", /the home folder was sent/],
     ["sends-when-off", "off", /sent with sharing off: .*app_launched/],
+    ["forgets-the-daily-count", "off", /the anonymous daily count never arrived/],
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
     ["sends-something-unreadable", "off", /[12] requests couldn't be read/],
     ["uploads-elsewhere", "off", /requests couldn't be read or went to another path/],
