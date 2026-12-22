@@ -20,7 +20,10 @@ token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `A
 GPUI on Windows uses the same wire format on the local named pipe
 `\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
 additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
-when the primary is busy. Each name has a kernel limit of one server instance. The app publishes the IDs
+when the primary is busy. Each name has a kernel limit of one server instance.
+When a connection ends, its name waits until the program has read what is in the pipe or has left, for at most 2 s, and
+all names together for at most 250 ms when Ardia stops. A program paused for longer loses what it hadn't read. The
+connection then ends with `ERROR_PIPE_NOT_CONNECTED` (233). The app publishes the IDs
 after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
 links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to
 capacity receives an error with `id: null` and `code: busy`. The launcher can retry a capacity refusal or a disconnect
@@ -589,7 +592,10 @@ and fall back to CDP. An ambiguous failure after sending input must keep its own
   `clear` forgot isn't counted. `clear` forgets everything before the reply's `nextSeq`, and `cleared` says whether it took. `dropped` counts only up
   to the returned `nextSeq`, so paged reads never count a gap twice. Memory is fixed per tab: 150
   console warnings and errors, 50 other console messages, 100 failed and 150 other requests, each message cut to 1000
-  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. Only the tab's
+  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. A page's
+  process sends at most 5,000 warnings and errors, and 5,000 other messages, in one second. The rings take at most 10,000
+  of each from the whole tab, which only a page with frames in several processes can reach. The rest of that second is
+  left out, and one warning entry says how many. Only the tab's
   primary page is kept (not a prerender or the back-forward cache), and only frames Chrome's DevTools policy may
   inspect; a tab it may not inspect is `refused`, and a private tab keeps nothing. No headers, cookies or bodies are
   kept. Addresses lose their user name, password, query and fragment in the engine, and the app replaces tokens, keys,

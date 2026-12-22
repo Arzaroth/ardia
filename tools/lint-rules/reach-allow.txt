@@ -57,9 +57,9 @@ crates/ardia-app/src/control_peer/macos/own_code.rs::signed_for_distribution fro
 crates/ardia-app/src/control_peer/macos/own_code.rs::signed_for_distribution from crates/ardia-app/src/menu_test.rs::test_file SecCodeCopySelf the scripted answer file exists only in scratch test instances that set the test key
 crates/ardia-app/src/control_peer/macos/own_code.rs::signed_for_distribution from crates/ardia-app/src/webkit/context_menu.rs::test_file_for SecCodeCopySelf only scratch test instances ask, and the answer is cached
 crates/ardia-app/src/coordinator/launch.rs::start_plugins from main join launch waits for the plugin loader thread, with no limit (#13501)
-crates/ardia-app/src/coordinator/quit.rs::flush from crates/ardia-app/src/shell/mod.rs::install flush at quit, waits for the session and the state files, 2 s each (#13501)
-crates/ardia-app/src/coordinator/quit.rs::flush from finish_quit_now flush at quit, waits for the session and the state files, 2 s each (#13501)
-crates/ardia-app/src/coordinator/quit.rs::flush from main flush at quit, waits for the session and the state files, 2 s each (#13501)
+crates/ardia-app/src/coordinator/quit/saving.rs::finish from crates/ardia-app/src/coordinator/quit.rs::flush flush_folder at quit in the app that runs without an engine host, waits for the session and the state files, 2 s each (#13501)
+crates/ardia-app/src/coordinator/quit/saving.rs::finish from finish_or_warn flush_folder at quit, on the main thread only when the thread that should wait could not be started, 2 s each
+crates/ardia-app/src/coordinator/quit/saving.rs::start from then_answer flush_folder at quit, asks for the save with a limit of zero, so it never waits
 crates/ardia-app/src/dev_hot_tokens/macos.rs::open_for_events from start open the watched theme file, only in development builds
 crates/ardia-app/src/download_watch.rs::keep_downloads_in from list_engine_downloads create_dir_all only scratch profiles get their own downloads folder
 crates/ardia-app/src/extension_package.rs::open from listed_messages canonicalize+is_dir every translated extension's manifest and messages, on each refresh of the extension settings (#13501)
@@ -344,10 +344,9 @@ crates/ardia-sync/src/store/writer.rs::read_snapshot from open read_up_to opens,
 crates/ardia-sync/src/store/writer.rs::read_snapshot from read_doc_once read_up_to at quit, saves sync's state; the deadline doesn't cover the disk flush (#13501)
 crates/ardia-sync/src/store/writer.rs::sweep_legacy from compact list+remove_dir_all opens, migrates and saves the sync store when a choice can't wait for the sync engine: while quitting, or when its thread can't start (#13501)
 crates/ardia-sync/src/vault_cloud/windows.rs::new from ubiquity hydrate_cloud_placeholder opens, migrates and saves the sync store when a choice can't wait for the sync engine: while quitting, or when its thread can't start (#13501)
-crates/ardia-telemetry/src/client.rs::enqueue_by from shutdown_by sleep at quit, waits for the usage worker for at most 3 s
-crates/ardia-telemetry/src/client.rs::persist_now from end_session recv_timeout at quit, 1 s for the answer; the send before it has no limit while the queue is full (#13501)
-crates/ardia-telemetry/src/client.rs::shutdown_by from shutdown_within recv_timeout at quit, waits for the usage worker for at most 3 s
-crates/ardia-telemetry/src/client.rs::shutdown_within from shutdown recv_timeout at quit, waits for the usage worker for at most 3 s
+crates/ardia-telemetry/src/client.rs::ask_by from persist_by recv_timeout at quit, waits for the usage worker for at most 1 s, room in the queue included
+crates/ardia-telemetry/src/client.rs::ask_by from shutdown_by recv_timeout at quit, waits for the usage worker for at most 3 s, room in the queue included
+crates/ardia-telemetry/src/client.rs::enqueue_by from ask_by sleep at quit, waits for room in the queue inside the same limit as the answer
 crates/ardia-telemetry/src/native_crash/runs.rs::note_still_running from crates/ardia-app/src/telemetry_events/crashes.rs::note_still_running open updates one small file's time when a page's process crashes (#13501)
 crates/ardia-telemetry/src/store.rs::write_atomic from crates/ardia-telemetry/src/client.rs::write_saved_now replace the usage worker writes this; the main thread only after that worker has gone
 crates/ardia-ui/src/import/mod.rs::import_safari_export from choose_safari_zip is_dir one check of the path the person picked, before the import moves to its worker (#13501)

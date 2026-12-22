@@ -10,6 +10,7 @@ import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import baseline from "./gpui-invariants-baseline.json" with { type: "json" };
 import windowReaders from "./gpui-window-readers.json" with { type: "json" };
+import appThreadTests from "./gpui-app-thread-tests.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const readCache = new Map();
@@ -238,6 +239,13 @@ test("a Windows draw that renders or presents no frame never reports it as shown
   assert.doesNotMatch(withoutComments(read(composition)), /\.map\(\|\(\)\| true\)/, `${composition}: a composed draw passes the base draw's result through`);
 });
 
+test("a Wayland frame sent to a lost device isn't shown, and a recovered device waits for no callback of the lost one (#13871)", () => {
+  const window = "third_party/gpui/gpui_linux/src/linux/wayland/window.rs";
+  const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(draw, /renderer\.recover\(&raw_window\) \{\s*Ok\(\(\)\) => \{\s*self\.0\.frame_callbacks\.borrow_mut\(\)\.forget\(\);/, `${window}: recovering the device forgets the callbacks its lost frames requested`);
+  assert.match(draw, /let drew = present_frame\([\s\S]*?\n        \);\s*if renderer\.device_lost\(\) \{\s*state\.redraw_requested = true;\s*self\.0\.frame_loop\.set\(FrameLoop::RescheduleRequested\);\s*return false;\s*\}/, `${window}: a frame the device lost isn't presented, and its retry doesn't wait for the compositor`);
+});
+
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
@@ -395,11 +403,11 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "control_ops/tab_fork.rs": 2,
     "control_ops/windows/private.rs": 1,
     "coordinator/closing.rs": 3,
-    "download_watch.rs": 1,
     "events_pump.rs": 2,
     "extension_window_requests.rs": 1,
     "import_run/session_tabs.rs": 1,
     "ipc.rs": 1,
+    "little_downloads.rs": 1,
     "live/mod.rs": 1,
     "live/oauth.rs": 1,
     "menu_bridge/commands.rs": 4,
@@ -1639,6 +1647,21 @@ test("a page-started or adopted-popup WebKit navigation waits for the content-ru
   }
 });
 
+test("sidebar_part never wraps a folding group container", () => {
+  const offenders = [];
+  for (const path of rust(ui)) {
+    const code = maskLiterals(production(read(path)));
+    for (const call of code.matchAll(/\bsidebar_part\s*\(/g)) {
+      const args = expressionAt(code, call.index + call[0].length - 1);
+      if (/\b(?:GroupBlock|group_block|live_folder_block|stack_block|CompletedFold|CompletingRow)\b/.test(args)) {
+        const line = code.slice(0, call.index).split("\n").length;
+        offenders.push(`${path}:${line}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], "sidebar_part caches fixed row bounds and isolates request_animation_frame from the sidebar pane");
+});
+
 test("a WebKit notification worker page loads only behind the content-rules gate and answers WebKit once", () => {
   const worker = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/worker.rs")));
   const hold = functionBody(worker, "hold_worker_window");
@@ -1994,6 +2017,122 @@ test("state_download forwards Chromium's last interrupt reason to the failure al
   const convert = functions.find(({ name }) => name === "state_download");
   assert.ok(convert);
   assert.match(convert.body, /\bfailure_reason:\s*download_failure_reason\(\s*state,\s*item\.error\.as_deref\(\)\s*,?\s*\)/);
+});
+
+const engineServiceArguments = () => {
+  const sources = files("engine/chromium/src/chrome/browser/ardia", (path) => /\.(?:cc|h)$/.test(path)).map((path) => withoutComments(read(path)));
+  const bodyAt = (code, start) => code.slice(start, code.indexOf("\n}", start));
+  const helpers = new Map();
+  for (const code of sources) {
+    for (const { 1: name, index } of code.matchAll(/\b(\w+)\((?:const )?(?:ardia::)?(?:Args)?Call& call\b[^;{]*\{/g)) {
+      helpers.set(name, `${helpers.get(name) ?? ""}${bodyAt(code, index)}`);
+    }
+  }
+  const namesIn = (body, seen = new Set()) => {
+    const names = Array.from(body.matchAll(/(?:\bcall\.\w+|\bFind\w*)\(\s*"(\w+)"/g), (found) => found[1]);
+    for (const [helper, code] of helpers) {
+      if (seen.has(helper) || !new RegExp(`\\b${helper}\\(\\*?call\\b`).test(body)) continue;
+      seen.add(helper);
+      names.push(...namesIn(code, seen));
+    }
+    return names;
+  };
+  const everyCall = Array.from(read("engine/chromium/src/chrome/browser/ardia/ac_engine.cc").matchAll(/\bargs_\.Find\w+\("(\w+)"\)/g), (found) => found[1]);
+  const services = new Map();
+  for (const code of sources) {
+    for (const { 1: name, index } of code.matchAll(/^AC_(?:PROFILE|ARGS)_CALL\((\w+)/gm)) {
+      services.set(name, new Set([...everyCall, ...namesIn(bodyAt(code, index))]));
+    }
+  }
+  return services;
+};
+
+const objectNames = (code, from) => {
+  const names = [];
+  let depth = 0;
+  for (let at = code.indexOf("{", from); at < code.length; at++) {
+    if (code[at] === '"') {
+      const text = /^"((?:\\[\s\S]|[^"\\])*)"(\s*:(?!:))?/.exec(code.slice(at));
+      if (depth === 1 && text[2]) names.push(text[1]);
+      at += text[1].length + 1;
+    } else if ("{[(".includes(code[at])) depth++;
+    else if ("}])".includes(code[at]) && --depth === 0) return names;
+  }
+  return names;
+};
+
+const sentServiceArguments = (code) => Array.from(code.matchAll(/"(ac_\w+)",\s*(?:&\w+,\s*)?(&?json!\(\{|args\b)/g), (found) => {
+  if (found[2] !== "args") return { service: found[1], names: objectNames(code, found.index + found[0].length - 1) };
+  const start = code.lastIndexOf("fn ", found.index);
+  const before = code.slice(start, found.index);
+  const setting = Array.from(before.matchAll(/\blet (?:mut )?args\b[^;]*;/g)).at(-1);
+  if (!setting?.[0].includes("json!({")) return null;
+  const names = Array.from(setting[0].matchAll(/json!\(\{/g), (object) => objectNames(setting[0], object.index));
+  const later = Array.from(before.matchAll(/\bargs\["(\w+)"\]\s*=/g), (set) => set[1]);
+  return { service: found[1], names: [...new Set([...names.flat(), ...later])] };
+}).filter(Boolean);
+
+test("every argument written at an engine service call is one the engine reads", () => {
+  const services = engineServiceArguments();
+  let compared = 0;
+  const unread = files("crates", (path) => path.endsWith(".rs") && !/(?:^|\/)(?:mock|proofs|benches)(?:\/|\.rs$)|_?tests\.rs$/.test(path)).flatMap((path) =>
+    sentServiceArguments(production(read(path))).flatMap(({ service, names }) => {
+      if (!services.has(service)) return [`${path}: ${service} isn't in the engine sources`];
+      compared++;
+      return names.filter((name) => !services.get(service).has(name)).map((name) => `${path}: ${service} never reads ${name}`);
+    }));
+  assert.ok(compared > 60, `only ${compared} calls were compared`);
+  assert.deepEqual(unread, []);
+});
+
+test("the app and the engine use the same names for every address and card field", () => {
+  const engine = "engine/chromium/src/chrome/browser/ardia";
+  const names = (code, pattern) => new Set(Array.from(code.matchAll(pattern), (found) => found[1]));
+  const body = (path, start) => {
+    const code = withoutComments(read(path));
+    const at = code.indexOf(start);
+    assert.ok(at >= 0, `${path} has no ${start}`);
+    return code.slice(at, code.indexOf("\n}", at));
+  };
+  const reads = /\b(?:Find\w+|IntArg)\((?:\*dict, )?"(\w+)"\)/g;
+  const fields = names(body(`${engine}/ac_autofill_internal.h`, "kAddressFields[]"), /\{"(\w+)",/g);
+  const sent = (path, start) => {
+    const code = body(path, start);
+    return new Set([...objectNames(code, code.indexOf("json!({")), ...names(code, /\b(?:input|entry)\["(\w+)"\]\s*=/g)]);
+  };
+  const address = sent("crates/ardia-ui/src/settings/data.rs", "pub fn address_input(");
+  const readsOfAddress = names(body(`${engine}/ac_autofill_edit.cc`, "AC_PROFILE_CALL(ac_autofill_save_address)"), reads);
+  readsOfAddress.delete("address");
+  assert.ok(fields.size > 5 && address.size > 5);
+  assert.deepEqual([...address].sort(), [...new Set([...fields, ...readsOfAddress])].sort(), "an address field without its twin would be erased or ignored");
+  const card = sent("crates/ardia-ui/src/settings/data.rs", "pub fn card_input(");
+  const readsOfCard = names(body(`${engine}/ac_autofill_edit.cc`, "AC_PROFILE_CALL(ac_autofill_save_card"), reads);
+  readsOfCard.delete("card");
+  assert.ok(card.size > 3);
+  assert.deepEqual([...card].sort(), [...readsOfCard].sort());
+  const webkitCard = objectNames(withoutComments(read("crates/ardia-app/src/webkit/autofill/save.rs")).match(/let fields = json!\([\s\S]*?\);/)[0], 0);
+  assert.deepEqual(webkitCard.filter((name) => !readsOfCard.has(name)), []);
+  const importer = "crates/ardia-import-readers/src/lib.rs";
+  const importedAddress = names(body(importer, "impl ImportedAddress {"), /\("(\w+)", &self\.\w+\)/g);
+  assert.deepEqual([...importedAddress].sort(), [...fields].sort());
+  const importedCard = sent(importer, "pub fn autofill_wire(");
+  const readsOfImportedCard = names(body(`${engine}/ac_autofill_import.cc`, "std::optional<autofill::CreditCard> ToCard("), /\b(?:dict->FindString|IntArg)\((?:\*dict, )?"(\w+)"\)/g);
+  assert.ok(importedCard.size > 3);
+  const wire = body(importer, "pub fn autofill_wire(");
+  assert.deepEqual(objectNames(wire, wire.lastIndexOf("json!({")).filter((name) => !engineServiceArguments().get("ac_autofill_import").has(name)), []);
+  assert.deepEqual([...importedCard].filter((name) => !readsOfImportedCard.has(name)), []);
+});
+
+test("the argument check sees names in objects, later assignments and engine helpers", () => {
+  assert.deepEqual(sentServiceArguments('fn a() { let mut args = json!({ "origin": x, "deep": { "inner": 1 } }); args["extra"] = y; call("ac_a", args); }'),
+    [{ service: "ac_a", names: ["origin", "deep", "extra"] }]);
+  assert.deepEqual(sentServiceArguments('fn b() { call("ac_b", json!({ "say": "a: \\"b\\"", "list": [1] })) }'), [{ service: "ac_b", names: ["say", "list"] }]);
+  assert.deepEqual(sentServiceArguments('fn c() { let args = match tab { Some(tab) => json!({ "path": p, "tabId": tab }), None => json!({ "path": p }) }; call("ac_c", args); }'),
+    [{ service: "ac_c", names: ["path", "tabId"] }]);
+  const services = engineServiceArguments();
+  assert.ok(services.get("ac_passwords_update").has("newPassword"));
+  assert.ok(!services.get("ac_passwords_update").has("password"));
+  assert.ok(services.get("ac_passwords_add").has("password"));
 });
 
 const faviconLinks = "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js";
@@ -3331,6 +3470,15 @@ test("the source path guard catches slash literals and variable paths but allows
   assert.match('site.file().rsplit(r#"/src/"#)', rawFileMatch);
   assert.doesNotMatch('site.file().ends_with("marquee.rs")', rawFileMatch);
   assert.doesNotMatch("site.file().replace('\\\\', \"/\").contains(path)", rawFileMatch);
+});
+
+test("a caught GPU call catches every kind of error, since any other kind ends the app (#14034)", () => {
+  const scopes = "third_party/gpui/gpui_wgpu/src/fast/error_scopes.rs";
+  const caught = [...production(read(scopes)).matchAll(/ErrorFilter::(\w+)/g)].map(([, kind]) => kind).sort();
+  assert.deepEqual(caught, ["Internal", "OutOfMemory", "Validation"]);
+  for (const path of [...rust("third_party/gpui"), ...crateRustPaths].filter((path) => path !== scopes)) {
+    assert.doesNotMatch(read(path), /\bpush_error_scope\b/, `${path} must catch GPU errors with ErrorScopes`);
+  }
 });
 
 test("Rust files stay within 600 production lines and structs within three bool fields", () => {
@@ -5104,6 +5252,28 @@ test("sidebar docking uses the resting viewport so hover-expanded footer slots c
   assert.deepEqual(rawViewportDockCalls("fn page() { let resting = resting_list_viewport(span.viewport, slot_expansion(w, p)); dock_during(was_docked, resting - measured_room, height, folding); }"), []);
 });
 
+test("only a worker asks a folder watcher whether it is live, because the answer waits for the watcher's own queue", () => {
+  const askers = rust(app).filter((path) => !/\/(?:folder_watch|round_tests)\//.test(path) && /\.watching\(\)/.test(production(read(path))));
+  assert.deepEqual(
+    askers.sort(),
+    [`${app}/plugins/v3/host/fs.rs`, `${app}/sync_engine/folder_watch.rs`, `${app}/user_scripts/worker.rs`],
+    "move the question to the worker that owns the watcher, and let the main thread only leave a request, as sync_engine/folder_watch.rs does",
+  );
+  const sync = production(read(`${app}/sync_engine/folder_watch.rs`));
+  for (const name of ["follow_folder", "sync_coordinator", "stop"]) {
+    const body = functionBody(sync, name);
+    assert.ok(body, `SyncFolderWatch::${name} exists`);
+    assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
+  }
+  assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
+});
+
+test("quit hands the theme's folder watcher over instead of waiting for it", () => {
+  const theme = [`${app}/config_theme.rs`, `${app}/config_theme/watching.rs`].map((path) => production(read(path))).join("\n");
+  assert.match(theme, /\bwatcher\.stop_by\(/, "the theme stops its watcher with stop_by");
+  assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -5658,6 +5828,19 @@ test("the blocking animation rule rejects animated frame changes in both languag
   assert.deepEqual(blockingWindowAnimations("window.setFrame_display_animate(frame, false, std::cmp::max(false, true));"), []);
 });
 
+test("a save dialog whose window closes asks again, and no popover covers a dialog (#14015)", () => {
+  const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
+  const panels = bridge.slice(bridge.indexOf("int gOwnPanels"), bridge.lastIndexOf("namespace guard {"));
+  assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
+  assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
+  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window names its session, and an unknown one stays unknown");
+  const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
+  assert.match(kept, /if \(!MayAskAgain\(question\.session, desk\)\) return;/, "a private dialog never outlives its session or reopens outside it");
+  assert.match(kept, /Dismiss\(panel\);[\s\S]*AskAgain\(question, panel, parent, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
+  const popovers = withoutComments(read("crates/ardia-app/swift/popovers/Popovers.swift"));
+  assert.match(popovers, /anchorWindow\.sheetParent == nil, anchorWindow\.attachedSheet == nil,[\s\S]*?else \{\s*Self\.send\("closed"/);
+});
+
 test("opening or closing a sheet never spins AppKit's slide animation on the main thread", () => {
   const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
   const install = bridge.slice(bridge.indexOf('extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {'));
@@ -5757,6 +5940,20 @@ function checkProfiledLaunches(source) {
   assert.match(body(events, "handle_size_move_loop"), /main_loop::modal_loop_entered\s*\(/, "entering a native size/move or menu loop must hand turn accounting to the messages it runs");
   assert.match(body(events, "handle_size_move_loop_exit"), /main_loop::modal_loop_exited\s*\(/, "leaving a native modal loop must restore the turns outside it");
 }
+
+function checkReturnedChoicesAtQuit(source) {
+  const quit = functionBody(production(source), "persist_and_stop_by") ?? "";
+  const again = quit.search(/save_returned_choices_by\(coordinator, deadline\)/);
+  assert.ok(quit.search(/stop_before_returned_choices_by\(/) >= 0 && again > quit.search(/end_state_files_by\(/) && again < quit.search(/\.close_files_by\(/), "a quit must try the sync choices the disk refused once more, after the other saves and before the folder closes, or they are lost (#14051)");
+  assert.match(quit, /\.and\(returned_choices\)/, "a sync choice refused twice must count as a failed save at quit (#14051)");
+}
+
+test("a quit tries refused sync choices once more before the folder closes (#14051)", () => {
+  const source = read(`${app}/boot/shutdown.rs`);
+  checkReturnedChoicesAtQuit(source);
+  assert.throws(() => checkReturnedChoicesAtQuit(source.replace("save_returned_choices_by(coordinator, deadline)", "Settled::DONE")), assert.AssertionError);
+  assert.throws(() => checkReturnedChoicesAtQuit(source.replace(".and(returned_choices)", "")), assert.AssertionError);
+});
 
 test("every desktop launch starts profiling and attached loops report their turns", () => {
   checkProfiledLaunches(read);
@@ -5964,9 +6161,13 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
 });
 
 test("every sync cycle drains what Cocoa hands back to the sync thread (#13720)", () => {
-  const loop = functionBody(production(read("crates/ardia-sync/src/lib.rs")), "run_loop");
+  const loop = functionBody(production(read("crates/ardia-sync/src/folder_news.rs")), "run_loop");
   assert.match(loop, /ardia_platform::scheduling::drained\(\|\| me\.cycle\(false, job\)\);/);
   assert.equal(matches(loop, /\b(cycle)\b/g).length, 1, "no cycle runs outside the pool, however it is called");
+  const once = functionBody(production(read("crates/ardia-sync/src/lib.rs")), "run_cycle_now");
+  assert.match(once, /ardia_platform::scheduling::drained\(\|\| self\.cycle\(retiring, force_passwords\)\);/);
+  assert.equal(matches(once, /\b(cycle)\b/g).length, 1, "no cycle runs outside the pool, however it is called");
+  assert.match(functionBody(production(read("crates/ardia-platform/src/scheduling.rs")), "drained"), /crate::native::drained\(work\)/);
   assert.match(functionBody(production(read("crates/ardia-platform/src/macos/mod.rs")), "drained"), /objc2::rc::autoreleasepool\(\|_\| work\(\)\)/);
 });
 
@@ -6040,6 +6241,52 @@ test("the window reader check rejects raw reads and accepts the shown state", ()
   assert.deepEqual(check(`${open}fn go(&self) { open(&self.shown_state()); }`, given).handedRawState, []);
 });
 
+function appThreadOptIns(source) {
+  const code = maskLiterals(source);
+  const fns = fnBodies(code);
+  const holds = (pattern) => fns.filter((fn) => pattern.test(fn.body) && !fns.some((inner) => inner !== fn && fn.start < inner.at && inner.end <= fn.end && pattern.test(inner.body)));
+  const isGpuiTest = (fn) => /#\[gpui::test(?:\([^\]]*\))?\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?$/.test(code.slice(0, fn.at));
+  const impls = [...code.matchAll(/\bimpl\s+(\w+)\s*\{/g)].map((match) => ({ type: match[1], start: match.index, end: closingBrace(code, match.index + match[0].length - 1) }));
+  const calls = (fn) => {
+    const owner = impls.find((block) => block.start < fn.at && fn.end <= block.end);
+    return owner ? new RegExp(`\\b(?:${owner.type}|Self)::${fn.name}\\(|\\.${fn.name}\\(`) : new RegExp(`(?<![:.\\w])${fn.name}\\(`);
+  };
+  const starters = new Set(holds(/\b\w+\.start\(\);/));
+  for (let size = -1; size !== starters.size;) {
+    size = starters.size;
+    for (const fn of fns) if (!starters.has(fn) && [...starters].some((starter) => calls(starter).test(fn.body))) starters.add(fn);
+  }
+  const names = (found) => found.map((fn) => fn.name).sort();
+  return {
+    startsTheApp: names(fns.filter((fn) => isGpuiTest(fn) && starters.has(fn))),
+    optedIn: names(holds(/\bAppThreads::may_wake_windows\(cx\)/)),
+    waitsForRealThreads: names(holds(/\.allow_parking\(\)/)),
+  };
+}
+
+test("only the listed gpui tests let app threads wake their windows, and every test that starts the app is listed (#13763)", () => {
+  const helper = `${app}/test_fixtures.rs`;
+  const found = { startsTheApp: {}, optedIn: {}, waitsForRealThreads: {} };
+  for (const path of crateRustPaths) {
+    const source = read(path);
+    if (!/gpui::test|allow_parking|may_wake_windows/.test(source)) continue;
+    const optIns = appThreadOptIns(source);
+    if (path === helper) optIns.waitsForRealThreads = optIns.waitsForRealThreads.filter((name) => name !== "may_wake_windows");
+    for (const [kind, names] of Object.entries(optIns)) if (names.length) found[kind][path] = names;
+  }
+  assert.deepEqual(found.optedIn, appThreadTests.startsTheApp, "a gpui test opts in by name: call AppThreads::may_wake_windows(cx) first and list it in scripts/gpui-app-thread-tests.json");
+  const { [helper]: ownTests, ...listed } = appThreadTests.startsTheApp;
+  assert.ok(ownTests.length > 0);
+  assert.deepEqual(found.startsTheApp, listed, "a gpui test that starts the whole app also starts its threads, so it must opt in, and no other test may");
+  assert.deepEqual(found.waitsForRealThreads, appThreadTests.waitsForRealThreads, "allow_parking() turns GPUI's thread check off for the rest of the test, so list the test under waitsForRealThreads");
+  assert.match(functionBody(read(helper), "may_wake_windows"), /allow_parking\(\);\s*cx\.executor\(\)\.forbid_parking\(\);/, "only the thread check is relaxed: waiting stays forbidden");
+});
+
+test("the app thread check finds tests that start the app through a helper", () => {
+  const source = "fn opened(cx: &mut TestAppContext) { app.start(); }\n#[gpui::test]\nfn a(cx: &mut TestAppContext) { opened(cx); }\n#[gpui::test(iterations = 3)]\nfn b(cx: &mut TestAppContext) { let _threads = AppThreads::may_wake_windows(cx); }\n#[test]\nfn c() { opened(cx); }\n#[gpui::test]\nfn d(cx: &mut TestAppContext) { cx.executor().allow_parking(); plugin.start(id); }\nimpl Desk { fn new() { app.start(); } }\n#[gpui::test]\nfn e(cx: &mut TestAppContext) { Rc::new(1); Other::new(); new(); }\n#[gpui::test]\nfn f(cx: &mut TestAppContext) { Desk::new(); }\n#[gpui::test]\nasync fn g(cx: &mut TestAppContext) { opened(cx); }\n#[gpui::test]\n#[ignore = \"slow\"]\n#[cfg(unix)]\nfn h(cx: &mut TestAppContext) { opened(cx); }";
+  assert.deepEqual(appThreadOptIns(source), { startsTheApp: ["a", "f", "g", "h"], optedIn: ["b"], waitsForRealThreads: ["d"] });
+});
+
 test("nothing between the engine and the first window waits for the control pipe list or the crash guard to reach the disk (#13496)", () => {
   const pipes = production(read(`${app}/ipc_pipe.rs`));
   const publish = pipes.split("fn publish_slots(")[1]?.split("\n}\n")[0] ?? "";
@@ -6067,4 +6314,42 @@ test("the content blocker's state read asks uBlock for its version and never ope
     assert.doesNotMatch(functionBody(read(`${blocker}/${path}`), name), /\bfs::|File::open|manifest\.json|bundled_version/, `${name} runs on the main thread`);
   }
   assert.match(read(`${blocker}/scripts.rs`), /pub const STATE: &str = [\s\S]*?chrome\.runtime\.getManifest\(\)[\s\S]*?version: versionName \|\| version/);
+});
+
+test("finding an X11 screen never waits for the X server", () => {
+  const display = read("third_party/gpui/gpui_linux/src/linux/x11/display.rs");
+  assert.doesNotMatch(functionBody(display, "new"), /\.reply(_unchecked)?\(|check_reply|get_reply/, "every draw in full screen and every new window looks a screen up");
+  assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
+});
+
+test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {
+  const folder = "third_party/gpui/gpui_linux/src/linux/x11";
+  const client = read(`${folder}/client.rs`);
+  assert.doesNotMatch(client, /\bload_cursor\b|\bcursor::|^\s*cursor(,|::)/m, "client.rs runs on the main thread, so it never reads a pointer theme itself, under any name");
+  assert.match(client, /pointer_icons::\{self, PointerIcons\}/, "the loaders are only reachable by their full name");
+  for (const [loader, only] of [["icon_for", "get_cursor_icon"], ["open_theme", "pointer_icons_arrived"]]) {
+    const uses = (text) => withoutComments(text).split(loader).length - 1;
+    assert.equal(uses(client), 1, `client.rs reads the pointer theme on the main thread, so ${loader} may be used only in ${only}`);
+    assert.equal(uses(functionBody(client, only)), 1, `${loader} belongs in ${only}, for a worker that failed`);
+  }
+  assert.match(functionBody(read(`${folder}/pointer_icons.rs`), "load"), /thread::Builder::new\(\)[\s\S]*read\(&display\)/);
+  assert.match(functionBody(client, "get_cursor_icon"), /PointerIcons::Synchronous\(Some\(handle\)\)[\s\S]*icon_for/, "only a failed worker leaves the reading to the main thread");
+  assert.match(functionBody(client, "restore_cursor_after_hide"), /PointerIcons::Loading\) \{\s*self\.cursor_styles\.insert\(hidden_window, style\);\s*self\.show_cursor\(hidden_window, x11rb::NONE\);/, "a pointer hidden while typing comes back even before the shapes are loaded");
+  assert.match(client, /if \*current_style != style \{\s*state\.cursor_styles\.insert\(window\.x_window, style\);\s*if let Some\(cursor\) = state\.get_cursor_icon\(style\)/, "a blocked window remembers its arrow even before the shapes are loaded");
+  assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
+});
+
+const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+
+test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
+  const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
+    .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
+    .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
+  assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+    assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
+  }
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+    assert.equal(call.match(writesStateUnchecked), null, call);
+  }
 });
