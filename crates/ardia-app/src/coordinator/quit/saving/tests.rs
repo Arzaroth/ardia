@@ -220,10 +220,59 @@ fn a_system_quit_still_waits_for_a_file_in_its_own_folder() {
         answered, 0,
         "the quit was answered before its file was saved"
     );
+    pump_until_answered(&app, &mock);
+}
+
+fn pump_until_answered(app: &AppCoordinator, mock: &MockBrowserEngine) {
     let limit = Instant::now() + GIVE_UP;
-    while answers(&mock) == 0 {
+    while answers(mock) == 0 {
         assert!(Instant::now() < limit, "the quit was never answered");
         app.pump();
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn an_approval_still_waiting_to_be_saved_is_on_disk_before_a_system_quit_is_answered() {
+    use ardia_state::automation_rules::{APPROVALS_DOC, Approvals, HOOKS_FILE};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let data = tempfile::tempdir().unwrap();
+    let config = data.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(HOOKS_FILE),
+        r#"{"hooks": [{"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}]}"#,
+    )
+    .unwrap();
+    let mock = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::IdGen::with_launch("approval"),
+        )),
+        mock.clone(),
+        CoordinatorConfig {
+            data_dir: Some(data.path().to_owned()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        },
+    );
+    app.start();
+    app.pump();
+    let key = app.automation_rules_view().pending[0].key.clone();
+    let approvals = data.path().join(APPROVALS_DOC);
+    let refused = ardia_fs::durable::refuse_writes_to(&approvals);
+    app.approve_rule(&key);
+    mock.emit(terminate_requested(None));
+    app.pump();
+    let answered = answers(&mock);
+    drop(refused);
+    assert!(ardia_fs::durable::flush_path(&approvals, GIVE_UP));
+    assert_eq!(
+        answered, 0,
+        "the quit was answered before the approval was saved"
+    );
+    pump_until_answered(&app, &mock);
+    let saved = serde_json::from_slice(&std::fs::read(&approvals).unwrap()).unwrap();
+    assert!(Approvals::from_value(&saved).is_approved(&key));
 }
