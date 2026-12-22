@@ -10,7 +10,7 @@ const HARNESS: &str = r#"
 #endif
 
 typedef bool BOOL;
-constexpr bool YES = true;
+[[maybe_unused]] constexpr bool YES = true;
 constexpr bool NO = false;
 constexpr unsigned long NSWindowOcclusionStateVisible = 2;
 constexpr unsigned long NSWindowStyleMaskFullScreen = 1ul << 14;
