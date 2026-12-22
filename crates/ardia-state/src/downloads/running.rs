@@ -52,7 +52,6 @@ mod tests {
                     "received": received,
                     "total": total,
                     "paused": paused,
-                    "profile": "default",
                 }))
                 .unwrap()
             })
