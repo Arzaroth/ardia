@@ -48,7 +48,7 @@ pub(crate) trait DesktopUpdateDriver: 'static {
 
     fn on_held_update_dropped() {}
 
-    fn remember_install_failure(_build: u64) {}
+    fn note_update_at_quit(_build: u64) {}
 
     fn after_launch(_coordinator: &AppCoordinator) {}
 
@@ -174,22 +174,28 @@ pub(crate) fn held_update_dropped_with<D: DesktopUpdateDriver>() {
     D::on_held_update_dropped();
 }
 
-pub(crate) fn remember_install_failure_with<D: DesktopUpdateDriver>(build: u64) {
-    D::remember_install_failure(build);
+pub(crate) fn note_update_at_quit_with<D: DesktopUpdateDriver>(build: u64) {
+    D::note_update_at_quit(build);
 }
 
 pub(crate) fn after_launch_with<D: DesktopUpdateDriver>(coordinator: &AppCoordinator) {
     D::after_launch(coordinator);
 }
 
-pub fn flush_settings(wait_at_most: Duration) {
+pub fn flush_settings(wait_at_most: Duration) -> bool {
     PREFS.with(|prefs| {
-        if let Some(prefs) = prefs.borrow_mut().as_mut()
-            && prefs.flush_within(wait_at_most) != Flushed::Saved
-        {
+        let Some(flushed) = prefs
+            .borrow_mut()
+            .as_mut()
+            .map(|prefs| prefs.flush_within(wait_at_most))
+        else {
+            return true;
+        };
+        if flushed != Flushed::Saved {
             log::warn!("[updater] the update settings weren't all saved before quitting");
         }
-    });
+        flushed != Flushed::StillWriting
+    })
 }
 
 pub(crate) fn channel_switched_with<D: DesktopUpdateDriver>(channel: UpdateChannel) {
@@ -949,7 +955,7 @@ mod tests {
             });
         }
 
-        fn remember_install_failure(build: u64) {
+        fn note_update_at_quit(build: u64) {
             set_default_integer(FAKE_INSTALL_FAILED_KEY, build as i64);
         }
 
@@ -1313,7 +1319,7 @@ mod tests {
         );
 
         let coordinator = test_coordinator(data.path().to_path_buf());
-        remember_install_failure_with::<FakeWindowsDriver>(7400);
+        note_update_at_quit_with::<FakeWindowsDriver>(7400);
         assert_eq!(
             default_string(FAKE_INSTALL_FAILED_KEY).as_deref(),
             Some("7400")

@@ -40,10 +40,12 @@ pub(crate) struct TestWindowState {
     hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
+    leaves_keys_to_pointer: bool,
     revealed_native_views: Vec<NativeViewId>,
     reveals_native_views: bool,
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
     refuses_native_view_wakes: bool,
+    loses_draws: bool,
     native_view_placements_shown: Option<bool>,
     shades_foreign_windows: bool,
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
@@ -185,10 +187,12 @@ impl TestWindow {
             appearance_change_callback: None,
             attached_native_views: Rc::new(Cell::new(0)),
             focused_native_view: None,
+            leaves_keys_to_pointer: false,
             revealed_native_views: Vec::new(),
             reveals_native_views: false,
             woken_native_views: Vec::new(),
             refuses_native_view_wakes: false,
+            loses_draws: false,
             native_view_placements_shown: None,
             shades_foreign_windows: true,
             hit_test_native_view_callback: None,
@@ -274,6 +278,15 @@ impl TestWindow {
     }
 
     #[allow(missing_docs)]
+    pub fn set_loses_draws(&self, loses: bool) {
+        self.0.lock().loses_draws = loses;
+    }
+
+    pub(crate) fn loses_draws(&self) -> bool {
+        self.0.lock().loses_draws
+    }
+
+    #[allow(missing_docs)]
     pub fn set_refuses_native_view_wakes(&self, refuses: bool) {
         self.0.lock().refuses_native_view_wakes = refuses;
     }
@@ -298,6 +311,11 @@ impl TestWindow {
     #[allow(missing_docs)]
     pub fn frame_source_recoveries(&self) -> usize {
         self.0.lock().frame_source_recoveries
+    }
+
+    #[allow(missing_docs)]
+    pub fn lose_frame_request(&self) -> bool {
+        std::mem::take(&mut self.0.lock().frame_scheduled)
     }
 
     #[allow(missing_docs)]
@@ -430,6 +448,11 @@ impl TestWindow {
     /// How many native views are attached to the window.
     pub fn attached_native_view_count(&self) -> usize {
         self.0.lock().attached_native_views.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(&self) -> bool {
+        self.0.lock().leaves_keys_to_pointer
     }
 
     /// The native view the window last gave keyboard input to.
@@ -992,6 +1015,10 @@ impl PlatformWindow for TestWindow {
         let attached_native_views = self.0.lock().attached_native_views.clone();
         attached_native_views.set(attached_native_views.get() + 1);
         Some(Box::new(Attachment(attached_native_views)))
+    }
+
+    fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.0.lock().leaves_keys_to_pointer = leaves;
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {

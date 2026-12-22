@@ -196,6 +196,7 @@ pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoor
     });
     let scratch = coordinator.config.scratch;
     let background = coordinator.config.background;
+    note_test_copy(scratch);
     coordinator.after_first_windows(move |coordinator| {
         platform::after_launch(coordinator);
         apply_test_pending_update(scratch);
@@ -269,12 +270,12 @@ pub fn held_update_dropped() {
     platform::held_update_dropped();
 }
 
-pub fn remember_install_failure(build: u64) {
-    platform::remember_install_failure(build);
+pub fn note_update_at_quit(build: u64) {
+    platform::note_update_at_quit(build);
 }
 
-pub fn flush_settings(wait_at_most: Duration) {
-    platform::flush_settings(wait_at_most);
+pub fn flush_settings(wait_at_most: Duration) -> bool {
+    platform::flush_settings(wait_at_most)
 }
 
 pub fn current_channel() -> UpdateChannel {
@@ -336,7 +337,7 @@ impl Updater {
     pub(crate) fn feed_override() -> Option<String> {
         std::env::var("ARDIA_UPDATE_FEED")
             .ok()
-            .filter(|feed| !feed.is_empty())
+            .and_then(|feed| accepted_test_feed(&feed, runs_as_test_copy()))
     }
 
     fn configured_by_bundle(&self) -> bool {
