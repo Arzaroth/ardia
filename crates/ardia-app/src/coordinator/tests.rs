@@ -130,8 +130,8 @@ fn page_work(mock: &MockBrowserEngine) -> Vec<String> {
                 let script = params?["expression"].as_str()?.to_owned();
                 Some(script.rsplit_once("})()).")?.1.to_owned())
             }
-            MockCall::Tab(_, ardia_engine::TabCommand::Find { text, .. }) => {
-                Some(format!("find {text}"))
+            MockCall::Tab(_, ardia_engine::TabCommand::Find { text, forward }) => {
+                Some(format!("find {text}{}", if forward { "" } else { " back" }))
             }
             _ => None,
         })
@@ -193,6 +193,11 @@ fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
     show_find(host, &tab, "a", false, true);
     let reopened = searched("a", true);
     assert_eq!(reopened, ["remember(true)", "find a"], "closing forgets it");
+    let window = app.window_of(&tab).expect("the tab's window");
+    assert!(app.handle_unclaimed_escape_in_window(window));
+    app.pump();
+    let after_escape = searched("a", true);
+    assert_eq!(after_escape, ["remember(true)", "find a"], "so does Escape");
 }
 
 #[test]
@@ -216,6 +221,27 @@ fn searches_typed_before_the_field_is_remembered_wait_and_run_once() {
     assert_eq!(page_work(&mock), ["remember(true)", "find away"]);
     search(host, &tab, "aways", false);
     assert_eq!(page_work(&mock), ["find aways"]);
+    mock.gate().hold(|kind| {
+        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { method, .. } if method == "Runtime.evaluate")
+    });
+    search(host, &tab, "aways", true);
+    for forward in [true, false] {
+        host.send(HostCommand::FindInPage {
+            tab: tab.clone(),
+            query: "aways".into(),
+            forward,
+        });
+    }
+    mock.gate().stop_holding();
+    mock.gate().release_all();
+    app.poll_parked();
+    let steps = [
+        "remember(false)",
+        "find aways",
+        "find aways",
+        "find aways back",
+    ];
+    assert_eq!(page_work(&mock), steps, "each Next and Previous counts");
 }
 
 fn open_window(

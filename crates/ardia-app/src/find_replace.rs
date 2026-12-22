@@ -16,11 +16,16 @@ const REMEMBER_DEADLINE: Duration = Duration::from_millis(250);
 const WORLD: &str = "Ardia Find";
 const PAGE: &str = include_str!("find_replace/page.js");
 
+struct WaitingSearch {
+    query: String,
+    steps: Vec<bool>,
+}
+
 #[derive(Default)]
 pub(crate) struct FindField {
     world: Option<i64>,
     asked: bool,
-    newest_waiting_search: Option<bool>,
+    waiting: Option<WaitingSearch>,
 }
 
 fn page_call(op: &str, args: &[Value]) -> String {
@@ -90,12 +95,23 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             let field = &mut bridge.runtime_mut(&tab).find_field;
             let fresh = !std::mem::replace(&mut field.asked, true);
-            if let Some(newest) = &mut field.newest_waiting_search {
-                *newest = forward;
-                return;
-            }
-            if fresh || replacing {
-                field.newest_waiting_search = Some(forward);
+            match &mut field.waiting {
+                Some(waiting) if waiting.query == query => {
+                    waiting.steps.push(forward);
+                    return;
+                }
+                Some(waiting) => {
+                    waiting.query = query;
+                    waiting.steps = vec![forward];
+                    return;
+                }
+                None if fresh || replacing => {
+                    field.waiting = Some(WaitingSearch {
+                        query: query.clone(),
+                        steps: vec![forward],
+                    });
+                }
+                None => {}
             }
             fresh
         };
@@ -126,20 +142,27 @@ impl AppCoordinator {
             .lock()
             .runtime_mut(tab)
             .find_field
-            .newest_waiting_search
+            .waiting
             .take();
-        if let Some(forward) = waiting.filter(|_| find.open && !find.query.is_empty()) {
+        let Some(search) = waiting.filter(|search| find.open && find.query == search.query) else {
+            return;
+        };
+        for forward in search.steps {
             self.with_engine_tab(tab, "find", |engine, id| {
-                engine.find(id, &find.query, forward)
+                engine.find(id, &search.query, forward)
             });
         }
+    }
+
+    pub(crate) fn forget_find_field(&self, tab: &TabId) {
+        self.bridge.lock().runtime_mut(tab).find_field.asked = false;
     }
 
     pub(crate) fn note_find_closed(&self, action: &Action) {
         if let Action::SetFind { tab, find } = action
             && !find.open
         {
-            self.bridge.lock().runtime_mut(tab).find_field.asked = false;
+            self.forget_find_field(tab);
         }
     }
 
