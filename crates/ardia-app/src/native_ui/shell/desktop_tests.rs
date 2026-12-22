@@ -200,7 +200,8 @@ mod unix {
                     true
                 },
                 async {
-                    async_io::Timer::after(std::time::Duration::from_secs(30)).await;
+                    let limit = std::time::Duration::from_secs(30);
+                    let _ = crate::counted::sleep_under("portal-closed", limit).await;
                     false
                 },
             );
