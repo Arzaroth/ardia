@@ -3976,6 +3976,98 @@ test("the conventions check runs on every pull request and push to main, with no
   assert.doesNotMatch(text, /pnpm install|npm ci|paths:/);
 });
 
+test("Conventions parity-table diff disables rename detection and fails closed on diff error", (t) => {
+  const step = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps.find((s) => s.name === "Tracked parity gaps point at open issues");
+  assert.match(step.run, /git diff --no-renames --name-only/);
+  assert.match(step.run, /\[ "\$diff_rc" -eq 0 \] && \[ -z "\$changed" \]/);
+  const probeScript = step.run.replace(
+    "node scripts/parity-open-issues.mjs",
+    'printf "TABLES_CHANGED=%s\\n" "${TABLES_CHANGED:-unset}"',
+  );
+  const dir = mkdtempSync(join(tmpdir(), "conv-parity-diff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+  assert.equal(git("init", "-q", "-b", "main").status, 0);
+  const stubsDir = join("spec", "desktop-stubs");
+  mkdirSync(join(dir, stubsDir), { recursive: true });
+  writeFileSync(join(dir, stubsDir, "a.json"), '{"stubs":{"a":"tracked:#1"}}\n');
+  writeFileSync(join(dir, "note.txt"), "base\n");
+  assert.equal(git("add", "-A").status, 0);
+  assert.equal(git("commit", "-qm", "base").status, 0);
+  const base = git("rev-parse", "HEAD").stdout.trim();
+
+  assert.equal(git("checkout", "-qb", "unchanged").status, 0);
+  writeFileSync(join(dir, "note.txt"), "updated\n");
+  assert.equal(git("commit", "-qam", "note").status, 0);
+  const unchangedHead = git("rev-parse", "HEAD").stdout.trim();
+  assert.equal(git("checkout", "-q", "main").status, 0);
+  assert.equal(git("checkout", "-qB", "merge-unchanged").status, 0);
+  assert.equal(git("merge", "-q", "--no-ff", "--no-edit", "unchanged").status, 0);
+  const unchangedRun = spawnSync("bash", ["--norc", "-c", probeScript], {
+    cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, BASE_SHA: base, HEAD_SHA: unchangedHead },
+  });
+  assert.equal(unchangedRun.status, 0, unchangedRun.stderr);
+  assert.equal(unchangedRun.stdout.trim(), "TABLES_CHANGED=false");
+
+  assert.equal(git("checkout", "-qB", "renamed", "main").status, 0);
+  assert.equal(git("mv", join(stubsDir, "a.json"), join(stubsDir, "b.json")).status, 0);
+  writeFileSync(join(dir, stubsDir, "b.json"), '{"stubs":{"a":"tracked:#2"}}\n');
+  assert.equal(git("commit", "-qam", "rename-edit").status, 0);
+  const renamedHead = git("rev-parse", "HEAD").stdout.trim();
+  assert.equal(git("checkout", "-q", "main").status, 0);
+  assert.equal(git("checkout", "-qB", "merge-renamed").status, 0);
+  assert.equal(git("merge", "-q", "--no-ff", "--no-edit", "renamed").status, 0);
+  const renamedRun = spawnSync("bash", ["--norc", "-c", probeScript], {
+    cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, BASE_SHA: base, HEAD_SHA: renamedHead },
+  });
+  assert.equal(renamedRun.status, 0, renamedRun.stderr);
+  assert.equal(renamedRun.stdout.trim(), "TABLES_CHANGED=unset");
+
+  const fakeBin = join(dir, "fake-bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "git"), `#!/bin/bash
+if [ "$1" = "rev-parse" ]; then printf '%s\\n' "${unchangedHead}"; exit 0; fi
+if [ "$1" = "diff" ]; then exit 128; fi
+exec "${spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim()}" "$@"
+`, { mode: 0o755 });
+  const failedDiffRun = spawnSync("bash", ["--norc", "-c", probeScript], {
+    cwd: dir, encoding: "utf8", env: { PATH: `${fakeBin}:${process.env.PATH}`, BASE_SHA: base, HEAD_SHA: unchangedHead },
+  });
+  assert.equal(failedDiffRun.status, 0, failedDiffRun.stderr);
+  assert.equal(failedDiffRun.stdout.trim(), "TABLES_CHANGED=unset");
+});
+
+test("Checks github_tests filter covers every input loaded by the .github policy suites and triggers repo", () => {
+  const filters = changeFilters(workflow("checks.yml"));
+  const repo = filters.repo;
+  const githubTests = filters.github_tests;
+  const required = [
+    ".github/land/gate.cjs",
+    ".github/vouch/vouch.cjs",
+    ".github/workflows/land.yml",
+    "crates/ardia-ui/src/settings/whats_sent.json",
+    "apps/browser/src/boundaries.json",
+    "scripts/lib/packages.cjs",
+    "scripts/lib/worktree-deps.mjs",
+    "package.json",
+    "pnpm-lock.yaml",
+  ];
+  for (const path of required) {
+    assert.ok(matched(githubTests, path), `github_tests covers ${path}`);
+    assert.ok(matched(repo, path), `repo covers ${path}`);
+  }
+  const suiteFiles = globSync(".github/{vouch,stale,cla,land}/*.cjs", { cwd: REPO });
+  assert.ok(suiteFiles.length >= 16);
+  for (const file of suiteFiles) {
+    const src = readFileSync(join(REPO, file), "utf8");
+    for (const [, spec] of src.matchAll(/require\(["'](\.\.?\/[^"']+)["']\)/g)) {
+      const target = posix.normalize(posix.join(posix.dirname(file), spec));
+      assert.ok(matched(githubTests, target), `${file} requires ${target}, which must trigger github_tests`);
+      assert.ok(matched(repo, target), `${file} requires ${target}, which must trigger repo`);
+    }
+  }
+});
+
 test("the weekly expiry run lists skips past their date in its summary, without an install", () => {
   const text = workflow("expiring-skips.yml");
   assert.match(text, /^  schedule:\n    - cron: "[^"]+"\n  workflow_dispatch:\n/m);

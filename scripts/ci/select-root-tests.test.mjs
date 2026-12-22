@@ -76,8 +76,12 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: infraVault }, ["code", "repo", "prerender_posts"]);
   const whatsSent = commit("crates/ardia-ui/src/settings/whats_sent.json");
   check("push", { before: prerender }, ["repo", "github_tests"]);
+  const pkgLoader = commit("scripts/lib/packages.cjs");
+  check("push", { before: whatsSent }, ["code", "repo", "github_tests"]);
+  const lockfile = commit("pnpm-lock.yaml");
+  check("push", { before: pkgLoader }, ["code", "repo", "github_tests"]);
   commit(".github/land/gate.cjs");
-  check("push", { before: whatsSent }, ["repo", "github_tests"]);
+  check("push", { before: lockfile }, ["repo", "github_tests"]);
 });
 
 test("full runs and unavailable file lists plan four shards", () => {
@@ -172,9 +176,9 @@ const FIXTURE_NAMES = {
   "scripts/agent/run.test.mjs": [".gitignore"],
   "scripts/agent/warm-main.test.mjs": [".gitignore"],
   "scripts/ci/linux-fixture-scope.test.mjs": ["spec/control-socket.md"],
-  "scripts/ci/workflow-paths.test.mjs": ["AGENTS.md", "LICENSE", "NOTICE", "deny.toml", "pnpm-lock.yaml", "pnpm-workspace.yaml", "rustfmt.toml", "sgconfig.yml", "tsconfig.base.json", "turbo.json"],
+  "scripts/ci/workflow-paths.test.mjs": ["AGENTS.md", "LICENSE", "NOTICE", "deny.toml", "pnpm-workspace.yaml", "rustfmt.toml", "sgconfig.yml", "tsconfig.base.json", "turbo.json"],
   "scripts/ci/test-files-run.test.mjs": [".gitignore"],
-  "scripts/lib/worktree-deps.test.mjs": [".gitignore", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
+  "scripts/lib/worktree-deps.test.mjs": [".gitignore", "pnpm-workspace.yaml"],
   "scripts/release/site-version.test.mjs": ["README.md"],
 };
 

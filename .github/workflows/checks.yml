@@ -216,6 +216,7 @@ jobs:
                 ".config/**",
                 ".github/**",
                 "package.json",
+                "pnpm-lock.yaml",
                 ".nvmrc",
                 "spec/dia-parity.md",
                 "spec/peek-motion.md",
@@ -245,7 +246,11 @@ jobs:
               "github_tests": [
                 ".github/**",
                 "crates/ardia-ui/src/settings/whats_sent.json",
-                "apps/browser/src/boundaries.json"
+                "apps/browser/src/boundaries.json",
+                "scripts/lib/packages.cjs",
+                "scripts/lib/worktree-deps.mjs",
+                "package.json",
+                "pnpm-lock.yaml"
               ],
               "vault": [
                 "apps/vault/**",
