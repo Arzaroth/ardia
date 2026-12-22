@@ -244,6 +244,14 @@ test("a wait for our own thread may be absent, but a new one fails like any othe
   assert.deepEqual(checkBaseline(baseline, listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")])).added, ["own thread\tcondition\tardia_app::c"]);
 });
 
+test("the renderer's waits for its own frame thread are left out, its files and everybody else's threads are not", () => {
+  for (const site of ["gpui_wgpu::fast::frame::record", "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::acquire_frame"]) {
+    assert.ok(whyLeftOut(ownThread(site)), site);
+    assert.equal(whyLeftOut(fileRead(site)), undefined, site);
+  }
+  for (const site of ["ardia_app::coordinator::stop", "gpui_linux::linux::x11::clipboard::wait", "libglib.so"]) assert.equal(whyLeftOut(ownThread(site)), undefined, site);
+});
+
 test("a baseline holds what the runs agree on, and every wait for our own threads that any of them had", () => {
   const one = listOf([fileRead("ardia_app::a"), ownThread("ardia_app::b")]);
   const two = listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")]);
@@ -261,7 +269,7 @@ test("files of the graphics card and its driver's cache are left out by name, an
   const inDriver = { kind: "join", target: "", count: 1, stack: [{ name: "vk_icdGetInstanceProcAddr", module: "libvulkan_lvp.so", guessed: false }] };
   assert.ok(whyLeftOut(inDriver));
   assert.equal(whyLeftOut({ ...inDriver, kind: "file" }), undefined);
-  assert.equal(whyLeftOut({ ...inDriver, stack: [...inDriver.stack, ...frames("gpui_wgpu::draw")] }), undefined);
+  assert.equal(whyLeftOut({ ...inDriver, stack: [...inDriver.stack, ...frames("ardia_app::a")] }), undefined);
 });
 
 test("names the compiler makes up don't change a line", () => {

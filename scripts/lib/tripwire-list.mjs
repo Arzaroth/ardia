@@ -45,6 +45,7 @@ const leftOut = [
   { kind: "file", in: /./, on: /^\/sys\/(dev\/char|class\/drm|devices\/system\/cpu)\//, why: "which processor and graphics card files are read depends on the machine, and they never wait for a disk" },
   { kind: "file", in: /./, on: /\/mesa_shader_cache(_db)?\//, why: "the graphics driver reads its shader cache on whichever thread builds a pipeline first" },
   ...["condition", "semaphore", "join"].map((kind) => ({ kind, in: /^lib(vulkan_\w+|gallium)\.so$/, why: "the graphics driver waits for its own threads" })),
+  ...["condition", "semaphore", "join"].map((kind) => ({ kind, in: /^<?gpui_wgpu::/, why: "the renderer waits for its frame thread only when that thread is late" })),
   { kind: "poll", in: /X11NativeViews>::(view_destroyed$|parent_of < ardia_ui::window::native_views::release$)/, why: "the engine destroys a closed page's window either before or after we let go of it" },
   { kind: "pipe", in: /^base::MessagePumpGlib::ScheduleWork\(\)$/, why: "the message loop wakes itself only when it isn't awake already" },
 ];
