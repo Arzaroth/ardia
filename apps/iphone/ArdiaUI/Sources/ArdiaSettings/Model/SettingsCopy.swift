@@ -31,6 +31,29 @@ nonisolated public enum SettingsCopy {
     sync.isEnabled || sync.attention != .none ? syncRow(sync) : StatusLine(String(localized: "Share tabs between your computer and iPhone."))
   }
 
+  public static func synced(at date: Date, now: Date = .now) -> String {
+    now.timeIntervalSince(date) < 60 ? String(localized: "Synced just now") : String(localized: "Synced \(date.formatted(.relative(presentation: .named)))")
+  }
+
+  public static func lastChange(at date: Date, now: Date = .now) -> String {
+    now.timeIntervalSince(date) < 60
+      ? String(localized: "Last change just now")
+      : String(localized: "Last change \(date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))")
+  }
+
+  public static func disconnecting(isStopping: Bool) -> String {
+    isStopping ? String(localized: "Disconnecting…") : String(localized: "Waiting to finish disconnecting. Ardia will retry automatically.")
+  }
+
+  public static func pairingFooter(code: String, isConnecting: Bool, failed: Bool) -> StatusLine {
+    if isConnecting { return StatusLine(String(localized: "Approve this iPhone on the computer that showed the code.")) }
+    if failed { return StatusLine(String(localized: "Couldn’t connect. Check your connection or get a new code on your computer."), isWarning: true) }
+    if code.count == SyncPairingCode.length && SyncPairingCode(code) == nil {
+      return StatusLine(String(localized: "Codes don’t include I, O, 0 or 1. Check for a typo."), isWarning: true)
+    }
+    return StatusLine(String(localized: "On the computer with your Ardia Sync subscription, open Sync settings and choose Connect Another Device."))
+  }
+
   public static func passwordsReady(_ state: PasswordsState) -> String {
     if state.leftOnPhone { return String(localized: "Passwords are still on this iPhone. Remove them in Sync settings.") }
     if state.saveFailed { return String(localized: "Ardia couldn’t save this setting, so filling is still off. Try again.") }

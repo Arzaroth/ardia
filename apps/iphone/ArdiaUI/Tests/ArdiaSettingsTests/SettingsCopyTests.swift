@@ -118,6 +118,35 @@ import Testing
     #expect(services.sync == .off)
   }
 
+  @Test func typedPairingCodesKeepOnlyWhatFitsTheBoxes() {
+    #expect(SyncPairingCode.typed("pq8-s2z") == "PQ8S2Z")
+    #expect(SyncPairingCode.typed(" PQ8 S2Z extra") == "PQ8S2Z")
+    #expect(SyncPairingCode.typed("é!?") == "")
+    #expect(SyncPairingCode.typed(String(repeating: "-", count: 5000) + "ABCDEF") == "")
+  }
+
+  @Test func pairingFooterExplainsEachStep() {
+    #expect(SettingsCopy.pairingFooter(code: "", isConnecting: false, failed: false).text.hasPrefix("On the computer"))
+    #expect(!SettingsCopy.pairingFooter(code: "AB", isConnecting: false, failed: false).isWarning)
+    #expect(SettingsCopy.pairingFooter(code: "AB0DEF", isConnecting: false, failed: false) == StatusLine("Codes don’t include I, O, 0 or 1. Check for a typo.", isWarning: true))
+    #expect(SettingsCopy.pairingFooter(code: "PQ8S2Z", isConnecting: true, failed: true) == StatusLine("Approve this iPhone on the computer that showed the code."))
+    #expect(SettingsCopy.pairingFooter(code: "PQ8S2Z", isConnecting: false, failed: true).isWarning)
+  }
+
+  @Test func recentSyncTimesDoNotCountSeconds() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    #expect(SettingsCopy.synced(at: now.addingTimeInterval(-59), now: now) == "Synced just now")
+    #expect(SettingsCopy.synced(at: now.addingTimeInterval(5), now: now) == "Synced just now")
+    #expect(SettingsCopy.synced(at: .now.addingTimeInterval(-3 * 3600)) == "Synced 3 hours ago")
+    #expect(SettingsCopy.lastChange(at: now.addingTimeInterval(-10), now: now) == "Last change just now")
+    #expect(SettingsCopy.lastChange(at: .now.addingTimeInterval(-3 * 3600)).hasPrefix("Last change 3 hr"))
+  }
+
+  @Test func anOrdinaryStopDoesNotReadLikeAFailure() {
+    #expect(SettingsCopy.disconnecting(isStopping: true) == "Disconnecting…")
+    #expect(SettingsCopy.disconnecting(isStopping: false).contains("retry automatically"))
+  }
+
   @Test func phraseCheckCountsWords() {
     let services = DemoSettingsServices()
     #expect(services.checkPhrase("  alpha  beta ").wordCount == 2)

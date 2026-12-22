@@ -163,12 +163,13 @@ struct SettingPicker<Choice: Hashable, Options: View>: View {
 struct SettingsPageLink: View {
   let page: SettingsPage
   var title: String?
+  var systemImage: String?
   var value: String?
   var appIcon: AppIcon?
 
   var body: some View {
     NavigationLink(value: page) {
-      let label = TileLabel(title: title ?? page.title, systemImage: page.tile.systemImage, tint: SettingsTiles.color(page.tile.tint), appIcon: appIcon)
+      let label = TileLabel(title: title ?? page.title, systemImage: systemImage ?? page.tile.systemImage, tint: SettingsTiles.color(page.tile.tint), appIcon: appIcon)
       if let value = appIcon?.summary ?? value {
         LabeledContent {
           Text(value)

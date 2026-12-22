@@ -18,13 +18,13 @@ nonisolated public struct SyncDeviceRow: Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
   public var kind: Kind
-  public var lastSeen: String?
+  public var lastChange: String?
 
-  public init(id: String, name: String, kind: Kind, lastSeen: String? = nil) {
+  public init(id: String, name: String, kind: Kind, lastChange: String? = nil) {
     self.id = id
     self.name = name
     self.kind = kind
-    self.lastSeen = lastSeen
+    self.lastChange = lastChange
   }
 
   public var systemImage: String {
@@ -204,12 +204,18 @@ nonisolated public struct SettingsOffers: Hashable, Sendable {
 }
 
 nonisolated public struct SyncPairingCode: Hashable, Sendable {
+  public static let length = 6
+
   public let value: String
+
+  public static func typed(_ text: String) -> String {
+    String(text.prefix(32).filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(length)).uppercased()
+  }
 
   public init?(_ text: String) {
     guard text.utf8.count <= 32 else { return nil }
     let compact = text.filter { !$0.isWhitespace && $0 != "-" }
-    guard compact.utf8.count == 6, compact.allSatisfy(\.isASCII) else { return nil }
+    guard compact.utf8.count == Self.length, compact.allSatisfy(\.isASCII) else { return nil }
     let code = compact.uppercased()
     guard code.allSatisfy({ "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains($0) }) else { return nil }
     value = code

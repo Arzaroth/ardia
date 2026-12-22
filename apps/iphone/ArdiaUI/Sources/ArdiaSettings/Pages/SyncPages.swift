@@ -27,6 +27,7 @@ struct SyncPage: View {
           }
           .buttonStyle(.ardia(.secondary))
           .loading(services.isBusy.contains(.syncing))
+          .disabled(services.isBusy.contains(.stopping))
           .padding(.top, Spacing.tight)
         }
       }
@@ -43,7 +44,7 @@ struct SyncPage: View {
       if off || (!sync.isEnabled && sync.attention == .reset) {
         RelayConnectSection(services: services)
         Section {
-          SettingsPageLink(page: .syncConnect, title: String(localized: "Use an iCloud Drive Folder"))
+          SettingsPageLink(page: .syncConnect, title: String(localized: "Use an iCloud Drive Folder"), systemImage: "folder.fill")
         }
         .disabled(services.connect.isConnecting)
         if off { whatYouGet }
@@ -111,33 +112,28 @@ struct SyncPage: View {
     if !sync.devices.isEmpty {
       Section(String(localized: "Devices")) {
         ForEach(sync.devices) { device in
-          HStack(spacing: Spacing.small) {
-            TileLabel(title: device.name, systemImage: device.systemImage, tint: SettingsTint.neutral)
-              .lineLimit(1)
-            Spacer(minLength: Spacing.small)
-            if let seen = device.lastSeen {
-              Text(seen)
-                .foregroundStyle(SemanticColor.supporting.scheme.style)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            }
-          }
+          TileLabel(title: device.name, systemImage: device.systemImage, tint: SettingsTint.neutral, detail: device.lastChange)
+            .lineLimit(1)
+            .accessibilityElement(children: .combine)
         }
       }
     }
     Section {
-      TextField(String(localized: "Name"), text: Binding(get: { name ?? sync.deviceName }, set: { typed in
-        name = typed
-        nameTask?.cancel()
-        nameTask = Task {
-          try? await Task.sleep(for: .milliseconds(600))
-          guard !Task.isCancelled else { return }
-          saveName()
-        }
-      }))
-      .textInputAutocapitalization(.words)
-      .submitLabel(.done)
-      .onSubmit(saveName)
+      LabeledContent("Name") {
+        TextField(String(localized: "Name"), text: Binding(get: { name ?? sync.deviceName }, set: { typed in
+          name = typed
+          nameTask?.cancel()
+          nameTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            saveName()
+          }
+        }))
+        .multilineTextAlignment(.trailing)
+        .textInputAutocapitalization(.words)
+        .submitLabel(.done)
+        .onSubmit(saveName)
+      }
       if sync.isRelay {
         LabeledContent("Sync Service", value: String(localized: "Ardia Sync"))
       } else {
@@ -204,47 +200,44 @@ struct SyncPage: View {
 private struct RelayConnectSection: View {
   let services: any SettingsServices
   @Environment(\.settingsActions) private var actions
-  @State private var text = ""
+  @Environment(\.haptics) private var haptics
+  @State private var code = ""
   @State private var failed = false
   @State private var joining: Task<Void, Never>?
 
   private var connecting: Bool { joining != nil || services.connect.isConnecting }
 
   var body: some View {
+    let footer = SettingsCopy.pairingFooter(code: code, isConnecting: connecting, failed: failed)
     Section {
-      TextField("6-character code", text: Binding(get: { text }, set: {
-        text = String($0.prefix(33))
-        failed = false
-      }))
-      .textContentType(.oneTimeCode)
-      .keyboardType(.asciiCapable)
-      .textInputAutocapitalization(.characters)
-      .autocorrectionDisabled()
-      .privacySensitive()
-      .disabled(connecting)
-      .submitLabel(.go)
-      .onSubmit(connect)
-      if let joining {
-        Button("Cancel", role: .cancel) { joining.cancel() }
+      PairingCodeField(code: $code, isWarning: footer.isWarning, submit: connect)
+        .disabled(connecting)
+        .listRowSeparator(.hidden)
+      if connecting {
+        HStack(spacing: Spacing.small) {
+          LoadingIndicator(.spinner)
+          Text("Waiting for approval…")
+            .textRole(.body)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          if let joining {
+            Button("Cancel", role: .cancel) { joining.cancel() }
+              .buttonStyle(.ardia(.borderless))
+          }
+        }
       } else {
         Button("Connect", action: connect)
           .buttonStyle(.ardia(.primary, fullWidth: true))
-          .disabled(connecting || SyncPairingCode(text) == nil)
+          .disabled(SyncPairingCode(code) == nil)
       }
     } header: {
       Text("Pairing Code")
     } footer: {
-      if connecting {
-        Text("Approve this iPhone on the computer that showed the code.")
-      } else if failed {
-        Text("Couldn’t connect. Check your connection and get a new code on your computer.")
-          .foregroundStyle(SemanticColor.destructive.scheme.style)
-      } else if text.filter({ !$0.isWhitespace && $0 != "-" }).count >= 6 && SyncPairingCode(text) == nil {
-        Text("Use six letters or digits. Codes don’t include I, O, 0 or 1.")
-          .foregroundStyle(SemanticColor.destructive.scheme.style)
-      } else {
-        Text("On the computer with your Ardia Sync subscription, open Sync settings and choose Connect Another Device.")
-      }
+      Text(footer.text)
+        .foregroundStyle((footer.isWarning ? SemanticColor.destructive : .supporting).scheme.style)
+    }
+    .onChange(of: code) { _, _ in
+      failed = false
+      connect()
     }
     .onDisappear {
       if !services.sync.isEnabled { joining?.cancel() }
@@ -252,13 +245,71 @@ private struct RelayConnectSection: View {
   }
 
   private func connect() {
-    guard !connecting, let code = SyncPairingCode(text) else { return }
-    text = ""
+    guard !connecting, let pairing = SyncPairingCode(code) else { return }
+    failed = false
     joining = Task {
-      let connected = await actions.runAndWait(.joinRelay(code))
-      failed = !connected && !Task.isCancelled
+      let connected = await actions.runAndWait(.joinRelay(pairing))
       joining = nil
+      guard !Task.isCancelled else {
+        code = ""
+        return
+      }
+      failed = !connected
+      _ = haptics?.play(connected ? .success : .error)
     }
+  }
+}
+
+private struct PairingCodeField: View {
+  @Binding var code: String
+  let isWarning: Bool
+  let submit: () -> Void
+  @FocusState private var focused: Bool
+  @ScaledMetric(relativeTo: .title2) private var height: CGFloat = 52
+
+  var body: some View {
+    let letters = Array(code)
+    HStack(spacing: Spacing.tight) {
+      ForEach(0..<SyncPairingCode.length, id: \.self) { index in
+        Text(index < letters.count ? String(letters[index]) : " ")
+          .textRole(.heading)
+          .fontDesign(.monospaced)
+          .minimumScaleFactor(0.5)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, minHeight: height)
+          .background(SemanticColor.field.scheme.style, in: .rect(cornerRadius: CornerTier.control.radius, style: .continuous))
+          .overlay {
+            if let outline = outline(at: index, filled: letters.count) {
+              RoundedRectangle(cornerRadius: CornerTier.control.radius, style: .continuous)
+                .strokeBorder(outline.scheme.style, lineWidth: 2)
+            }
+          }
+      }
+    }
+    .accessibilityHidden(true)
+    .overlay {
+      TextField("", text: Binding(get: { code }, set: { code = SyncPairingCode.typed($0) }))
+        .accessibilityLabel(Text("Pairing Code"))
+        .textFieldStyle(.plain)
+        .foregroundStyle(.clear)
+        .tint(.clear)
+        .textContentType(.oneTimeCode)
+        .keyboardType(.asciiCapable)
+        .textInputAutocapitalization(.characters)
+        .autocorrectionDisabled()
+        .focused($focused)
+        .submitLabel(.go)
+        .onSubmit(submit)
+        .frame(maxHeight: .infinity)
+        .contentShape(.rect)
+    }
+    .privacySensitive()
+    .padding(.vertical, Spacing.hairline)
+  }
+
+  private func outline(at index: Int, filled: Int) -> SemanticColor? {
+    if isWarning { return .destructive }
+    return focused && index == filled ? .accent : nil
   }
 }
 
