@@ -381,14 +381,26 @@ mod tests {
     use cosmic_text::fontdb::Family;
     use std::os::unix::fs::symlink;
 
-    const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fonts");
+    const FONTS: [(&str, &[u8]); 7] = [
+        ("Arabic", include_bytes!("../../tests/fonts/Arabic.ttf")),
+        ("Han", include_bytes!("../../tests/fonts/Han.ttf")),
+        ("Kana", include_bytes!("../../tests/fonts/Kana.ttf")),
+        ("Mono", include_bytes!("../../tests/fonts/Mono.ttf")),
+        ("Primary", include_bytes!("../../tests/fonts/Primary.ttf")),
+        ("Static", include_bytes!("../../tests/fonts/Static.ttf")),
+        ("Thai", include_bytes!("../../tests/fonts/Thai.ttf")),
+    ];
+
+    fn font(name: &str) -> &'static [u8] {
+        FONTS.iter().find(|(known, _)| *known == name).unwrap().1
+    }
 
     fn fixture() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         for folder in ["fonts/nested", "elsewhere"] {
             fs::create_dir_all(root.path().join(folder)).unwrap();
         }
-        for (font, name) in [
+        for (name, path) in [
             ("Primary", "fonts/Primary.ttf"),
             ("Static", "fonts/nested/Static.ttf"),
             ("Mono", "fonts/nested/Mono.TTF"),
@@ -396,7 +408,7 @@ mod tests {
             ("Thai", "elsewhere/Thai.ttf"),
             ("Kana", "fonts/ignored.woff"),
         ] {
-            fs::copy(format!("{FONTS}/{font}.ttf"), root.path().join(name)).unwrap();
+            fs::write(root.path().join(path), font(name)).unwrap();
         }
         fs::write(root.path().join("fonts/broken.ttf"), "not a font").unwrap();
         for (target, link) in [
@@ -455,29 +467,25 @@ mod tests {
     #[test]
     fn added_replaced_and_removed_fonts_are_noticed() {
         let root = fixture();
-        let font = root.path().join("fonts/Primary.ttf");
+        let primary = root.path().join("fonts/Primary.ttf");
         check(root.path(), FIXTURE_FILES);
-        fs::copy(
-            format!("{FONTS}/Arabic.ttf"),
-            root.path().join("fonts/Arabic.ttf"),
-        )
-        .unwrap();
+        fs::write(root.path().join("fonts/Arabic.ttf"), font("Arabic")).unwrap();
         check(root.path(), 1);
-        let old = fs::metadata(&font).unwrap();
-        let mut other = fs::read(format!("{FONTS}/Static.ttf")).unwrap();
+        let old = fs::metadata(&primary).unwrap();
+        let mut other = font("Static").to_vec();
         other.resize(old.len() as usize, 0);
         let replacement = root.path().join("replacement");
         fs::write(&replacement, other).unwrap();
         let file = fs::File::options().write(true).open(&replacement).unwrap();
         file.set_modified(old.modified().unwrap()).unwrap();
-        fs::rename(&replacement, &font).unwrap();
+        fs::rename(&replacement, &primary).unwrap();
         check(root.path(), 1);
-        fs::remove_file(&font).unwrap();
+        fs::remove_file(&primary).unwrap();
         check(root.path(), 0);
         assert!(
             !read(&root.path().join("cache/index"))
                 .unwrap()
-                .contains_key(&font)
+                .contains_key(&primary)
         );
     }
 
@@ -627,9 +635,10 @@ mod tests {
 
     #[test]
     fn axes_are_found_in_variable_fonts_only() {
-        for (font, variable) in [("Primary", true), ("Mono", true), ("Static", false)] {
-            let path = PathBuf::from(format!("{FONTS}/{font}.ttf"));
-            assert_eq!(read_axes(&path).unwrap(), variable, "{font}");
+        for (name, variable) in [("Primary", true), ("Mono", true), ("Static", false)] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            fs::write(file.path(), font(name)).unwrap();
+            assert_eq!(read_axes(file.path()).unwrap(), variable, "{name}");
         }
         let short = tempfile::NamedTempFile::new().unwrap();
         assert!(!read_axes(short.path()).unwrap());
