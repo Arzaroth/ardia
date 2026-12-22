@@ -48,6 +48,15 @@ fn launch_stamped(doc: &Value, state: &ardia_state::state::BrowserState) -> Valu
         settings
             .entry("tabStripMode")
             .or_insert_with(|| json!("classic"));
+        if settings.get("pageScrollBars") == Some(&json!("system")) {
+            settings.insert("pageScrollBars".into(), json!("thin"));
+        }
+    }
+    if let Some(inferred) = out["settingsMeta"]["inferred"].as_array_mut() {
+        let applied = json!("pageScrollBars:thinByDefault");
+        if !inferred.contains(&applied) {
+            inferred.push(applied);
+        }
     }
     let stamp = |row: &mut Value| {
         let listed = row.get("id").and_then(Value::as_str).map(str::to_owned);
