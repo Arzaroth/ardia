@@ -177,8 +177,8 @@ impl AppCoordinator {
             .into_iter()
             .filter(|(_, engine_tab)| {
                 engine
-                    .tab_info(*engine_tab)
-                    .is_ok_and(|info| info.asks_before_leaving)
+                    .asks_before_leaving(*engine_tab)
+                    .is_ok_and(|asks| asks)
             })
             .collect();
         if asking.is_empty() {

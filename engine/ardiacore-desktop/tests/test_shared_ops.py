@@ -2201,6 +2201,24 @@ inline base::ListValue SleepDesktopTabIfUnused(content::WebContents*, double, st
 }
 #endif
 ''',
+    'ardia/desktop/ac_desktop_leave_question.h': r'''
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_LEAVE_QUESTION_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_LEAVE_QUESTION_H_
+#include <utility>
+#include "base/functional/callback.h"
+#include "content/public/browser/web_contents.h"
+namespace ardia::desktop {
+struct DesktopLeaveQuestion {
+  static inline bool wants_to_ask = false;
+  static inline bool approved = false;
+  static inline base::OnceCallback<void(bool)> answer;
+  static bool PageWantsToAsk(content::WebContents*) { return wants_to_ask; }
+  static void Ask(content::WebContents*, base::OnceCallback<void(bool)> reply) { answer = std::move(reply); }
+  static bool TakeApproval(content::WebContents*) { return std::exchange(approved, false); }
+};
+}
+#endif
+''',
     'ardia/desktop/ac_desktop_tab_observer.h': r'''
 #ifndef ARDIA_DESKTOP_AC_DESKTOP_TAB_OBSERVER_H_
 #define ARDIA_DESKTOP_AC_DESKTOP_TAB_OBSERVER_H_
@@ -2345,6 +2363,7 @@ TEST_MAIN = r'''
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
@@ -2619,6 +2638,22 @@ void TestTabOps() {
     close();
     assert(active.closes == 0 && background.closes == 1);
     DevToolsWindow::windows.clear();
+  }
+
+  {
+    std::optional<bool> wants;
+    DesktopTabCallReply reply = base::BindOnce([&](base::Value v) { wants = v.GetBool(); });
+    DesktopLeaveQuestion::wants_to_ask = true;
+    assert(DispatchDesktopTabOp(tab1, "asksBeforeLeaving", base::DictValue(), reply, hooks));
+    assert(wants == true);
+    for (bool leave : {false, true}) {
+      std::optional<bool> answered;
+      DesktopTabCallReply late = base::BindOnce([&](base::Value v) { answered = v.GetDict().FindBool("leave"); });
+      assert(DispatchDesktopTabOp(tab1, "askBeforeLeaving", base::DictValue(), late, hooks));
+      assert(!answered);
+      std::move(DesktopLeaveQuestion::answer).Run(leave);
+      assert(answered == leave);
+    }
   }
 
   {
@@ -3942,6 +3977,7 @@ OBSERVER_TEST_MAIN = r'''
 #include <utility>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/functional/bind.h"
 #include "base/time/time.h"
@@ -4402,6 +4438,16 @@ void TestCloseAfterUnloadHandlersRunsClosePageAndEnforcesDeadline() {
   closing_wc.reset();
   runner->RunAll();
   assert(deleted.empty());
+
+  auto answered_wc = std::make_unique<content::WebContents>(nullptr, 6);
+  DesktopTabObserver* answered =
+      DesktopTabObserver::Attach(answered_wc.get(), "t-answered", delegate);
+  DesktopLeaveQuestion::approved = true;
+  answered->CloseAfterUnloadHandlers(false);
+  assert(answered_wc->before_unload_calls_.empty());
+  assert(answered_wc->close_page_calls_ == 1);
+  answered_wc.reset();
+  runner->RunAll();
 }
 
 int main() {

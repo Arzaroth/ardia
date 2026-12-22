@@ -2445,6 +2445,10 @@ impl BrowserEngine for MockBrowserEngine {
         self.gate.pass(kind, reply)
     }
 
+    fn asks_before_leaving(&self, tab: EngineTabId) -> EngineResult<bool> {
+        Ok(self.state.lock().tab(tab)?.info.asks_before_leaving)
+    }
+
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
         let mut state = self.state.lock();
         match state.tab(tab) {

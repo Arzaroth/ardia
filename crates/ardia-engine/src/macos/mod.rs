@@ -1359,11 +1359,8 @@ impl BrowserEngine for MacEngine {
 
     fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
         let seconds = checked_sleep_seconds(seconds)?;
-        typed(self.tab_call(
-            tab,
-            &json!({ "op": "sleepIfUnused", "seconds": seconds }),
-            false,
-        )?)
+        let op = json!({ "op": "sleepIfUnused", "seconds": seconds });
+        typed(self.tab_call(tab, &op, false)?)
     }
 
     fn wake_if_sleeping(&self, tab: EngineTabId) -> EngineResult<bool> {
@@ -1520,6 +1517,10 @@ impl BrowserEngine for MacEngine {
 
     fn release_capture(&self, frame: u64) {
         let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
+    }
+
+    fn asks_before_leaving(&self, tab: EngineTabId) -> EngineResult<bool> {
+        typed(self.tab_call(tab, &json!({ "op": "asksBeforeLeaving" }), false)?)
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
