@@ -325,10 +325,9 @@ pub enum EngineEvent {
     },
 }
 
+mod bus_loss;
 mod coalesce;
 mod loss;
-
-use coalesce::CoalesceKey;
 
 impl EngineEvent {
     pub fn tab(&self) -> Option<EngineTabId> {
@@ -740,11 +739,11 @@ struct Limits {
 const SCROLL_HISTORY: usize = 256;
 
 struct QueueState {
-    slots: VecDeque<Option<(EngineEvent, Option<CoalesceKey>, EventStamp)>>,
+    slots: VecDeque<Option<(EngineEvent, Option<coalesce::CoalesceKey>, EventStamp)>>,
     head_seq: u64,
     live: usize,
     bytes: usize,
-    latest: HashMap<CoalesceKey, u64>,
+    latest: HashMap<coalesce::CoalesceKey, u64>,
     lost_scrolls: Recent<ViewToken, bool, SCROLL_HISTORY>,
     require_scroll_begin: bool,
     refused: VecDeque<(EngineEvent, EventStamp)>,

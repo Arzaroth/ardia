@@ -7183,7 +7183,7 @@ mod tests {
         };
         table_emit("engine", &oversized, None);
         assert_eq!(engine.rejected_host_input(), 1);
-        assert_eq!(events.drain(), [loss.clone()]);
+        assert_eq!(events.drain(), std::slice::from_ref(&loss));
         engine.deliver("cliDevTools", &oversized);
         assert_eq!(engine.rejected_host_input(), 2);
         assert_eq!(events.drain(), [loss]);
