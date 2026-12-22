@@ -87,6 +87,7 @@ pub struct Inspection {
     session: i64,
     enabled: parking_lot::Mutex<Vec<&'static str>>,
     lost: AtomicBool,
+    reading: futures::lock::Mutex<()>,
 }
 
 impl Inspection {
@@ -129,7 +130,26 @@ impl Inspection {
             session,
             enabled: parking_lot::Mutex::new(Vec::new()),
             lost: AtomicBool::new(false),
+            reading: futures::lock::Mutex::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub fn watching(session: i64) -> Self {
+        Self::watching_on(ardia_engine::MockBrowserEngine::started(), session)
+    }
+
+    #[cfg(test)]
+    fn watching_on(engine: ardia_engine::MockBrowserEngine, session: i64) -> Self {
+        Self {
+            engine: std::sync::Arc::new(engine),
+            profile: String::new(),
+            owner: "o".into(),
+            session,
+            enabled: parking_lot::Mutex::new(Vec::new()),
+            lost: AtomicBool::new(false),
+            reading: futures::lock::Mutex::default(),
+        }
     }
 
     pub async fn send(&self, method: &str, params: Value) -> Result<Value, ControlError> {
@@ -158,6 +178,22 @@ impl Inspection {
             self.lost.store(true, Ordering::Release);
         }
         Ok(events)
+    }
+
+    pub async fn read_each(
+        &self,
+        wanted: &str,
+        mut record: impl FnMut(&Value),
+    ) -> Result<(), ControlError> {
+        let _turn = self.reading.lock().await;
+        let events = self.events().await?;
+        if self.is_closed() {
+            return Err(failed(SESSION_ENDED));
+        }
+        for (_, params) in events.iter().filter(|(method, _)| method == wanted) {
+            record(params);
+        }
+        Ok(())
     }
 
     pub fn mark_truncated(&self, answer: &mut Value) {
@@ -440,14 +476,7 @@ mod tests {
             } }))
         });
         watch_inspection(1, "", "o");
-        let inspection = Inspection {
-            engine: std::sync::Arc::new(engine),
-            profile: String::new(),
-            owner: "o".into(),
-            session: 1,
-            enabled: parking_lot::Mutex::new(Vec::new()),
-            lost: AtomicBool::new(false),
-        };
+        let inspection = Inspection::watching_on(engine, 1);
         for (dropped, want) in [(0, Value::Null), (3, json!(true))] {
             crate::control_ops::devtools::route(
                 &json!({ "session": 1, "method": "Page.noise", "dropped": dropped }),

@@ -254,12 +254,10 @@ fn locate(book: &ScriptBook, url: &str, line: i64, column: Option<i64>) -> Optio
 }
 
 async fn absorb(held: &Held) -> Result<(), ControlError> {
-    let events = held.inspection.events().await?;
-    let mut book = held.book.lock();
-    for (_, params) in events.iter().filter(|(m, _)| m == "Debugger.scriptParsed") {
-        book.record(params);
-    }
-    Ok(())
+    let record = |params: &Value| held.book.lock().record(params);
+    held.inspection
+        .read_each("Debugger.scriptParsed", record)
+        .await
 }
 
 fn release(key: &Key, only: &Rc<Held>) {
@@ -722,5 +720,59 @@ mod tests {
         assert_eq!(mapped.script_id.as_deref(), Some("7"));
         assert!(locate(&book, "src/none.ts", 1, None).is_none());
         book.discard();
+    }
+
+    const SCRIPT: &str = "https://x.test/app.js";
+
+    fn held_with_a_script_to_read() -> Held {
+        let map = format!("data:application/json,{}", "x".repeat(8 << 20));
+        crate::control_ops::devtools::watch_inspection(1, "", "o");
+        crate::control_ops::devtools::route(
+            &json!({ "session": 1, "method": "Debugger.scriptParsed", "params": { "scriptId": "7", "url": SCRIPT, "sourceMapURL": map } }),
+        );
+        Held {
+            inspection: Inspection::watching(1),
+            book: Mutex::new(ScriptBook::default()),
+            logpoints: Mutex::new(Vec::new()),
+            pending: AtomicUsize::new(0),
+        }
+    }
+
+    #[test]
+    fn a_lookup_waits_for_the_scripts_another_call_is_still_reading() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let held = held_with_a_script_to_read();
+        let second = async {
+            absorb(&held).await.expect("open");
+            locate(&held.book.lock(), SCRIPT, 3, None).is_some()
+        };
+        let (first, found) =
+            futures::executor::block_on(async { futures::join!(absorb(&held), second) });
+        assert!(first.is_ok());
+        assert!(
+            found,
+            "the second call missed a script the first was still reading"
+        );
+        held.book.lock().discard();
+    }
+
+    #[test]
+    fn scripts_read_after_their_inspection_ended_are_not_kept() {
+        use futures::FutureExt as _;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let held = held_with_a_script_to_read();
+        let mut reading = Box::pin(absorb(&held).fuse());
+        let done = (&mut reading).now_or_never().is_some();
+        held.book.lock().discard();
+        crate::control_ops::devtools::forget_inspection(1);
+        if !done {
+            let _ = futures::executor::block_on(reading);
+        }
+        let book = held.book.lock();
+        assert!(book.scripts.is_empty());
+        assert_eq!(
+            book.map_bytes, 0,
+            "a closed tab gives its source map room back"
+        );
     }
 }
