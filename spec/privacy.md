@@ -132,6 +132,14 @@ described in `crates/ardia-telemetry/port-fields.json`. On a Mac Ardia works the
 functions it was stopped in. Those names stay on the Mac, as do file names, other programs' names and anything on the
 stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
 
+## Where a Windows crash dump is kept
+
+On Windows a dump stays on the computer, in `Crashpad` inside the profile the engine opened. An app launch with
+`ARDIA_DATA_DIR` always uses the profile in that folder, or ends before the crash handler starts. A launch with only
+`--user-data-dir` uses the profile that switch names, not the app's own data folder. The app then refuses to start on a
+profile that isn't its own, but a crash before it checks leaves its dump in the profile the engine opened, and that
+profile's own sharing choice decides whether it is ever sent. `BREAKPAD_DUMP_LOCATION` is ignored.
+
 ## Hosts named in the source that Ardia doesn't contact
 
 Pages, links and patterns: Ardia opens these only as pages you navigate to, or matches them as text.
