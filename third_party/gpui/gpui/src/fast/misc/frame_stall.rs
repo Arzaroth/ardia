@@ -39,12 +39,13 @@ impl FrameStall {
     ) -> Decision {
         let Some(marker) = owed else {
             self.watching = None;
-            self.failures = 0;
+            self.presented();
             return Decision::Nothing;
         };
         let since = match self.watching {
             Some((watched, since)) if watched == marker => since,
             _ => {
+                self.presented();
                 self.watching = Some((marker, now));
                 now
             }
@@ -55,6 +56,13 @@ impl FrameStall {
             Decision::Restart
         } else {
             Decision::Nothing
+        }
+    }
+
+    fn presented(&mut self) {
+        if self.failures > 0 {
+            self.failures = 0;
+            self.next_try = None;
         }
     }
 
@@ -199,86 +207,210 @@ mod tests {
         Event::PlatformHeals,
     ];
 
+    #[derive(Clone, Copy)]
+    struct LastRestart {
+        at: Instant,
+        succeeded: bool,
+        failures: u32,
+        presents: u64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct World {
+        now: Instant,
+        stall: FrameStall,
+        presents: u64,
+        owes: bool,
+        owed_since: Instant,
+        platform_works: bool,
+        watch: Option<(u64, Instant)>,
+        last: Option<LastRestart>,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let now = Instant::now();
+            Self {
+                now,
+                stall: FrameStall::default(),
+                presents: 0,
+                owes: false,
+                owed_since: now,
+                platform_works: true,
+                watch: None,
+                last: None,
+            }
+        }
+
+        fn backoff_lifted(&self, last: &LastRestart) -> bool {
+            last.presents != self.presents
+        }
+
+        fn expected(&self) -> Decision {
+            let Some((_, since)) = self.watch.filter(|_| self.owes) else {
+                return Decision::Nothing;
+            };
+            let allowed = match self.last {
+                None => true,
+                Some(last) if last.succeeded => self.now >= last.at + RECOVERY_GAP,
+                Some(last) => {
+                    self.backoff_lifted(&last) || self.now >= last.at + retry_gap(last.failures)
+                }
+            };
+            if self.now - since >= THRESHOLD && allowed {
+                Decision::Restart
+            } else {
+                Decision::Nothing
+            }
+        }
+
+        fn step(&mut self, event: Event, path: &[Event]) {
+            match event {
+                Event::Wait100 => self.now += 100 * MS,
+                Event::Wait900 => self.now += 900 * MS,
+                Event::RefusedPresent => {
+                    if !self.owes {
+                        self.owes = true;
+                        self.owed_since = self.now;
+                    }
+                }
+                Event::Present => {
+                    self.presents += 1;
+                    self.owes = false;
+                }
+                Event::PlatformBreaks => self.platform_works = false,
+                Event::PlatformHeals => self.platform_works = true,
+                Event::Input => self.input(path),
+            }
+        }
+
+        fn input(&mut self, path: &[Event]) {
+            let now = self.now;
+            self.watch = match self.watch {
+                _ if !self.owes => None,
+                Some((marker, since)) if marker == self.presents => Some((marker, since)),
+                _ => Some((self.presents, now)),
+            };
+            let expected = self.expected();
+            let decided = self
+                .stall
+                .decide(self.owes.then_some(self.presents), now, THRESHOLD);
+            assert_eq!(
+                decided, expected,
+                "the decision restarts exactly when the window has owed a present for the threshold and no wait is in force: {path:?}"
+            );
+            if decided != Decision::Restart {
+                return;
+            }
+            assert!(self.owes, "a healthy window never resets: {path:?}");
+            assert!(
+                now - self.owed_since >= THRESHOLD,
+                "never before the threshold: {path:?}"
+            );
+            if let Some(last) = self.last {
+                let limit = match last.succeeded {
+                    true => RECOVERY_GAP,
+                    false if self.backoff_lifted(&last) => FIRST_RETRY_GAP,
+                    false => retry_gap(last.failures),
+                };
+                assert!(
+                    now - last.at >= limit && now - last.at >= FIRST_RETRY_GAP,
+                    "resets never come faster than the limit: {path:?}"
+                );
+            }
+            let failures = match self.last {
+                _ if self.platform_works => 0,
+                Some(last) if !last.succeeded && !self.backoff_lifted(&last) => last.failures + 1,
+                _ => 1,
+            };
+            self.stall.restarted(self.platform_works, now);
+            self.last = Some(LastRestart {
+                at: now,
+                succeeded: self.platform_works,
+                failures,
+                presents: self.presents,
+            });
+        }
+    }
+
+    const STARTS: [&[Event]; 3] = [
+        &[],
+        &[
+            Event::PlatformBreaks,
+            Event::RefusedPresent,
+            Event::Input,
+            Event::Wait900,
+            Event::Input,
+            Event::Wait900,
+            Event::Input,
+        ],
+        &[
+            Event::RefusedPresent,
+            Event::Input,
+            Event::Wait900,
+            Event::Input,
+        ],
+    ];
+
     #[test]
     fn every_short_sequence_retries_stalled_windows_spares_healthy_ones_and_respects_the_limits() {
         const STEPS: u32 = 7;
-        for mut code in 0..EVENTS.len().pow(STEPS) {
-            let start = Instant::now();
-            let mut now = start;
-            let mut stall = FrameStall::default();
-            let mut presents = 0u64;
-            let mut owes = false;
-            let mut owed_since = now;
-            let mut platform_works = true;
-            let mut last_restart: Option<(Instant, Duration)> = None;
-            let mut failures_in_a_row = 0u32;
-            let mut path = Vec::new();
-            for _ in 0..STEPS {
-                let event = EVENTS[code % EVENTS.len()];
-                code /= EVENTS.len();
-                path.push(event);
-                match event {
-                    Event::Wait100 => now += 100 * MS,
-                    Event::Wait900 => now += 900 * MS,
-                    Event::RefusedPresent => {
-                        if !owes {
-                            owes = true;
-                            owed_since = now;
-                        }
-                    }
-                    Event::Present => {
-                        presents += 1;
-                        owes = false;
-                    }
-                    Event::PlatformBreaks => platform_works = false,
-                    Event::PlatformHeals => platform_works = true,
-                    Event::Input => {
-                        if !owes {
-                            failures_in_a_row = 0;
-                        }
-                        if stall.decide(owes.then_some(presents), now, THRESHOLD)
-                            == Decision::Restart
-                        {
-                            assert!(owes, "a healthy window never resets: {path:?}");
-                            assert!(
-                                now - owed_since >= THRESHOLD,
-                                "never before the threshold: {path:?}"
-                            );
-                            if let Some((at, limit)) = last_restart {
-                                assert!(
-                                    now - at >= limit,
-                                    "resets never come faster than the limit: {path:?}"
-                                );
-                            }
-                            failures_in_a_row = if platform_works {
-                                0
-                            } else {
-                                failures_in_a_row + 1
-                            };
-                            let limit = if platform_works {
-                                RECOVERY_GAP
-                            } else {
-                                retry_gap(failures_in_a_row)
-                            };
-                            assert!(limit >= FIRST_RETRY_GAP, "{path:?}");
-                            stall.restarted(platform_works, now);
-                            last_restart = Some((now, limit));
-                        }
-                    }
+        for start in STARTS {
+            let mut prefix = World::new();
+            for &event in start {
+                prefix.step(event, start);
+            }
+            for mut code in 0..EVENTS.len().pow(STEPS) {
+                let mut world = prefix;
+                let mut path = start.to_vec();
+                for _ in 0..STEPS {
+                    let event = EVENTS[code % EVENTS.len()];
+                    code /= EVENTS.len();
+                    path.push(event);
+                    world.step(event, &path);
+                }
+                if world.owes {
+                    let mut probe = world.stall;
+                    let mut later = world.now;
+                    let retried = (0..200).any(|_| {
+                        later += 16 * MS;
+                        probe.decide(Some(world.presents), later, THRESHOLD) == Decision::Restart
+                    });
+                    assert!(
+                        retried,
+                        "a stalled window fed input always gets another try: {path:?}"
+                    );
                 }
             }
-            if owes {
-                let mut probe = stall;
-                let mut later = now;
-                let retried = (0..200).any(|_| {
-                    later += 16 * MS;
-                    probe.decide(Some(presents), later, THRESHOLD) == Decision::Restart
-                });
-                assert!(
-                    retried,
-                    "a stalled window fed input always gets another try: {path:?}"
-                );
-            }
         }
+    }
+
+    #[test]
+    fn a_present_between_two_stalls_starts_the_refusal_backoff_over() {
+        let mut world = World::new();
+        let path = [
+            Event::PlatformBreaks,
+            Event::RefusedPresent,
+            Event::Input,
+            Event::Wait900,
+            Event::Input,
+            Event::Wait900,
+            Event::Input,
+            Event::Present,
+            Event::RefusedPresent,
+            Event::Input,
+            Event::Wait100,
+            Event::Wait100,
+            Event::Wait100,
+            Event::Input,
+        ];
+        for (index, &event) in path.iter().enumerate() {
+            world.step(event, &path[..=index]);
+        }
+        assert_eq!(
+            world.last.map(|last| (last.at - world.now, last.failures)),
+            Some((Duration::ZERO, 1)),
+            "the new stall restarted at its threshold and counts as a first failure"
+        );
     }
 }
