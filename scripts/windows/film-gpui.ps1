@@ -3,8 +3,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Plan,
   [Parameter(Mandatory = $true)][string]$Scenario,
   [Parameter(Mandatory = $true)][ValidateSet("before", "after")][string]$Side,
-  [Parameter(Mandatory = $true)][string]$Out,
-  [switch]$Live
+  [Parameter(Mandatory = $true)][string]$Out
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,6 +50,8 @@ public static class FilmInput {
   static void Vk(ushort vk, bool up) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u }; Send(i); }
   public static void Chord(ushort[] keys) { foreach (var k in keys) Vk(k, false); for (int n = keys.Length - 1; n >= 0; n--) Vk(keys[n], true); }
   public static void Text(string text) { foreach (var c in text) foreach (var up in new[] { 4u, 6u }) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wScan = c, dwFlags = up }; Send(i); } }
+  public static void Move(int x, int y) { SetCursorPos(x - 6, y - 4); Thread.Sleep(60); SetCursorPos(x, y); Thread.Sleep(120); }
+  public static void ShiftClick(int x, int y) { Move(x, y); Vk(0x10, false); Thread.Sleep(80); foreach (var flag in new[] { 2u, 4u }) { var i = new INPUT { type = 0 }; i.u.mi = new MOUSEINPUT { dwFlags = flag }; Send(i); Thread.Sleep(50); } Vk(0x10, true); }
   public static void Click(int x, int y, string button) {
     uint down = button == "middle" ? 0x20u : button == "right" ? 8u : 2u;
     SetCursorPos(x, y); Thread.Sleep(120);
@@ -80,7 +81,7 @@ $note.Controls.Add($label)
 $note.Show()
 
 function Say([string]$text) {
-  $label.Text = "  $($Side.ToUpper()) $($build.sha.Substring(0, 10))   $text"
+  $label.Text = "  MAIN, RUN $(if ($Side -eq "before") { 1 } else { 2 }), $($build.sha.Substring(0, 10))   $text"
   $log.Add($text); Write-Host "[$Side] $text"; Rest 50
 }
 function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running" } }
@@ -128,18 +129,6 @@ function Ask([string]$method, $params) {
 $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF }
 1..12 | ForEach-Object { $names["f$_"] = 0x6F + $_ }
 function Keys([string]$chord) { [uint16[]]@($chord.ToLower() -split "\+" | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } elseif ($_ -match "^[a-z0-9]$") { [int][char]$_.ToUpper() } else { throw "no key called $_" } }) }
-function Next-Step {
-  $steps
-  if (-not $Live) { return }
-  $asked = New-Object System.IO.StreamReader ([Console]::OpenStandardInput()), $utf8
-  while ($true) {
-    $line = $asked.ReadLineAsync()
-    while (-not $line.IsCompleted) { Rest 10 }
-    if ($null -eq $line.Result -or $line.Result.Trim() -eq "stop") { return }
-    , ($line.Result.Trim() -split "\s+", 2)
-    Write-Host "step done"
-  }
-}
 function Shot([string]$name) {
   $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
@@ -147,12 +136,29 @@ function Shot([string]$name) {
   $bitmap.Save((Join-Path $outRoot "$name.png")); $bitmap.Dispose()
 }
 
+$pageFile = Join-Path $outRoot "page.json"
+$server = Start-Process node -ArgumentList (Join-Path $PSScriptRoot "../../film-windows/server.mjs"), $pageFile -PassThru
+$enginePrefs = Join-Path $dataDir "Chromium/Default"
+New-Item -ItemType Directory -Force -Path $enginePrefs | Out-Null
+$dock = @{ currentDockState = '"left"' }
+[System.IO.File]::WriteAllText((Join-Path $enginePrefs "Preferences"), (@{ devtools = @{ preferences = $dock; synced_preferences_sync_disabled = $dock; synced_preferences_sync_enabled = $dock } } | ConvertTo-Json -Depth 6 -Compress), $utf8)
+function Page { Get-Content -LiteralPath $pageFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json }
+function Locate {
+  foreach ($try in 1..12) {
+    foreach ($spot in @(900, 330), @(960, 470), @(760, 300)) {
+      [FilmInput]::Move($spot[0], $spot[1]); Rest 250
+      $seen = Page
+      if ($seen -and $seen.origin -and $seen.framed) { return $seen }
+    }
+  }
+  throw "the page never saw the pointer"
+}
+$clicks = [System.Collections.Generic.List[string]]::new()
 $recorder = $null
 $failure = $null
 try {
   $env:ARDIA_DATA_DIR = $dataDir; $env:RUST_LOG = "info"; $env:RUST_BACKTRACE = "1"
-  $noInput = New-Item -ItemType File -Force -Path (Join-Path $dataDir "no-input")
-  $script:proc = Start-Process $exe -RedirectStandardInput $noInput.FullName -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
+  $script:proc = Start-Process $exe -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
   $null = $script:proc.Handle
   Say "starting"
   Connect-Control
@@ -167,11 +173,10 @@ try {
   Rest 2500
   $start = New-Object System.Diagnostics.ProcessStartInfo "ffmpeg", "-hide_banner -loglevel warning -y -f gdigrab -framerate 30 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p `"$(Join-Path $outRoot "$Side.mp4")`""
   $start.UseShellExecute = $false; $start.RedirectStandardInput = $true
-  $start.WorkingDirectory = $outRoot; $start.Environment["FFREPORT"] = "file=$Side-ffmpeg.log:level=32"
   $recorder = [System.Diagnostics.Process]::Start($start)
   Rest 1500
-  Next-Step | ForEach-Object {
-    $verb, $rest = $_
+  foreach ($step in $steps) {
+    $verb, $rest = $step
     switch ($verb) {
       "setting" { }
       "note" { Say $rest }
@@ -183,6 +188,19 @@ try {
       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }
       "state" { Say "$rest  ->  $(State)" }
       "shot" { Shot $rest }
+      "peek" {
+        $seen = Locate
+        $at = $seen.$rest
+        $x = [int]($seen.origin[0] + $at[0]); $y = [int]($seen.origin[1] + $at[1])
+        Say "$rest link at $($at -join ',') on the page; frame at $($seen.frame -join ','); page at $($seen.origin -join ',') on screen, $($seen.page -join 'x')"
+        Rest 1200
+        [FilmInput]::ShiftClick($x, $y)
+        Rest 1500
+        $peeks = @((Ask "peek.list" @{}).result | Where-Object { $_ })
+        $clicks.Add((@{ link = $rest; screen = @($x, $y); page = $seen; after = (Page).last; peeks = $peeks.Count } | ConvertTo-Json -Depth 6 -Compress))
+        Say "clicked $x,$y on screen; peeks open: $($peeks.Count)"
+        Shot "peek-$($clicks.Count)-$rest"
+      }
       default { throw "no step called $verb" }
     }
   }
@@ -193,6 +211,8 @@ try {
 } finally {
   if ($recorder) { Rest 800; $recorder.StandardInput.Write("q"); $recorder.StandardInput.Close(); if (-not $recorder.WaitForExit(20000)) { $recorder.Kill() } }
   if ($script:proc -and -not $script:proc.HasExited) { $script:proc.Kill($true) }
+  if ($server) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+  [System.IO.File]::WriteAllLines((Join-Path $outRoot "clicks.jsonl"), $clicks, $utf8)
   $note.Close()
   $backdrop.Close()
   [System.IO.File]::WriteAllLines((Join-Path $outRoot "steps.txt"), $log, $utf8)

@@ -1,0 +1,32 @@
+setting peekModifier "shift"
+open http://127.0.0.1:8137/
+wait 4
+peek plain
+wait 1
+key escape
+wait 2
+peek framed
+wait 1
+key escape
+wait 2
+peek plain
+wait 1
+key escape
+wait 2
+peek framed
+wait 1
+key escape
+wait 2
+note opening DevTools
+key f12
+wait 6
+shot devtools
+peek framed
+wait 1
+key escape
+wait 2
+peek plain
+wait 1
+key escape
+wait 1
+state done
