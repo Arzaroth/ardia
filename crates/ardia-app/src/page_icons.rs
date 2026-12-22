@@ -697,6 +697,43 @@ mod tests {
     }
 
     #[test]
+    fn the_ring_takes_its_colour_from_the_icon_that_is_drawn() {
+        use crate::icon_loader::tests::{coordinator_with_tab, set_favicon};
+        use ardia_ui::host::UiHost;
+
+        let (page, icon) = ("https://a.example/", "https://a.example/own.png");
+        let (app, tab) = coordinator_with_tab(page);
+        set_favicon(&app, &tab, icon);
+        let own = page_icon_fixture([255, 0, 0, 255], [0, 0, 255, 255]);
+        let pages = page_icon_fixture([20, 20, 20, 255], [20, 20, 20, 255]);
+        let (own_theme, pages_theme) = (own.theme, pages.theme);
+        assert_ne!(own_theme, pages_theme);
+        let profile = app.store().snapshot().tabs[&tab].profile_id.clone();
+        let key = page_icon_key(&profile, page);
+        {
+            let mut bridge = app.bridge.lock();
+            bridge.icons.settle(icon, Some(own), Instant::now());
+            bridge.remember_page_icon(key.clone(), Some(pages));
+        }
+        let ring_with_the_page_icon_at = |address: &str| {
+            let mut bridge = app.bridge.lock();
+            let stored = bridge.page_icons.get_mut(&key).unwrap().as_mut().unwrap();
+            stored.address = Some(DataIconThemes::key(address));
+            drop(bridge);
+            app.icon_theme_for(tab.clone())
+        };
+        assert_eq!(
+            ring_with_the_page_icon_at("https://a.example/guess.png"),
+            Some(own_theme)
+        );
+        assert_eq!(ring_with_the_page_icon_at(icon), Some(pages_theme));
+        let snapshot = app.store().snapshot();
+        let mut awake = (*snapshot.tabs[&tab]).clone();
+        awake.live.engine_tab_id = Some("1".into());
+        assert_eq!(app.resting_icon_theme(&awake, None), Some(own_theme));
+    }
+
+    #[test]
     fn page_icon_replies_decode_and_skip_garbage() {
         let png = base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3]);
         let answer = json!({ "pages": {
