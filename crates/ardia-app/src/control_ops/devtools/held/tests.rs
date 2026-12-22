@@ -1,0 +1,145 @@
+use super::*;
+use crate::control_ops::devtools::{inspection_events, route, watch_inspection, with_inspecting};
+use crate::control_scope::ControlScope;
+
+const MIB: usize = 1024 * 1024;
+
+fn sheet(session: i64, bytes: usize) -> Value {
+    json!({ "session": session, "method": "CSS.styleSheetAdded", "params": { "text": "x".repeat(bytes) } })
+}
+
+fn lost_some(events: &[(String, Value)]) -> bool {
+    events.iter().any(|(method, _)| method == TRANSPORT_LOSS)
+}
+
+fn held_bytes(session: i64) -> usize {
+    with_inspecting(|book| {
+        let held = &book[&session].events;
+        let kept: usize = held
+            .events
+            .iter()
+            .map(|e| std::mem::size_of::<HeldEvent>() + e.method.len() + e.params.len())
+            .sum();
+        assert_eq!(kept, held.bytes, "the count matches what is really kept");
+        kept
+    })
+}
+
+#[test]
+fn large_events_stay_under_the_byte_limit_and_the_reader_learns_some_were_dropped() {
+    let _scope = ControlScope::isolated();
+    watch_inspection(1, "", "o");
+    watch_inspection(2, "", "o");
+    let large = sheet(1, 15 * MIB);
+    for _ in 0..12 {
+        route(&large);
+        assert!(held_bytes(1) <= INSPECTION.bytes);
+    }
+    route(&sheet(2, 10));
+    route(&json!({ "session": 1, "method": TRACE_DONE, "params": { "dataLossOccurred": false } }));
+    let events = inspection_events(1).expect("still open");
+    let sheets = events
+        .iter()
+        .filter(|(m, _)| m == "CSS.styleSheetAdded")
+        .count();
+    assert_eq!(sheets, 4, "what fits is kept");
+    assert!(
+        events.iter().any(|(m, _)| m == TRACE_DONE),
+        "a full inspection still hears that its trace ended"
+    );
+    assert!(lost_some(&events));
+    let other = inspection_events(2).expect("still open");
+    assert_eq!(other.len(), 1, "another inspection keeps its own events");
+    assert!(!lost_some(&other));
+    route(&sheet(1, 10));
+    let next = inspection_events(1).expect("still open");
+    assert_eq!(next.len(), 1, "reading frees the room again");
+    assert!(!lost_some(&next));
+}
+
+#[test]
+fn the_event_count_limit_reports_what_it_drops() {
+    let _scope = ControlScope::isolated();
+    watch_inspection(1, "", "o");
+    let small = json!({ "session": 1, "method": "Debugger.scriptParsed", "params": {} });
+    for _ in 0..INSPECTION.events + 5 {
+        route(&small);
+    }
+    route(&json!({ "session": 1, "method": TRACE_DONE }));
+    let events = inspection_events(1).expect("still open");
+    assert_eq!(events.len(), INSPECTION.events + 1);
+    assert!(events.iter().any(|(m, _)| m == TRACE_DONE));
+    assert!(lost_some(&events));
+}
+
+#[test]
+fn a_full_queue_of_trace_events_from_the_engine_fits_twice() {
+    let event = json!({
+        "args": { "beginData": { "frame": "7F2C4E3B9A1D", "stackTrace": [{ "functionName": "r", "url": "https://www.example.com/static/js/main.js", "lineNumber": 1, "columnNumber": 233 }] } },
+        "cat": "devtools.timeline", "dur": 133, "name": "UpdateLayoutTree", "ph": "X", "pid": 4242, "tid": 259, "ts": 88_123_456_789_u64
+    });
+    let chunk = json!({ "value": vec![event; 4_000] });
+    let size = chunk.to_string().len();
+    let mut held = HeldEvents::default();
+    for _ in 0..(2 * ardia_engine::events::DEFAULT_EVENT_BYTES).div_ceil(size) {
+        held.hold("Tracing.dataCollected", &chunk);
+    }
+    let events = held.take();
+    assert!(!lost_some(&events));
+    assert_eq!(events[0].1, chunk, "a trace chunk comes back unchanged");
+}
+
+#[test]
+fn every_short_run_stays_within_both_limits_and_never_drops_in_silence() {
+    const LIMITS: Limits = Limits {
+        events: 4,
+        bytes: 260,
+        kept_for_trace_end: 60,
+    };
+    const STEPS: [&str; 6] = ["small", "medium", "huge", TRACE_DONE, "loss", "take"];
+    const LENGTH: u32 = 6;
+    for run in 0..STEPS.len().pow(LENGTH) {
+        let mut held = HeldEvents::within(LIMITS);
+        let (mut offered, mut lost, mut done) = (Vec::new(), false, false);
+        let steps = (0..LENGTH).map(|at| STEPS[run / STEPS.len().pow(at) % STEPS.len()]);
+        for step in steps.chain(["take"]) {
+            match step {
+                "loss" => {
+                    held.lose();
+                    lost = true;
+                }
+                "take" => {
+                    let mut events = held.take();
+                    let marked = lost_some(&events);
+                    events.retain(|(method, _)| method != TRANSPORT_LOSS);
+                    let mut left = offered.iter();
+                    assert!(
+                        events.iter().all(|event| left.any(|sent| sent == event)),
+                        "run {run} kept the order"
+                    );
+                    let dropped = events.len() < offered.len();
+                    assert_eq!(marked, lost || dropped, "run {run}: {events:?}");
+                    assert_eq!((held.bytes, held.events.len()), (0, 0));
+                    (offered, lost, done) = (Vec::new(), false, false);
+                }
+                method => {
+                    if method == TRACE_DONE && std::mem::replace(&mut done, true) {
+                        continue;
+                    }
+                    let bytes = match method {
+                        "medium" => 60,
+                        "huge" => 400,
+                        _ => 1,
+                    };
+                    let params = json!("x".repeat(bytes));
+                    held.hold(method, &params);
+                    offered.push((method.to_owned(), params));
+                    if method == TRACE_DONE {
+                        assert_eq!(&*held.events.last().expect("kept").method, TRACE_DONE);
+                    }
+                }
+            }
+            assert!(held.bytes <= LIMITS.bytes && held.events.len() <= LIMITS.events);
+        }
+    }
+}

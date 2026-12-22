@@ -238,7 +238,7 @@ fn absorb(
     batch: Vec<(String, Value)>,
 ) -> Option<Value> {
     let mut done = None;
-    for (method, params) in batch {
+    for (method, mut params) in batch {
         if method == TRANSPORT_LOSS {
             *truncated = true;
             continue;
@@ -247,10 +247,10 @@ fn absorb(
             done = Some(params);
             continue;
         }
-        let Some(chunk) = (method == "Tracing.dataCollected")
-            .then(|| params.get("value").and_then(Value::as_array).cloned())
-            .flatten()
-        else {
+        if method != "Tracing.dataCollected" {
+            continue;
+        }
+        let Some(Value::Array(chunk)) = params.get_mut("value").map(Value::take) else {
             continue;
         };
         let room = MAX_TRACE_EVENTS.saturating_sub(events.len());
@@ -463,6 +463,23 @@ mod tests {
             };
             assert_eq!(got, want, "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn a_trace_that_outgrows_what_is_held_comes_back_truncated_and_complete() {
+        use crate::control_ops::devtools::{inspection_events, route, watch_inspection};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        watch_inspection(1, "", "o");
+        let chunk = json!({ "session": 1, "method": "Tracing.dataCollected", "params": { "value": [{ "name": "x".repeat(15 << 20) }] } });
+        for _ in 0..6 {
+            route(&chunk);
+        }
+        route(&json!({ "session": 1, "method": "Tracing.tracingComplete", "params": {} }));
+        let (mut events, mut truncated) = (Vec::new(), false);
+        let batch = inspection_events(1).expect("still open");
+        assert!(absorb(&mut events, &mut truncated, batch).is_some());
+        assert_eq!(events.len(), 4);
+        assert!(truncated);
     }
 
     fn perf_insight_value(params: &Value) -> Result<Value, String> {

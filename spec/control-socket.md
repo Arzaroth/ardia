@@ -1127,6 +1127,11 @@ opening; once it starts closing it refuses new commands and waits for the ones i
 breakpoints, ends its trace and disables only the domains it enabled. Each trace is recorded into a buffer owned by
 that call and analysed into a model built for that call, so nothing carries over from one trace to the next.
 
+**Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
+reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
+or in the engine, answers `truncated: true` (`perfTrace` always has the field; `issues`, `styles` and `logpoint` add it
+only then).
+
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or
 query. When the trace has no page load to tie it to (record with `reload`), or the page changed origin during the trace, `fieldData` is `{skipped}` instead. Nothing is sent without it,

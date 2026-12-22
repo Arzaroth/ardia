@@ -254,9 +254,8 @@ fn locate(book: &ScriptBook, url: &str, line: i64, column: Option<i64>) -> Optio
 }
 
 fn absorb(held: &Held) -> Result<(), ControlError> {
-    let events = held.inspection.events()?;
     let mut book = held.book.lock();
-    for (method, params) in events {
+    for (method, params) in held.inspection.events()? {
         if method == "Debugger.scriptParsed" {
             book.record(&params);
         }
@@ -477,6 +476,7 @@ async fn place(
     answer["bound"] = json!(locations > 0);
     answer["pending"] = json!(locations == 0);
     answer["matchedScript"] = json!(matched_script);
+    held.inspection.mark_truncated(&mut answer);
     Ok(answer)
 }
 
@@ -656,7 +656,7 @@ fn line(description: &str) -> Value {
 
 pub const METHODS: &[SocketMethod] = &[
     method! {
-        "devtools.logpoint", true, Later(logpoint) wait Some(Duration::from_secs(40)), "{id, tab, url, line, column, original, label, bound, pending, matchedScript}",
+        "devtools.logpoint", true, Later(logpoint) wait Some(Duration::from_secs(40)), "{id, tab, url, line, column, original, label, bound, pending, matchedScript, truncated?}",
         "Log an expression each time a line runs, without pausing the page, on a tab the command opened. url is the script's address or an original source path its source map names; the line is mapped through the map. Its console line starts with the answer's label. expression and condition run as the page's own JavaScript where the line runs, with the page's privileges, so they can change page state; keep them to reads. Logpoints end when this connection closes or the tab's inspection session ends",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
