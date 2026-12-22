@@ -1,0 +1,21 @@
+# Main-thread tripwire
+
+Records every blocking call a program's main thread enters: files, flushes, sockets, processes, conditions, semaphores, locks and, on macOS, Mach messages. A freeze found by timing depends on luck. A blocking call is entered on every run, so it can be found by looking once.
+
+The recorder is a small library loaded from outside (`LD_PRELOAD` on Linux, `DYLD_INSERT_LIBRARIES` on macOS). The program isn't rebuilt or changed. Each call is written to a shared file **before** it starts, so another process can read what a stuck program is waiting for. There is no Windows version yet.
+
+**It is for tests only.** No build or packaging script names it, and `scripts/linux/main-thread-waits.sh` fails when a package holds any part of it.
+
+## Use it
+
+- `scripts/ci/tripwire.mjs --help`: `run` a command under the recorder, `report` the ranked list with names, `count` the waits below a function, `compare` runs, `check` a list against a baseline.
+- `scripts/ci/tripwire.mjs selftest` proves on this machine that every kind of call is seen, with its stack and in order.
+- `scripts/linux/main-thread-waits.sh` runs the packaged Linux app and compares its list with `baseline-<display>.txt`. The Linux workflow runs it after the smoke test. For now it only prints.
+
+## Read the results
+
+- It counts waits that were entered, not how long they took.
+- Frames marked `~` are guesses: the engine is built without unwind tables.
+- Some waits depend on timing and are left out by name, each with its reason, in `scripts/lib/tripwire-list.mjs`. All locks are among them, so a main thread stuck behind a lock doesn't show in the check.
+- The list depends on the installed graphics packages and on an unlocked keyring. Start `scripts/linux/keyring-session` outside the recorder, with fresh `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` folders.
+- The baseline only shrinks. When a line is gone, take it out. When a line is new, move the wait off the main thread.

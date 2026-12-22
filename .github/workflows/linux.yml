@@ -29,6 +29,9 @@ on:
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "apps/cli/install.sh"
       - "scripts/linux/**"
+      - "scripts/ci/tripwire*.mjs"
+      - "scripts/lib/tripwire*.mjs"
+      - "tools/tripwire/**"
       - "scripts/verify-packaged-features.mjs"
       - "scripts/verify-packaged-features.test.mjs"
       - "scripts/verify-packaged-features-client.c"
@@ -1137,6 +1140,7 @@ jobs:
             /packages/core-rs/crates/*/src/main.rs
             /packages/**/*.sh
             /scripts/
+            /tools/tripwire/
             /third_party/gpui/*/Cargo.toml
             /third_party/gpui/*/src/gpui*.rs
             /third_party/gpui/*/src/lib.rs
@@ -1204,7 +1208,7 @@ jobs:
           logs="$RUNNER_TEMP/script-test-logs"
           mkdir -p "$logs"
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/keyring-session.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/keyring-session.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs scripts/ci/tripwire.test.mjs
           ) >"$logs/node.log" 2>&1 &
           node_pid=$!
           (
@@ -1288,12 +1292,15 @@ jobs:
             /packages/ardiacore/scripts/fetch-engine.sh
             /packages/core-rs/
             /scripts/ci/free-disk.sh
+            /scripts/ci/tripwire.mjs
             /scripts/ci/tune-runner.sh
             /scripts/linux/
             /scripts/ubo/
             /scripts/lib/instance.mjs
             /scripts/lib/launchEnv.mjs
             /scripts/lib/pid.mjs
+            /scripts/lib/tripwire*.mjs
+            /tools/tripwire/
             /scripts/verify-packaged-features.mjs
             /scripts/verify-packaged-features-client.c
             /version.env
@@ -1575,6 +1582,17 @@ jobs:
             failed=1
           fi
           exit "$failed"
+      - name: Main-thread waits (${{ matrix.display }}, prints only)
+        if: ${{ success() && env.CPU == 'x64' && steps.prep.outputs.has_loader == 'true' && steps.prep.outputs.engine_exact == 'true' && (matrix.display == 'X11' || steps.prep.outputs.has_wayland == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          kind=$(tr '[:upper:]' '[:lower:]' <<<"${{ matrix.display }}")
+          export HOME="$RUNNER_TEMP/$kind-home"
+          unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+          scripts/linux/main-thread-waits.sh --display "$kind" --package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-$CPU.tar.xz" \
+            --app-library "$RUNNER_TEMP/linux-bins/libardia_app_host.so" --engine "${{ steps.prep.outputs.engine_dir }}" --out "$RUNNER_TEMP/main-thread-waits"
       - if: ${{ success() && matrix.display == 'X11' && steps.apt-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -1610,6 +1628,9 @@ jobs:
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/drm
             ${{ runner.temp }}/reauth
+            ${{ runner.temp }}/main-thread-waits/*.txt
+            ${{ runner.temp }}/main-thread-waits/*.gz
+            ${{ runner.temp }}/main-thread-waits/*.log
           if-no-files-found: ignore
           retention-days: 14
 
