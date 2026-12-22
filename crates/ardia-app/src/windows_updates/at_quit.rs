@@ -7,7 +7,7 @@ use ardia_ui::host::UpdateChannel;
 
 use super::{Failure, Held, note_block};
 
-const INSTALLER_START_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const START_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(windows)]
 const INSTALLER_ARGS: [&str; 4] = [
     "/VERYSILENT",
@@ -24,20 +24,16 @@ pub enum QuitInstall {
     SessionEnding,
 }
 
-fn answer_within<T: Send + 'static>(
+pub(crate) fn answer_within<T: Send + 'static>(
     limit: Duration,
     start: impl FnOnce(&AtomicBool) -> T + Send + 'static,
 ) -> std::io::Result<Option<T>> {
     let gave_up = Arc::new(AtomicBool::new(false));
     let (answer, answered) = std::sync::mpsc::sync_channel(1);
     let late = Arc::clone(&gave_up);
-    crate::counted::thread_under(
-        "ardia-installer-start",
-        crate::counted::token(),
-        move || {
-            let _ = answer.send(start(&late));
-        },
-    )?;
+    crate::counted::thread_under("ardia-next-start", crate::counted::token(), move || {
+        let _ = answer.send(start(&late));
+    })?;
     let answer = answered.recv_timeout(limit).ok();
     gave_up.store(true, Ordering::Release);
     Ok(answer)
@@ -66,14 +62,14 @@ pub fn install_after_saving(held: Held, session_ending: impl FnOnce() -> bool) -
         return QuitInstall::SessionEnding;
     }
     let installer = held.ready().path.clone();
-    let failure = match answer_within(INSTALLER_START_LIMIT, move |gave_up| held.run(gave_up)) {
+    let failure = match answer_within(START_LIMIT, move |gave_up| held.run(gave_up)) {
         Ok(Some(Ok(()))) => {
             log::info!("[updater] started the installer for build {build} as Ardia quits");
             return QuitInstall::Started;
         }
         Ok(None) => {
             log::warn!(
-                "[updater] Windows hadn't started the installer for build {build} after {INSTALLER_START_LIMIT:?}, so Ardia ends without waiting for it"
+                "[updater] Windows hadn't started the installer for build {build} after {START_LIMIT:?}, so Ardia ends without waiting for it"
             );
             return QuitInstall::Unanswered;
         }
