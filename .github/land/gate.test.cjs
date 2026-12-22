@@ -359,6 +359,22 @@ test("the merge check never leaves a skipped run in front of a failed one while 
   assert.equal(evalGate({ contexts: [...green(), failed, run("Merge check", "rule tests on today's main")] }).state, "success");
 });
 
+test("the merge check gives a pull request's code no secret, no write access and no cache others read", () => {
+  const text = fs.readFileSync(path.join(WORKFLOWS, "merge-check.yml"), "utf8");
+  const doc = YAML.parse(text);
+  assert.deepEqual(Object.keys(doc.on), ["pull_request"]);
+  assert.deepEqual(doc.permissions, { contents: "read" });
+  assert.doesNotMatch(text, /\bsecrets\b|github\.token|GITHUB_TOKEN/);
+  for (const job of Object.values(doc.jobs)) {
+    assert.equal(job["runs-on"], "ubuntu-24.04");
+    for (const access of Object.values(job.permissions || {})) assert.equal(access, "read");
+    for (const { uses = "", with: inputs = {} } of job.steps) {
+      if (uses.startsWith("actions/checkout@")) assert.equal(inputs["persist-credentials"], false);
+      assert.doesNotMatch(uses, /^actions\/cache(\/save)?@/);
+    }
+  }
+});
+
 test("the Land workflow never checks out or runs pull request code", () => {
   const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
   assert.match(land, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
