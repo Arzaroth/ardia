@@ -64,8 +64,6 @@ impl AnyView {
         }
     }
 
-    /// Draws this view so that it is only ever built together with the view
-    /// around it, for a view that shows something it is handed there.
     pub fn built_with_parent(self) -> ViewElement<AnyView> {
         let view_type_name = self.view_type_name;
         ViewElement::with_type_name(self, view_type_name)
