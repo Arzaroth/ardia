@@ -8,6 +8,7 @@
 # error, and on a full scan fewer is an error until --update-ratchet lowers the count. On a full scan an entry in any list
 # that no finding matches is an error. Findings on lines changed since ARDIA_DESIGN_BASE for the rules in
 # tools/lint-rules/design-system.cjs are errors whatever the lists say.
+# A full scan also runs tools/lint-rules/adapter-traits.cjs: a trait written once per OS may not have default methods.
 # --test also runs each rule's valid/invalid snippets first. --update-ratchet lowers ratchet.txt to the current counts.
 # Install ast-grep with `brew install ast-grep` (or `cargo install ast-grep --locked`).
 set -euo pipefail
@@ -27,7 +28,7 @@ for arg in "$@"; do
   case "$arg" in
     --test) run_tests=1 ;;
     --update-ratchet) update_ratchet=1 ;;
-    -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) paths+=("$arg") ;;
   esac
 done
@@ -64,6 +65,8 @@ if [ "$scope" = full ]; then
   fi
   cat "$gpui_out" >>"$scan_out"
 fi
+traits_status=0
+[ "$scope" = full ] && { node tools/lint-rules/adapter-traits.cjs || traits_status=1; }
 node -e '
 const fs = require("fs");
 const pending = new Map();
@@ -175,3 +178,4 @@ const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([rule, n
 console.log(`lint-patterns: ${errors} error(s), ${warnings} warning(s), ${held} pending, ${ratcheted} ratcheted, ${allowedCount} allowed${summary ? " [" + summary + "]" : ""}`);
 process.exit(errors > 0 ? 1 : 0);
 ' "$scope" "$([ "$update_ratchet" -eq 1 ] && echo update || echo check)" <"$scan_out"
+exit "$traits_status"
