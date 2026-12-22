@@ -57,7 +57,9 @@ jobs:
           scripts/windows/assemble-gpui.ps1 -Engine "$env:RUNNER_TEMP/engine" -AppDll "$env:RUNNER_TEMP/bins/ardia_app_host.dll" -LauncherName Ardia.exe -TestBuild -Out "$env:RUNNER_TEMP/app"
       - name: Film
         shell: pwsh
-        run: scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film"
+        run: |
+          Start-Process pwsh -ArgumentList "-NoProfile", "-File", "film-windows/serve.ps1" -WindowStyle Hidden
+          scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
