@@ -85,7 +85,10 @@ public final class LiveSettings: SettingsServices {
 
   public func reload() {
     guard let settings = runtime.client?.settings else { return }
-    if keys.isEmpty { keys = SettingsBridge.coreKeys(settings) }
+    if keys.isEmpty {
+      keys = SettingsBridge.coreKeys(settings)
+      SettingsBridge.carryReaderPreferences(settings, defaults: .standard)
+    }
     var next: [SettingsKey: SettingsValue] = [:]
     for (key, core) in keys { next[key] = SettingsBridge.appValue(settings.get(key: core), for: key) }
     if next != values { values = next }

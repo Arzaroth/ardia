@@ -270,6 +270,35 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test func readerPreferencesCarryOnceAndKeepExplicitSettings() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let settings = try #require(runtime.client?.settings)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(4, forKey: "reader.step")
+    defaults.set(false, forKey: "reader.serif")
+    defaults.set("invalid", forKey: "reader.theme")
+    try settings.set(key: .readerSerif, value: .bool(true))
+    SettingsBridge.carryReaderPreferences(settings, defaults: defaults)
+    let keys = SettingsBridge.coreKeys(settings)
+    #expect(keys[.readerSizeStep] == .readerSizeStep)
+    #expect(keys[.readerSerif] == .readerSerif)
+    #expect(keys[.readerTheme] == .readerTheme)
+    #expect(settings.get(key: .readerSizeStep) == .number(4))
+    #expect(settings.get(key: .readerSerif) == .bool(true))
+    #expect(defaults.object(forKey: "reader.step") == nil)
+    #expect(defaults.object(forKey: "reader.serif") == nil)
+    #expect(defaults.string(forKey: "reader.theme") == "invalid")
+    defaults.set("sepia", forKey: "reader.theme")
+    SettingsBridge.carryReaderPreferences(settings, defaults: defaults)
+    #expect(settings.get(key: .readerTheme) == .text("sepia"))
+    #expect(defaults.object(forKey: "reader.theme") == nil)
+    await runtime.close()
+  }
+
   @Test("A sync folder and local store keep data inside their roots")
   func syncStorage() throws {
     let scratch = try Scratch()

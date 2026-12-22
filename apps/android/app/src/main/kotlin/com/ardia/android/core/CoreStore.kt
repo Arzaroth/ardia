@@ -212,6 +212,9 @@ class CoreStore internal constructor(
         if (SettingKey.AUTO_ARCHIVE_INTERVAL !in explicit) {
             mapped[SettingKey.AUTO_ARCHIVE_INTERVAL] = SettingValue.Text("never")
         }
+        if (SettingKey.PAGE_SUMMARIES !in explicit) {
+            mapped[SettingKey.PAGE_SUMMARIES] = SettingValue.Bool(false)
+        }
         return mapped
     }
 

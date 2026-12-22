@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import com.ardia.android.chatgpt.ChatGPTAccount
 import com.ardia.android.chatgpt.ChatGPTCloudWriter
+import com.ardia.android.core.CoreStore
 import com.ardia.android.talk.TalkToMeHost
 import com.ardia.browser.BrowserUrl
 import com.ardia.browser.Page
@@ -297,15 +298,16 @@ class Reading(
     }
 
     companion object {
-        fun live(context: Context, engine: PageEngine, scope: CoroutineScope, openSource: (url: String, isPrivate: Boolean) -> Unit): Reading {
+        fun live(context: Context, engine: PageEngine, store: CoreStore, scope: CoroutineScope, openSource: (url: String, isPrivate: Boolean) -> Unit): Reading {
             val account = ChatGPTAccount(context)
             val reading = Reading(
-                choices = ReadingChoices(context),
+                choices = ReadingChoices(store, context.getSharedPreferences(ReadingChoices.FILE, Context.MODE_PRIVATE)),
                 scope = scope,
                 webFor = { isPrivate -> InertResearchWeb(context, if (isPrivate) engine.privateFilter ?: engine.filter else engine.filter) },
                 openSource = openSource,
                 chatGPT = account,
             )
+            scope.launch { reading.choices.followSettings(reading::closeSummary) }
             reading.connectCloud(ChatGPTCloudWriter(account, scope))
             return reading
         }

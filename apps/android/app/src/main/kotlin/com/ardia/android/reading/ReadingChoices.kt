@@ -1,6 +1,9 @@
 package com.ardia.android.reading
 
-import android.content.Context
+import android.content.SharedPreferences
+import com.ardia.android.core.CoreStore
+import com.ardia.mobile.SettingKey
+import com.ardia.mobile.SettingValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,84 +55,89 @@ data class ReaderLook(val step: Int, val serif: Boolean, val theme: ReaderTheme?
     }
 }
 
-interface ChoiceStore {
-    fun flag(key: String, fallback: Boolean): Boolean
-    fun text(key: String): String?
-    fun number(key: String, fallback: Float): Float
-    fun putFlag(key: String, value: Boolean)
-    fun putText(key: String, value: String)
-    fun putNumber(key: String, value: Float)
-}
+class ReadingChoices(private val store: CoreStore, private val preferences: SharedPreferences) {
+    init {
+        val old = preferences.all
+        fun carry(name: String, key: SettingKey, value: SettingValue?) {
+            if (!store.isExplicit(key) && value != null) store.set(key, value)
+            if (name in old && store.isExplicit(key)) preferences.edit().remove(name).apply()
+        }
+        carry(SUMMARIES, SettingKey.PAGE_SUMMARIES, SettingValue.Bool(old[SUMMARIES] as? Boolean ?: false))
+        carry(READER_STEP, SettingKey.READER_SIZE_STEP, (old[READER_STEP] as? Number)?.let { SettingValue.Number(it.toDouble()) })
+        carry(READER_SERIF, SettingKey.READER_SERIF, (old[READER_SERIF] as? Boolean)?.let { SettingValue.Bool(it) })
+        carry(READER_THEME, SettingKey.READER_THEME, (old[READER_THEME] as? String)?.let { SettingValue.Text(it) })
+    }
 
-class SharedChoiceStore(context: Context, file: String = ReadingChoices.FILE) : ChoiceStore {
-    private val preferences = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
-
-    override fun flag(key: String, fallback: Boolean): Boolean = preferences.getBoolean(key, fallback)
-    override fun text(key: String): String? = preferences.getString(key, null)
-    override fun number(key: String, fallback: Float): Float = preferences.getFloat(key, fallback)
-    override fun putFlag(key: String, value: Boolean) = preferences.edit().putBoolean(key, value).apply()
-    override fun putText(key: String, value: String) = preferences.edit().putString(key, value).apply()
-    override fun putNumber(key: String, value: Float) = preferences.edit().putFloat(key, value).apply()
-}
-
-class ReadingChoices(private val store: ChoiceStore) {
-    constructor(context: Context) : this(SharedChoiceStore(context))
-
-    private val summariesState = MutableStateFlow(store.flag(SUMMARIES, false))
+    private val summariesState = MutableStateFlow(store.flag(SettingKey.PAGE_SUMMARIES))
     val summariesOn: StateFlow<Boolean> = summariesState.asStateFlow()
 
-    private val writerState = MutableStateFlow(SummaryWriterChoice.of(store.text(WRITER)))
+    private val writerState = MutableStateFlow(SummaryWriterChoice.of(preferences.getString(WRITER, null)))
     val writer: StateFlow<SummaryWriterChoice> = writerState.asStateFlow()
 
-    private val readerLookState = MutableStateFlow(
-        ReaderLook(
-            step = ReaderLook.clamp(store.number(READER_STEP, ReaderLook.DEFAULT_STEP.toFloat()).toInt()),
-            serif = store.flag(READER_SERIF, true),
-            theme = ReaderTheme.of(store.text(READER_THEME)),
-        ),
+    private fun look() = ReaderLook(
+        step = ReaderLook.clamp(store.number(SettingKey.READER_SIZE_STEP)?.toInt() ?: ReaderLook.DEFAULT_STEP),
+        serif = store.flag(SettingKey.READER_SERIF),
+        theme = ReaderTheme.of(store.text(SettingKey.READER_THEME)),
     )
+
+    private val readerLookState = MutableStateFlow(look())
     val readerLook: StateFlow<ReaderLook> = readerLookState.asStateFlow()
 
     var revision: Long = 0L
         private set
 
+    suspend fun followSettings(closeSummary: () -> Unit) {
+        store.settingValues.collect {
+            refresh()
+            if (!summariesOn.value) closeSummary()
+        }
+    }
+
+    private fun refresh() {
+        val enabled = store.flag(SettingKey.PAGE_SUMMARIES)
+        if (summariesState.value != enabled) {
+            revision++
+            summariesState.value = enabled
+        }
+        readerLookState.value = look()
+    }
+
     fun turnSummaries(on: Boolean) {
         if (summariesState.value == on) return
-        revision++
-        summariesState.value = on
-        store.putFlag(SUMMARIES, on)
+        store.setFlag(SettingKey.PAGE_SUMMARIES, on)
+        refresh()
     }
 
     fun chooseWriter(choice: SummaryWriterChoice) {
         if (writerState.value == choice) return
         revision++
         writerState.value = choice
-        store.putText(WRITER, choice.raw)
+        preferences.edit().putString(WRITER, choice.raw).apply()
     }
 
     fun stepReader(larger: Boolean): Boolean {
         val current = readerLookState.value
         val next = ReaderLook.clamp(current.step + if (larger) 1 else -1)
         if (next == current.step) return false
-        readerLookState.value = current.copy(step = next)
-        store.putNumber(READER_STEP, next.toFloat())
-        return true
+        store.setNumber(SettingKey.READER_SIZE_STEP, next.toDouble())
+        refresh()
+        return readerLookState.value != current
     }
 
     fun chooseReaderSerif(serif: Boolean): Boolean {
         val current = readerLookState.value
         if (current.serif == serif) return false
-        readerLookState.value = current.copy(serif = serif)
-        store.putFlag(READER_SERIF, serif)
-        return true
+        store.setFlag(SettingKey.READER_SERIF, serif)
+        refresh()
+        return readerLookState.value != current
     }
 
     fun chooseReaderTheme(theme: ReaderTheme): Boolean {
         val current = readerLookState.value
         if (current.theme == theme) return false
-        readerLookState.value = current.copy(theme = theme)
-        store.putText(READER_THEME, theme.raw)
-        return true
+        store.setText(SettingKey.READER_THEME, theme.raw)
+        refresh()
+        return readerLookState.value != current
     }
 
     companion object {

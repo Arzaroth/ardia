@@ -2,34 +2,49 @@ package com.ardia.android.reading
 
 import com.ardia.android.chatgpt.ChatGPTAccount
 import com.ardia.android.chatgpt.ChatGPTLoopback
+import com.ardia.android.core.CoreStore
+import com.ardia.android.core.ExpoDatabase
+import com.ardia.android.core.ExpoUpgradeReport
+import com.ardia.android.testing.MemorySharedPreferences
 import com.ardia.chatgpt.ChatGPTFailure
 import com.ardia.chatgpt.LoopbackRequest
+import com.ardia.mobile.Core
+import com.ardia.mobile.CoreConfig
+import com.ardia.mobile.SettingKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ReaderLookTest {
-    private class MemoryStore : ChoiceStore {
-        val values = HashMap<String, Any>()
-        override fun flag(key: String, fallback: Boolean) = values[key] as? Boolean ?: fallback
-        override fun text(key: String) = values[key] as? String
-        override fun number(key: String, fallback: Float) = values[key] as? Float ?: fallback
-        override fun putFlag(key: String, value: Boolean) {
-            values[key] = value
-        }
-        override fun putText(key: String, value: String) {
-            values[key] = value
-        }
-        override fun putNumber(key: String, value: Float) {
-            values[key] = value
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private fun withStore(test: suspend CoroutineScope.(CoreStore) -> Unit) = runBlocking {
+        val core = Core.open(CoreConfig(dataDir = folder.newFolder().path, appGroupDir = null, legacyExpoDb = null, workerThreads = 2u, checkIntegrity = false))
+        try {
+            test(CoreStore(core, this, ExpoUpgradeReport(ExpoDatabase.NoExpoData, 0, 0)))
+        } finally {
+            core.shutdown()
         }
     }
 
     @Test
-    fun startsLikeExpoReader() {
-        val look = ReadingChoices(MemoryStore()).readerLook.value
+    fun startsLikeExpoReader() = withStore { store ->
+        val choices = ReadingChoices(store, MemorySharedPreferences())
+        assertFalse(choices.summariesOn.value)
+        assertTrue(store.isExplicit(SettingKey.PAGE_SUMMARIES))
+        val look = choices.readerLook.value
         assertEquals(ReaderLook.DEFAULT_STEP, look.step)
         assertTrue(look.serif)
         assertNull(look.theme)
@@ -39,19 +54,45 @@ class ReaderLookTest {
     }
 
     @Test
-    fun stepsStopAtTheEndsAndPersist() {
-        val store = MemoryStore()
-        val choices = ReadingChoices(store)
+    fun stepsStopAtTheEndsAndPersist() = withStore { store ->
+        val choices = ReadingChoices(store, MemorySharedPreferences())
         repeat(10) { choices.stepReader(larger = true) }
         assertTrue(choices.readerLook.value.isLargest)
         assertEquals(19f * 1.6f, choices.readerLook.value.bodySize, 0.001f)
         assertFalse(choices.stepReader(larger = true))
         assertTrue(choices.chooseReaderTheme(ReaderTheme.Sepia))
         assertTrue(choices.chooseReaderSerif(false))
-        val reopened = ReadingChoices(store).readerLook.value
+        val reopened = ReadingChoices(store, MemorySharedPreferences()).readerLook.value
         assertEquals(ReaderLook.STEPS.lastIndex, reopened.step)
         assertEquals(ReaderTheme.Sepia, reopened.theme)
         assertFalse(reopened.serif)
+    }
+
+    @Test
+    fun carriesLocalChoicesOnceAndFollowsCoreChanges() = withStore { store ->
+        val local = MemorySharedPreferences()
+        local.edit().putBoolean("enabled", true).putString("provider", "chatgpt")
+            .putFloat("readerStep", 4f).putBoolean("readerSerif", false).putString("readerTheme", "sepia").apply()
+        store.setFlag(SettingKey.READER_SERIF, true)
+        val choices = ReadingChoices(store, local)
+        assertEquals(ReaderLook(4, true, ReaderTheme.Sepia), choices.readerLook.value)
+        assertTrue(choices.summariesOn.value)
+        assertTrue(store.isExplicit(SettingKey.PAGE_SUMMARIES))
+        assertEquals(SummaryWriterChoice.ChatGPT, choices.writer.value)
+        assertEquals(setOf("provider"), local.all.keys)
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) { choices.followSettings {} }
+        try {
+            store.setText(SettingKey.READER_THEME, "dark")
+            store.setFlag(SettingKey.PAGE_SUMMARIES, false)
+            withTimeout(5_000) {
+                choices.readerLook.first { it.theme == ReaderTheme.Dark }
+                choices.summariesOn.first { !it }
+            }
+            assertEquals(1L, choices.revision)
+            assertFalse(ReadingChoices(store, local).summariesOn.value)
+        } finally {
+            watch.cancelAndJoin()
+        }
     }
 
     @Test
