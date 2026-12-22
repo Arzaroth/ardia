@@ -3168,6 +3168,13 @@ function checkRustStructure(paths, ceilings, source = read) {
 const crateRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates/*.rs"], { cwd: root, encoding: "utf8" })
   .split("\0").filter(Boolean).sort();
 
+test("a crashed page clears the same values in the desktop engine as in the app (#13686)", () => {
+  const cleared = block(production(read(`${app}/events_pump.rs`)), /EngineEvent::RendererGone \{ \.\. \} => PageUpdate \{([\s\S]*?)\.\.PageUpdate::default\(\)/, "the app's crash update");
+  const cached = block(production(read("crates/ardia-engine/src/desktop/page_chrome.rs")), /fn renderer_gone\([\s\S]*?\{([\s\S]*?)EngineEvent::RendererGone/, "the engine's crash update");
+  const names = (text, pattern) => [...text.matchAll(pattern)].map(([, name]) => name).sort();
+  assert.deepEqual(names(cached, /self\.info\.(\w+) = /g), names(cleared, /^\s*(\w+): /gm), "a value left in the engine's cache comes back after lost events");
+});
+
 test("release builds can't read the debug switches (#12100)", () => {
   const switched = crateRustPaths.filter((path) => /"ARDIA_DEBUG_/.test(read(path)));
   assert.deepEqual(switched, ["crates/ardia-engine/src/events/loss/debug_switch.rs"], "read an ARDIA_DEBUG_ variable only in a debug_switch.rs module");

@@ -1532,15 +1532,10 @@ impl DesktopShared {
                         final_update: flag("final"),
                     },
                 }),
-                "crashed" => events.push(EngineEvent::RendererGone {
-                    tab,
-                    status: data["status"]
-                        .as_str()
-                        .or_else(|| data["reason"].as_str())
-                        .unwrap_or("unknown")
-                        .to_owned(),
-                    code: number("code") as i32,
-                }),
+                "crashed" => {
+                    let status = data["status"].as_str().or_else(|| data["reason"].as_str());
+                    events.push(entry.renderer_gone(tab, status, number("code") as i32));
+                }
                 "loadError" => events.push(EngineEvent::LoadFailed {
                     tab,
                     url: text("url"),
@@ -6036,6 +6031,29 @@ mod tests {
         devtools(false);
         report("navigation", page("b.example", 3));
         assert_eq!(shown(), (None, false, Some(false)));
+    }
+
+    #[test]
+    fn a_crash_clears_the_full_screen_and_loading_the_page_last_reported() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let report = |name: &str, data: Value| {
+            send(
+                &host,
+                "tab",
+                json!({ "key": key, "name": name, "data": data }),
+            );
+        };
+        let shown = || {
+            let info = engine.tab_info(tab).unwrap();
+            (info.fullscreen, info.loading)
+        };
+        report("fullscreen", json!({ "fullscreen": true }));
+        report("navigation", json!({ "isLoading": true }));
+        assert_eq!(shown(), (Some(true), true));
+        report("crashed", json!({ "status": "crashed", "code": 11 }));
+        assert_eq!(shown(), (Some(false), false));
     }
 
     #[test]

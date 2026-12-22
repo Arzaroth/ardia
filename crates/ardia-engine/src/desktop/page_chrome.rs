@@ -16,4 +16,19 @@ impl DesktopTab {
         self.info.favicon_url = url.clone();
         EngineEvent::FaviconChanged { tab, url }
     }
+
+    pub(super) fn renderer_gone(
+        &mut self,
+        tab: EngineTabId,
+        status: Option<&str>,
+        code: i32,
+    ) -> EngineEvent {
+        self.info.loading = false;
+        self.info.fullscreen = Some(false);
+        EngineEvent::RendererGone {
+            tab,
+            status: status.unwrap_or("unknown").to_owned(),
+            code,
+        }
+    }
 }
