@@ -1,8 +1,6 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_state::actions::{Action, NewTab};
 use ardia_ui::sync_api::{PhraseProblem, SyncAction, SyncAnswer};
 
 use super::{SyncEngine, owner_check, recovery_kit};
@@ -14,21 +12,15 @@ pub const CLOUD_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preferences.AppleIDPrefPane";
 pub const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static BEFORE_REMOTE_TAB_OPENS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 fn image(png: Option<Vec<u8>>) -> SyncAnswer {
     SyncAnswer::Image(
         png.map(|bytes| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))),
     )
 }
 
-fn disclose<T>(engine: &SyncEngine, reveal: impl FnOnce(Vec<String>) -> Option<T>) -> Option<T> {
+fn disclose<T>(engine: &ActionContext, reveal: impl FnOnce(Vec<String>) -> Option<T>) -> Option<T> {
     let words = engine.recovery_words()?;
-    if !owner_check::confirm(owner_check::REASON) {
+    if !platform::confirm_disclosure(engine, owner_check::REASON) {
         return None;
     }
     reveal(words)
@@ -47,7 +39,33 @@ fn kit_device() -> String {
     }
 }
 
-pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
+pub struct ActionContext {
+    pub engine: Arc<SyncEngine>,
+    pub app: std::sync::Weak<crate::coordinator::AppCoordinator>,
+}
+
+impl std::ops::Deref for ActionContext {
+    type Target = SyncEngine;
+    fn deref(&self) -> &SyncEngine {
+        &self.engine
+    }
+}
+
+impl ActionContext {
+    pub fn on_main<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&crate::coordinator::AppCoordinator) -> T + Send + 'static,
+    ) -> Option<T> {
+        let app = self.app.clone();
+        self.host()
+            .on_main(super::host::MAIN_TIMEOUT, move |_| {
+                app.upgrade().map(|app| job(&app))
+            })
+            .flatten()
+    }
+}
+
+pub fn run(engine: &ActionContext, action: SyncAction) -> SyncAnswer {
     match action {
         SyncAction::TurnOn { folder } => match engine.turn_on(&folder) {
             Ok(()) => SyncAnswer::Done,
@@ -123,48 +141,58 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             } else {
                 recovery_kit::PDF_NAME
             };
-            let Some(target) = platform::save_panel(engine, name, text) else {
-                return SyncAnswer::Path(None);
+            let target = match platform::save_panel(engine, name, text) {
+                Ok(Some(path)) => path,
+                Ok(None) => return SyncAnswer::Path(None),
+                Err(problem) => return SyncAnswer::Failed(problem),
             };
-            let written = disclose(engine, |words| {
+            let outcome = disclose(engine, |words| {
                 let bytes = if text {
                     recovery_kit::text(&words, &kit_date(), &kit_device()).into_bytes()
                 } else {
                     recovery_kit::pdf(&words, &kit_date(), &kit_device())
                 };
-                recovery_kit::write_atomic(&PathBuf::from(&target), &bytes)
-                    .ok()
-                    .map(|_| target.clone())
+                if bytes.is_empty() {
+                    return Some(Err("Couldn't generate the recovery kit.".into()));
+                }
+                Some(
+                    recovery_kit::write_atomic(&target, &bytes)
+                        .map(|()| target.to_string_lossy().into_owned())
+                        .map_err(|problem| format!("Couldn't save the recovery kit: {problem}")),
+                )
             });
-            SyncAnswer::Path(written)
+            match outcome {
+                Some(Ok(path)) => SyncAnswer::Path(Some(path)),
+                Some(Err(problem)) => SyncAnswer::Failed(problem),
+                None => SyncAnswer::Path(None),
+            }
         }
         SyncAction::CopyRecoveryKit => SyncAnswer::Flag(
             disclose(engine, |words| {
-                let path = recovery_kit::write_temporary_kit(&recovery_kit::pdf(
-                    &words,
-                    &kit_date(),
-                    &kit_device(),
-                ))
-                .ok()?;
-                platform::copy_file(engine, &path).then_some(())
+                let pdf = recovery_kit::pdf(&words, &kit_date(), &kit_device());
+                if pdf.is_empty() {
+                    return None;
+                }
+                let kit = recovery_kit::TempKit::new(recovery_kit::write_temporary_kit(&pdf).ok()?);
+                platform::copy_file(engine, kit).then_some(())
             })
             .is_some(),
         ),
         SyncAction::ShareRecoveryKit => SyncAnswer::Flag(
             disclose(engine, |words| {
-                let path = recovery_kit::write_temporary_kit(&recovery_kit::pdf(
-                    &words,
-                    &kit_date(),
-                    &kit_device(),
-                ))
-                .ok()?;
-                platform::share_file(engine, &path).then_some(())
+                let pdf = recovery_kit::pdf(&words, &kit_date(), &kit_device());
+                if pdf.is_empty() {
+                    return None;
+                }
+                let kit = recovery_kit::TempKit::new(recovery_kit::write_temporary_kit(&pdf).ok()?);
+                platform::share_file(engine, kit).then_some(())
             })
             .is_some(),
         ),
         SyncAction::CopyRecoveryPhrase => SyncAnswer::Flag(
             disclose(engine, |words| {
-                platform::copy_concealed(engine, &words.join(" ")).then_some(())
+                platform::copy_concealed(engine, &zeroize::Zeroizing::new(words.join(" ")))
+                    .then_some(())
             })
             .is_some(),
         ),
@@ -199,65 +227,9 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             profile,
             device,
             url,
-        } => {
-            let still_listed = || {
-                engine
-                    .published()
-                    .view
-                    .remote_tabs
-                    .get(&profile)
-                    .and_then(|list| list.iter().find(|d| d.device_id == device))
-                    .is_some_and(|d| d.tabs.iter().any(|t| t.url == url))
-            };
-            if !still_listed() {
-                ardia_telemetry::counts::count("synced_tab_stale_clicks");
-                return SyncAnswer::Flag(false);
-            }
-            if !super::adapters::tabs::sendable_url(&url) {
-                return SyncAnswer::Flag(false);
-            }
-            let state = engine.host().state();
-            let opens_here = |id: &ardia_state::WindowId| {
-                state.window(id.as_str()).is_some_and(|w| {
-                    w.profile_id == profile && !w.profile_id.is_incognito() && w.kind.has_tabs()
-                })
-            };
-            let chosen = if state.window(window.as_str()).is_some() {
-                Some(&window).filter(|id| opens_here(id))
-            } else {
-                state
-                    .main_window_for(Some(&profile))
-                    .filter(|id| opens_here(id))
-            }
-            .cloned();
-            let Some(window) = chosen else {
-                ardia_telemetry::counts::count("synced_tab_no_profile_window");
-                return SyncAnswer::Flag(false);
-            };
-            #[cfg(test)]
-            if let Some(between) = BEFORE_REMOTE_TAB_OPENS.take() {
-                between();
-            }
-            if !still_listed() {
-                ardia_telemetry::counts::count("synced_tab_stale_clicks");
-                return SyncAnswer::Flag(false);
-            }
-            match engine.host().dispatch(Action::NewTab {
-                window,
-                tab: NewTab {
-                    url: Some(url),
-                    require_profile: Some(profile),
-                    ..NewTab::default()
-                },
-            }) {
-                Ok(_) => SyncAnswer::Flag(true),
-                Err(ardia_state::ActionError::Invalid(NewTab::PROFILE_MOVED)) => {
-                    ardia_telemetry::counts::count("synced_tab_no_profile_window");
-                    SyncAnswer::Flag(false)
-                }
-                Err(_) => SyncAnswer::Flag(false),
-            }
-        }
+        } => SyncAnswer::Flag(ardia_sync::remote_tab::open(
+            engine, window, profile, device, url,
+        )),
     }
 }
 
@@ -268,382 +240,46 @@ pub fn phrase_problem(answer: &SyncAnswer) -> Option<&PhraseProblem> {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub mod platform {
-    use std::path::Path;
-    use std::sync::mpsc;
+pub use crate::platform::sync_actions as platform;
 
-    use block2::RcBlock;
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Bool};
-    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-
-    use super::{CHOOSE_MESSAGE, CHOOSE_PROMPT, CONCEALED_TYPE, PANEL_WAIT};
-    use crate::sync_engine::{SyncEngine, owner_check};
-
-    fn ns(text: &str) -> Retained<NSString> {
-        NSString::from_str(text)
-    }
-
-    fn file_url(path: &str) -> Option<Retained<AnyObject>> {
-        let class = AnyClass::get(c"NSURL")?;
-        unsafe { msg_send![class, fileURLWithPath: &*ns(path)] }
-    }
-
-    fn path_of(url: *mut AnyObject) -> Option<String> {
-        if url.is_null() {
-            return None;
-        }
-        let path: Option<Retained<NSString>> = unsafe { msg_send![url, path] };
-        path.map(|p| p.to_string())
-    }
-
-    fn array(items: &[*const AnyObject]) -> Option<Retained<AnyObject>> {
-        let class = AnyClass::get(c"NSArray")?;
-        unsafe { msg_send![class, arrayWithObjects: items.as_ptr(), count: items.len()] }
-    }
-
-    fn panel_answer(
-        engine: &SyncEngine,
-        start: impl FnOnce(mpsc::SyncSender<Option<String>>) + Send + 'static,
-    ) -> Option<String> {
-        if owner_check::background() {
-            log::info!("[sync] a file panel was asked for in a hidden instance; not showing it");
-            return None;
-        }
-        let (sender, receiver) = mpsc::sync_channel(1);
-        engine
-            .host()
-            .on_main(crate::sync_engine::host::MAIN_TIMEOUT, move |_| {
-                start(sender)
-            })?;
-        receiver.recv_timeout(PANEL_WAIT).ok().flatten()
-    }
-
-    pub fn choose_folder(engine: &SyncEngine, current: Option<String>) -> Option<String> {
-        pick_folder(engine, current, CHOOSE_PROMPT, Some(CHOOSE_MESSAGE))
-    }
-
-    pub fn pick_folder(
-        engine: &SyncEngine,
-        current: Option<String>,
-        prompt: &'static str,
-        message: Option<&'static str>,
-    ) -> Option<String> {
-        panel_answer(engine, move |sender| {
-            let Some(class) = AnyClass::get(c"NSOpenPanel") else {
-                let _ = sender.send(None);
-                return;
-            };
-            unsafe {
-                let panel: Option<Retained<AnyObject>> = msg_send![class, openPanel];
-                let Some(panel) = panel else {
-                    let _ = sender.send(None);
-                    return;
-                };
-                let _: () = msg_send![&*panel, setCanChooseFiles: Bool::NO];
-                let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::YES];
-                let _: () = msg_send![&*panel, setCanCreateDirectories: Bool::YES];
-                let _: () = msg_send![&*panel, setAllowsMultipleSelection: Bool::NO];
-                let _: () = msg_send![&*panel, setPrompt: &*ns(prompt)];
-                if let Some(message) = message {
-                    let _: () = msg_send![&*panel, setMessage: &*ns(message)];
-                }
-                if let Some(url) = current.as_deref().and_then(file_url) {
-                    let _: () = msg_send![&*panel, setDirectoryURL: &*url];
-                }
-                let shown = panel.clone();
-                let block = RcBlock::new(move |response: isize| {
-                    let url: *mut AnyObject = if response == 1 {
-                        msg_send![&*shown, URL]
-                    } else {
-                        std::ptr::null_mut()
-                    };
-                    let _ = sender.send(path_of(url));
-                });
-                let _: () = msg_send![&*panel, beginWithCompletionHandler: &*block];
-            }
-        })
-    }
-
-    pub fn save_panel(engine: &SyncEngine, name: &'static str, text: bool) -> Option<String> {
-        panel_answer(engine, move |sender| {
-            let Some(class) = AnyClass::get(c"NSSavePanel") else {
-                let _ = sender.send(None);
-                return;
-            };
-            unsafe {
-                let panel: Option<Retained<AnyObject>> = msg_send![class, savePanel];
-                let Some(panel) = panel else {
-                    let _ = sender.send(None);
-                    return;
-                };
-                let _: () = msg_send![&*panel, setNameFieldStringValue: &*ns(name)];
-                if let Some(types) = AnyClass::get(c"UTType") {
-                    let kind: Option<Retained<AnyObject>> = msg_send![types, typeWithIdentifier: &*ns(if text { "public.plain-text" } else { "com.adobe.pdf" })];
-                    if let Some(list) = kind.as_ref().and_then(|k| array(&[Retained::as_ptr(k)])) {
-                        let _: () = msg_send![&*panel, setAllowedContentTypes: &*list];
-                    }
-                }
-                let _: () = msg_send![&*panel, setCanCreateDirectories: Bool::YES];
-                let shown = panel.clone();
-                let block = RcBlock::new(move |response: isize| {
-                    let url: *mut AnyObject = if response == 1 {
-                        msg_send![&*shown, URL]
-                    } else {
-                        std::ptr::null_mut()
-                    };
-                    let _ = sender.send(path_of(url));
-                });
-                let _: () = msg_send![&*panel, beginWithCompletionHandler: &*block];
-            }
-        })
-    }
-
-    fn pasteboard() -> Option<Retained<AnyObject>> {
-        let class = AnyClass::get(c"NSPasteboard")?;
-        unsafe { msg_send![class, generalPasteboard] }
-    }
-
-    pub fn copy_concealed(engine: &SyncEngine, text: &str) -> bool {
-        let text = text.to_owned();
-        engine
-            .host()
-            .on_main(crate::sync_engine::host::MAIN_TIMEOUT, move |_| {
-                let Some(board) = pasteboard() else { return false };
-                let string_type = ns("public.utf8-plain-text");
-                let concealed = ns(CONCEALED_TYPE);
-                let Some(types) = array(&[Retained::as_ptr(&string_type).cast(), Retained::as_ptr(&concealed).cast()]) else { return false };
-                unsafe {
-                    let _: isize = msg_send![&*board, clearContents];
-                    let _: isize = msg_send![&*board, declareTypes: &*types, owner: std::ptr::null::<AnyObject>()];
-                    let set: bool = msg_send![&*board, setString: &*ns(&text), forType: &*string_type];
-                    let _: bool = msg_send![&*board, setString: &*ns(""), forType: &*concealed];
-                    set
-                }
-            })
-            .unwrap_or(false)
-    }
-
-    pub fn copy_file(engine: &SyncEngine, path: &Path) -> bool {
-        let path = path.to_string_lossy().into_owned();
-        engine
-            .host()
-            .on_main(crate::sync_engine::host::MAIN_TIMEOUT, move |_| {
-                let (Some(board), Some(url)) = (pasteboard(), file_url(&path)) else {
-                    return false;
-                };
-                let Some(items) = array(&[Retained::as_ptr(&url)]) else {
-                    return false;
-                };
-                unsafe {
-                    let _: isize = msg_send![&*board, clearContents];
-                    msg_send![&*board, writeObjects: &*items]
-                }
-            })
-            .unwrap_or(false)
-    }
-
-    pub fn share_file(engine: &SyncEngine, path: &Path) -> bool {
-        if owner_check::background() {
-            log::info!(
-                "[sync] sharing the recovery kit in a hidden instance; not showing the picker"
-            );
-            return false;
-        }
-        let path = path.to_string_lossy().into_owned();
-        engine
-            .host()
-            .on_main(crate::sync_engine::host::MAIN_TIMEOUT, move |_| unsafe {
-                let Some(app_class) = AnyClass::get(c"NSApplication") else { return false };
-                let app: *mut AnyObject = msg_send![app_class, sharedApplication];
-                if app.is_null() {
-                    return false;
-                }
-                let window: *mut AnyObject = msg_send![app, keyWindow];
-                if window.is_null() {
-                    return false;
-                }
-                let view: *mut AnyObject = msg_send![window, contentView];
-                let Some(url) = file_url(&path) else { return false };
-                let Some(items) = array(&[Retained::as_ptr(&url)]) else { return false };
-                let Some(picker_class) = AnyClass::get(c"NSSharingServicePicker") else { return false };
-                let allocated: *mut AnyObject = msg_send![picker_class, alloc];
-                let picker: Option<Retained<AnyObject>> = Retained::from_raw(msg_send![allocated, initWithItems: &*items]);
-                let Some(picker) = picker else { return false };
-                let mouse: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
-                let point: NSPoint = msg_send![view, convertPoint: mouse, fromView: std::ptr::null::<AnyObject>()];
-                const MIN_Y: usize = 1;
-                let _: () = msg_send![&*picker, showRelativeToRect: NSRect::new(point, NSSize::new(0.0, 0.0)), ofView: view, preferredEdge: MIN_Y];
-                true
-            })
-            .unwrap_or(false)
-    }
-
-    pub fn reveal(path: &str) {
-        if let Err(problem) =
-            ardia_engine::macos::platform::reveal_in_finder(&[std::path::PathBuf::from(path)])
-        {
-            log::warn!("couldn't show {path} in Finder: {problem}");
-        }
-    }
-
-    pub fn open_url(url: &str) {
-        let (Some(workspace_class), Some(url_class)) =
-            (AnyClass::get(c"NSWorkspace"), AnyClass::get(c"NSURL"))
-        else {
-            return;
-        };
-        unsafe {
-            let workspace: *mut AnyObject = msg_send![workspace_class, sharedWorkspace];
-            let target: Option<Retained<AnyObject>> =
-                msg_send![url_class, URLWithString: &*ns(url)];
-            if let (false, Some(target)) = (workspace.is_null(), target) {
-                let _: bool = msg_send![workspace, openURL: &*target];
-            }
-        }
-    }
-
-    pub fn backing_scale() -> f64 {
-        let Some(class) = AnyClass::get(c"NSScreen") else {
-            return 2.0;
-        };
-        unsafe {
-            let screen: *mut AnyObject = msg_send![class, mainScreen];
-            if screen.is_null() {
-                return 2.0;
-            }
-            let scale: f64 = msg_send![screen, backingScaleFactor];
-            if scale > 0.0 { scale } else { 2.0 }
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub mod platform {
-    use std::path::Path;
-
-    use crate::sync_engine::SyncEngine;
-
-    pub fn choose_folder(engine: &SyncEngine, current: Option<String>) -> Option<String> {
-        pick_folder(engine, current, super::CHOOSE_PROMPT, None)
-    }
-
-    pub fn pick_folder(
-        engine: &SyncEngine,
-        _current: Option<String>,
-        prompt: &'static str,
-        _message: Option<&'static str>,
-    ) -> Option<String> {
-        let host = engine.host();
-        let (id, reply) = host.on_main(crate::sync_engine::host::MAIN_TIMEOUT, move |app| {
-            app.choose_sync_folder(prompt)
-        })??;
-        let started = std::time::Instant::now();
-        loop {
-            match reply.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(folder) => return folder,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            if host.quitting() || host.app_shutting_down() || started.elapsed() >= super::PANEL_WAIT
-            {
-                host.post(move |app| app.answer_sync_picker(id, None));
-                return None;
-            }
-        }
-    }
-
-    pub fn save_panel(_engine: &SyncEngine, _name: &'static str, _text: bool) -> Option<String> {
-        None
-    }
-
-    pub fn copy_concealed(_engine: &SyncEngine, _text: &str) -> bool {
-        false
-    }
-
-    pub fn copy_file(_engine: &SyncEngine, _path: &Path) -> bool {
-        false
-    }
-
-    pub fn share_file(_engine: &SyncEngine, _path: &Path) -> bool {
-        false
-    }
-
-    pub fn reveal(path: &str) {
-        let path = Path::new(path);
-        if !path.is_absolute() || !path.is_dir() {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let mut open = std::process::Command::new("/usr/bin/xdg-open");
-            open.arg(path);
-            if let Ok(mut child) = crate::spawn::spawn(&mut open) {
-                let _ = crate::counted::thread_under(
-                    "reveal-folder",
-                    crate::counted::token(),
-                    move || {
-                        let _ = child.wait();
-                    },
-                );
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::UI::Shell::ShellExecuteW;
-            let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-            unsafe {
-                ShellExecuteW(
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    path.as_ptr(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    1,
-                )
-            };
-        }
-    }
-
-    pub fn open_url(_url: &str) {}
-
-    pub fn backing_scale() -> f64 {
-        2.0
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use ardia_ui::sync_api::PhraseText;
 
-    fn make(dir: &std::path::Path) -> Arc<SyncEngine> {
+    fn make(dir: &std::path::Path) -> ActionContext {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::default(),
             ardia_state::IdGen::new(1),
         ));
-        SyncEngine::with_parts(
-            dir,
-            true,
-            store,
-            None,
-            Box::new(crate::sync_engine::keys::FileKeyStore::new(dir)),
-            Arc::new(crate::sync_engine::vault::PlainFolders),
-            "Studio".into(),
-            Default::default(),
-        )
+        ActionContext {
+            app: std::sync::Weak::new(),
+            engine: SyncEngine::with_parts(
+                dir,
+                true,
+                store,
+                None,
+                Box::new(crate::sync_engine::keys::FileKeyStore::new(dir)),
+                Arc::new(crate::sync_engine::vault::PlainFolders),
+                "Studio".into(),
+                Default::default(),
+            ),
+        }
     }
 
     #[test]
-    #[cfg(unix)]
     fn actions_drive_the_engine_without_appkit() {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let sync = folder.path().join("Ardia Sync");
         let engine = make(data.path());
+        let stale_tab = SyncAction::OpenRemoteTab {
+            window: ardia_state::WindowId::new("w"),
+            profile: ardia_state::ProfileId::new("default"),
+            device: "removed".into(),
+            url: "https://example.com/".into(),
+        };
+        assert!(matches!(run(&engine, stale_tab), SyncAnswer::Flag(false)));
         let info = match run(
             &engine,
             SyncAction::FolderInfo(Some(sync.to_string_lossy().into_owned())),

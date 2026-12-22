@@ -121,10 +121,6 @@ struct Layer {
 };
 }
 
-namespace views {
-inline bool manages_layers = true;
-}
-
 namespace aura {
 struct Window {
   void Show() { shows++; visible = true; }
@@ -176,24 +172,32 @@ class WebContents {
     bool fullscreen = false;
     bool IsFullscreenForTabOrPending(const WebContents*) const { return fullscreen; }
   };
-  bool IsBeingCaptured() const { return captured; }
+  bool IsBeingCaptured() const { return cli_hold || external_visible_capture; }
   gfx::Size GetPreferredSize() const { return preferred_size; }
   Delegate* GetDelegate() { return &delegate; }
   std::function<void()> focused;
   aura::Window native;
   Delegate delegate;
-  bool captured = false;
+  bool cli_hold = false;
+  bool external_visible_capture = false;
   gfx::Size preferred_size;
   int focuses = 0;
   bool destroyed = false;
   std::vector<WebContentsObserver*> observers;
   std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 };
+inline bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents) {
+  return contents && contents->external_visible_capture;
+}
 inline void WebContentsObserver::Observe(WebContents* contents) {
   if (observed_) std::erase(observed_->observers, this);
   observed_ = contents;
   if (observed_) observed_->observers.push_back(this);
 }
+}
+
+namespace ardia {
+inline void RefreshWebModalDialogs(content::WebContents*) {}
 }
 
 namespace ardiacore {
@@ -281,7 +285,6 @@ struct NativeViewHolder {
   }
   aura::Window* GetNativeViewContainer() { return native_; }
   gfx::NativeView native_view() const { return native_; }
-  bool layer_managed_by_views() const { return manages_layers; }
   ui::Layer* layer() { return native_ ? &layer_ : nullptr; }
   bool Holds(gfx::NativeView native) {
     if (native_ != native || !native->parented) return false;

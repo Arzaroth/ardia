@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, Window, div,
+    AnyElement, AnyView, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, Pixels, SharedString, Window, div,
 };
 
 use super::{Composition, Contribution, Portal, SlotId};
@@ -106,14 +106,6 @@ impl WindowView {
 impl Element for WindowView {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
 
     fn request_layout(
         &mut self,

@@ -3,6 +3,8 @@ use crate::omnibox::url::host_of;
 use serde_json::{Map, Value, json};
 
 pub const SESSION_VERSION: u64 = 12;
+pub const WRITTEN_SESSION_VERSION: u64 = 11;
+const _: () = assert!(WRITTEN_SESSION_VERSION <= SESSION_VERSION);
 pub const OLDEST_SESSION_VERSION: u64 = 2;
 const FIRST_STEP_WITHOUT_ROWS: u64 = 11;
 pub const ROW_KEYS: [&str; 4] = ["windows", "tabs", "groups", "splits"];
@@ -510,6 +512,18 @@ mod tests {
             json!([{"size": 0.3, "tabId": "t1"}, {"size": 0.7, "tabId": "t2"}])
         );
         assert_eq!(doc["pinChoices"], json!({"default": {"g": "0abc.0000."}}));
+    }
+
+    #[test]
+    fn the_written_version_is_one_this_build_migrates_from_without_change() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/session-v12.json")).unwrap();
+        let mut written = fixture.as_object().unwrap().clone();
+        written.insert("version".into(), WRITTEN_SESSION_VERSION.into());
+        let mut reread = written.clone();
+        assert!(migrate_session(&mut reread, WRITTEN_SESSION_VERSION));
+        reread.insert("version".into(), WRITTEN_SESSION_VERSION.into());
+        assert_eq!(reread, written);
     }
 
     #[test]

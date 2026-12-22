@@ -1,5 +1,6 @@
 harness_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 harness_root="$(git -C "$harness_dir" rev-parse --show-toplevel)"
+. "$harness_root/scripts/lib/launchservices.sh"
 
 signing_identity() {
   local identity="${SMOKE_SIGNING_IDENTITY:-}"

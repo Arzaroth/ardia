@@ -2,110 +2,20 @@
 
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use ardia_app::menu_bridge::{IDC_INSTALL_PWA, IDC_OPEN_IN_PWA_WINDOW, IDC_PRINT, IDC_SAVE_PAGE};
-use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::mock::MockCall;
-use ardia_engine::{
-    BrowserEngine, EngineEvent, EngineTabId, MockBrowserEngine, TabAction, TabCommand,
-};
+use ardia_engine::{BrowserEngine, EngineEvent, TabAction};
+use ardia_state::TabId;
 use ardia_state::actions::{Action, NewTab};
-use ardia_state::ids::IdGen;
-use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, BrowserStore, TabId, WindowId};
 use ardia_theme::IconTheme;
 use ardia_ui::UiHost;
 
-struct Harness {
-    engine: Arc<MockBrowserEngine>,
-    app: Arc<AppCoordinator>,
-}
+use crate::common::Harness;
 
 impl Harness {
-    fn new() -> Self {
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("pages"),
-        ));
-        let engine = Arc::new(MockBrowserEngine::started());
-        let shared: Arc<dyn BrowserEngine> = engine.clone();
-        let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
-        app.set_waker(|| {});
-        app.start();
-        let harness = Harness { engine, app };
-        harness.pump();
-        harness
-    }
-
-    fn pump(&self) {
-        for _ in 0..12 {
-            self.app.poll_parked();
-            if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
-                break;
-            }
-        }
-    }
-
-    fn state(&self) -> Arc<BrowserState> {
-        self.app.store().snapshot()
-    }
-
-    fn windows(&self, kind: WindowKind) -> Vec<WindowId> {
-        let state = self.state();
-        state
-            .window_order
-            .iter()
-            .filter(|id| state.window(id.as_str()).is_some_and(|w| w.kind == kind))
-            .cloned()
-            .collect()
-    }
-
-    fn window(&self) -> WindowId {
-        self.windows(WindowKind::Main)[0].clone()
-    }
-
-    fn open(&self, window: &WindowId, url: &str) -> TabId {
-        let tab = self
-            .app
-            .dispatch_action(Action::NewTab {
-                window: window.clone(),
-                tab: NewTab {
-                    url: Some(url.into()),
-                    ..NewTab::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
-        self.pump();
-        tab
-    }
-
-    fn live(&self, tab: &TabId) -> EngineTabId {
-        self.app.engine_tab(tab).expect("an engine tab")
-    }
-
-    fn url(&self, tab: &TabId) -> String {
-        self.state().tab(tab.as_str()).expect("the tab").url.clone()
-    }
-
-    fn loads(&self) -> Vec<String> {
-        self.engine
-            .calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                MockCall::Tab(_, TabCommand::LoadUrl { url, .. }) => Some(url),
-                _ => None,
-            })
-            .collect()
-    }
-
     fn close(&self, tab: &TabId) {
         self.app
             .dispatch_action(Action::CloseTabs {
@@ -126,7 +36,7 @@ fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 
 #[test]
 fn a_page_that_asks_before_closing_stays_or_goes_on_the_answer() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let tab = h.open(&window, "https://draft.example/");
     let live = h.live(&tab);
@@ -153,7 +63,7 @@ fn a_page_that_asks_before_closing_stays_or_goes_on_the_answer() {
 
 #[test]
 fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_opens() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let front = h.open(&window, "https://browsing.example/");
     let other = h.open(&window, "https://other.example/");
@@ -268,7 +178,7 @@ fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_
 
 #[test]
 fn a_real_beforeunload_dialog_activates_the_tab_and_restores_the_front_tab_on_leave() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let front = h.open(&window, "https://browsing.example/");
     let work = h
@@ -376,7 +286,7 @@ fn a_real_beforeunload_dialog_activates_the_tab_and_restores_the_front_tab_on_le
 
 #[test]
 fn closing_both_again_brings_forward_the_tab_whose_dialog_is_open_not_a_silent_one() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let front = h.open(&window, "https://browsing.example/");
     let open_background = |url: &str| {
@@ -451,7 +361,7 @@ fn closing_both_again_brings_forward_the_tab_whose_dialog_is_open_not_a_silent_o
 
 #[test]
 fn retiring_a_prompting_tab_restores_a_live_front_before_waiting_on_the_next_tab() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let front = h.open(&window, "https://browsing.example/");
     let open_background = |url: &str| {
@@ -561,7 +471,7 @@ fn retiring_a_prompting_tab_restores_a_live_front_before_waiting_on_the_next_tab
 
 #[test]
 fn a_window_with_tabs_stays_open_while_its_warning_is_unanswered() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let first = h.window();
     h.app
         .dispatch_action(Action::OpenWindow {
@@ -601,7 +511,7 @@ fn a_window_with_tabs_stays_open_while_its_warning_is_unanswered() {
 
 #[test]
 fn a_window_whose_page_asks_before_closing_stays_or_goes_on_the_answer() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let first = h.window();
     h.app
         .dispatch_action(Action::OpenWindow {
@@ -652,8 +562,58 @@ fn a_window_whose_page_asks_before_closing_stays_or_goes_on_the_answer() {
 }
 
 #[test]
+fn duplicating_a_large_group_opens_only_the_copy_that_is_activated() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new("duplicate-group");
+    let window = h.window();
+    let tabs = (0..48)
+        .map(|i| h.open(&window, &format!("https://reading.example/{i}")))
+        .collect();
+    let group = h
+        .act(Action::CreateGroup {
+            tabs,
+            name: "Reading".into(),
+        })
+        .group
+        .unwrap();
+    let active = h.active(&window);
+    let before = h.engine.live_tabs();
+    let history = h.state().history.clone();
+    let events = h.engine.subscribe();
+    let inserted = || {
+        events
+            .drain()
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::TabInserted { tab, .. } => Some(tab),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let copy = h.act(Action::DuplicateGroup { group }).group.unwrap();
+    let copies = h.state().groups[&copy].tab_ids.clone();
+    assert_eq!(copies.len(), 48);
+    assert_eq!(h.active(&window), active);
+    assert!(inserted().is_empty());
+    assert_eq!(h.engine.live_tabs(), before);
+    assert_eq!(h.state().history, history);
+    assert!(copies.iter().all(|id| h.app.engine_tab(id).is_none()));
+
+    let chosen = &copies[23];
+    let url = h.url(chosen);
+    h.act(Action::ActivateTab {
+        tab: chosen.clone(),
+    });
+    let live = h.live(chosen);
+    assert_eq!(inserted(), [live]);
+    assert_eq!(h.engine.live_tabs().len(), before.len() + 1);
+    assert_eq!(h.engine.tab_info(live).unwrap().url, url);
+}
+
+#[test]
 fn internal_pages_never_reach_the_engine() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let tab = h.open(&window, "https://news.example/");
     h.app
@@ -685,7 +645,7 @@ fn internal_pages_never_reach_the_engine() {
         "stale page events are ignored"
     );
 
-    h.app.go_back(tab.clone());
+    h.app.send(ardia_ui::HostCommand::GoBack(tab.clone()));
     h.pump();
     assert_eq!(h.url(&tab), "https://news.example/");
     assert_eq!(
@@ -693,6 +653,11 @@ fn internal_pages_never_reach_the_engine() {
         Vec::<String>::new(),
         "going back reuses the page"
     );
+
+    let progress = "ardia://plugin/reading/progress";
+    let plugin = h.open(&window, progress);
+    assert_eq!(h.url(&plugin), progress);
+    assert_eq!(h.engine.tab_info(h.live(&plugin)).unwrap().url, "");
 
     let bookmarks = h.open(&window, "ardia://bookmarks");
     assert_eq!(h.url(&bookmarks), "ardia://bookmarks");
@@ -718,7 +683,7 @@ fn internal_pages_never_reach_the_engine() {
 
 #[test]
 fn history_and_bookmarks_open_from_the_menu_without_duplicates() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     h.open(&window, "https://a.example/");
     h.app.run_command("showHistory", None).unwrap();
@@ -744,7 +709,7 @@ fn history_and_bookmarks_open_from_the_menu_without_duplicates() {
 #[test]
 #[cfg(unix)]
 fn open_file_print_and_save_go_through_the_engine() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let tab = h.open(&window, "https://doc.example/");
     let live = h.live(&tab);
@@ -799,7 +764,7 @@ fn open_file_print_and_save_go_through_the_engine() {
 
 #[test]
 fn open_in_app_sends_the_pwa_window_command() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let tab = h.open(&window, "https://www.youtube.com/watch?v=1");
     let live = h.live(&tab);
@@ -837,7 +802,7 @@ fn open_in_app_sends_the_pwa_window_command() {
 
 #[test]
 fn remote_favicons_load_once_and_skip_private_windows() {
-    let h = Harness::new();
+    let h = Harness::new("pages");
     let window = h.window();
     let icon = "https://cdn.example/favicon.png";
     h.engine.set_icon(icon, png(16, 16, [220, 20, 20, 255]));

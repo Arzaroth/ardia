@@ -14,13 +14,13 @@ use ardia_engine::{
     BrowserEngine, EngineError, EngineEvent, EngineTabId, MockBrowserEngine, ServiceEvent,
 };
 use ardia_state::actions::{Action, NewTab};
-use ardia_state::ids::IdGen;
-use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, BrowserStore, TabId, WindowId};
+use ardia_state::{TabId, WindowId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+
+use crate::common::fresh_store;
 
 const POLICY_OFF: &str = "DevTools is turned off for this tab by your administrator";
 
@@ -79,13 +79,7 @@ impl Rig {
         let dir = tempfile::tempdir().expect("dir");
         let engine = Arc::new(MockBrowserEngine::started());
         let shared: Arc<dyn BrowserEngine> = engine.clone();
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("challenge"),
-        ));
+        let store = Arc::new(fresh_store("challenge"));
         let config = CoordinatorConfig {
             data_dir: Some(dir.path().to_path_buf()),
             ..CoordinatorConfig::default()
@@ -660,7 +654,7 @@ fn an_explicit_probe_forgets_closed_tabs_without_a_subscription() {
 
 #[test]
 fn closing_a_tab_forgets_its_document_count_without_a_probe_or_a_watcher() {
-    let mut rig = Rig::new();
+    let rig = Rig::new();
     let closing = rig.open("https://closing.example/");
     let kept = rig.open("https://kept.example/");
     for tab in [&closing, &kept] {
@@ -668,22 +662,19 @@ fn closing_a_tab_forgets_its_document_count_without_a_probe_or_a_watcher() {
         rig.engine
             .emit(EngineEvent::DocumentCommitted { tab: page });
     }
-    rig.idle(Duration::from_millis(50));
-    assert!(ardia_app::control_ops::challenge::remembers(
-        closing.as_str()
-    ));
-    assert!(ardia_app::control_ops::challenge::remembers(kept.as_str()));
+    crate::common::pump_until(&rig.app, |_| {
+        ardia_app::control_ops::challenge::remembers(closing.as_str())
+            && ardia_app::control_ops::challenge::remembers(kept.as_str())
+    });
     rig.app
         .dispatch_action(Action::CloseTabs {
             tabs: vec![closing.clone()],
             last_closes_window: false,
         })
         .expect("closed");
-    rig.idle(Duration::from_millis(50));
-    assert!(
-        !ardia_app::control_ops::challenge::remembers(closing.as_str()),
-        "a closed tab's document count is forgotten"
-    );
+    crate::common::pump_until(&rig.app, |_| {
+        !ardia_app::control_ops::challenge::remembers(closing.as_str())
+    });
     assert!(ardia_app::control_ops::challenge::remembers(kept.as_str()));
     assert_eq!(rig.page.lock().opened, 0, "nothing was probed");
 }
@@ -785,7 +776,9 @@ fn a_navigation_forgets_the_cached_challenge_and_an_unheld_tab_is_never_watched(
     let page = rig.app.engine_tab(&tab).expect("an engine tab");
     rig.engine
         .emit(EngineEvent::DocumentCommitted { tab: page });
-    rig.idle(Duration::from_millis(50));
+    crate::common::pump_until(&rig.app, |_| {
+        ardia_app::control_ops::challenge::seen(tab.as_str()).is_none()
+    });
     let read = rig.result("tabs.get", json!({ "tab": tab.as_str() }));
     assert_eq!(read["challenge"], Value::Null, "{read}");
     rig.challenge(&tab);
@@ -917,8 +910,14 @@ fn an_expanded_handoff_card_pauses_background_watcher_probes_until_collapsed() {
     let shown = rig.wait_for_event("challenge.shown", Duration::from_secs(8));
     assert_eq!(shown["data"]["provider"], "turnstile");
     rig.app.answer_handoff(tab, card.id, true);
-    rig.idle(Duration::from_millis(100));
-    let _ = handoff_thread.join();
+    assert!(
+        crate::common::poll_until(|| {
+            rig.turn();
+            handoff_thread.is_finished()
+        }),
+        "handoff never answered"
+    );
+    handoff_thread.join().unwrap();
 }
 
 #[test]

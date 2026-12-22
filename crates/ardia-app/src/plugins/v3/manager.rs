@@ -9,7 +9,7 @@ use ardia_telemetry::plugins_v3::{self as telemetry, Event, Failure, Timing};
 use ardia_ui::shell_widgets::{WidgetPolicy, plugin_widgets};
 use parking_lot::{Mutex, RwLock};
 
-use super::discovery::{self, Found, Source};
+use super::discovery::{self, Source};
 use super::env::V3Env;
 use super::grants::{self, GrantBook};
 use super::host::{self, CtxParts, PluginCtx, ThemeInfo};
@@ -22,8 +22,11 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(4);
 pub const CLOSING: &str = "Ardia is closing";
 pub const STALE_REVIEW: &str =
-    "It changed while you were reviewing it. Review the updated card first, then turn it on.";
+    "It changed while you were reviewing it. Check What it gets on its page, then turn it on.";
 
+#[cfg(test)]
+#[path = "manager_launch_tests.rs"]
+mod launch_tests;
 #[path = "manager_ops.rs"]
 mod ops;
 #[path = "manager_park.rs"]
@@ -35,6 +38,16 @@ mod safe;
 mod catalog;
 #[path = "manager_delivery.rs"]
 mod delivery;
+#[path = "manager_entry.rs"]
+mod entry;
+#[path = "manager_shown.rs"]
+mod shown;
+#[path = "manager_updates.rs"]
+mod updates;
+#[path = "manager_upgrade.rs"]
+pub mod upgrade;
+
+use entry::{Entry, still_approved};
 
 pub use ops::theme_info;
 pub use safe::Inspected;
@@ -52,13 +65,6 @@ struct Running {
     source: Source,
     dir: PathBuf,
     pillars: Option<Arc<Pillars>>,
-}
-
-struct Entry {
-    found: Found,
-    running: Option<Running>,
-    problems: Vec<String>,
-    announced: bool,
 }
 
 #[derive(Clone, Default)]
@@ -116,6 +122,7 @@ pub struct Manager {
     official_installs: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     official_transport: Mutex<Option<Arc<dyn crate::plugins::official::Download>>>,
     intact_cache: Mutex<BTreeMap<String, IntactCacheEntry>>,
+    shown: shown::Shown,
     #[cfg(test)]
     tree_hashes_before: AtomicUsize,
     #[cfg(test)]
@@ -138,7 +145,11 @@ impl Drop for WorkGuard {
 }
 
 impl Manager {
-    pub fn new(config: ManagerConfig, env: Arc<dyn V3Env>, ui: Arc<dyn UiSink>) -> Arc<Manager> {
+    pub(super) fn prepare(
+        config: ManagerConfig,
+        env: Arc<dyn V3Env>,
+        ui: Arc<dyn UiSink>,
+    ) -> Arc<Self> {
         let book = if config.persist_grants {
             GrantBook::load(&config.data_dir)
         } else {
@@ -150,18 +161,14 @@ impl Manager {
             &config.data_dir,
             config.isolated,
         ));
-        let official_transport = (!config.isolated).then(|| {
-            Arc::new(crate::plugins::official::HttpDownload)
-                as Arc<dyn crate::plugins::official::Download>
-        });
+        let official_transport = updates::transport(config.isolated);
         let journal = Arc::new(super::event_journal::EventJournal::open(
             &config.data_dir,
             config.persist_grants,
         ));
+        let (shown, asked) = shown::Shown::new(super::official::read_receipts(&config.data_dir));
         #[cfg(test)]
-        let tree_hashes_before = crate::plugins::official::tree_hashes_beneath(
-            &discovery::roots(&config.data_dir, &config.config_dir)[1].0,
-        );
+        let tree_hashes_before = crate::plugins::official::tree_hashes_so_far();
         let manager = Arc::new(Manager {
             config,
             env,
@@ -191,37 +198,24 @@ impl Manager {
             official_installs: Mutex::new(BTreeMap::new()),
             official_transport: Mutex::new(official_transport),
             intact_cache: Mutex::new(BTreeMap::new()),
+            shown,
             #[cfg(test)]
             tree_hashes_before: AtomicUsize::new(tree_hashes_before),
             #[cfg(test)]
             hashes_during_discovery: AtomicUsize::new(0),
         });
-        manager.start_journal_watch();
+        manager.look_when_asked(asked);
         manager
+    }
+
+    #[cfg(test)]
+    pub(super) fn folder_watcher(&self) -> Option<Arc<crate::folder_watch::FolderWatcher>> {
+        self.folder_watch.lock().clone()
     }
 
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.pending_work.load(Ordering::Acquire) == 0
-    }
-
-    #[cfg(test)]
-    pub fn intact_hash_passes(&self) -> usize {
-        crate::plugins::official::tree_hashes_beneath(&self.official_root())
-            - self.tree_hashes_before.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub fn intact_hash_passes_during_discovery(&self) -> usize {
-        self.hashes_during_discovery.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub fn reset_intact_hash_passes(&self) {
-        self.tree_hashes_before.store(
-            crate::plugins::official::tree_hashes_beneath(&self.official_root()),
-            Ordering::Release,
-        );
     }
 
     #[cfg(test)]
@@ -264,31 +258,27 @@ impl Manager {
                     .is_some_and(|effective| effective.enabled)
             })
             .collect();
-        let launching = if self.refuses_in_safe_mode() {
-            BTreeSet::new()
-        } else {
-            keep.clone()
-        };
-        self.warm_intact_cache_except(&launching);
         self.pillar_shared.reconcile_orphans(keep);
         self.pillar_shared.set_safe(self.refuses_in_safe_mode());
         self.reconcile_programs_at_start();
         self.migrate_at_start();
         for id in self.ids() {
-            if !self.refuses_in_safe_mode()
-                && self
-                    .effective(&id)
-                    .is_some_and(|effective| effective.enabled)
-                && let Err(problem) = self.enable(&id)
+            if self.refuses_in_safe_mode()
+                || !self.effective(&id).is_some_and(|grant| grant.enabled)
             {
+                let reason = self
+                    .start_problem(&id)
+                    .unwrap_or("Turned off in Settings › Plugins.");
+                log::info!(target: "ardia_app::plugins::v3", "{id} skipped: {reason}");
+            } else if let Err(problem) = self.enable(&id) {
                 log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start: {problem}");
             }
         }
+        self.look_at_officials();
         self.watch_folders();
         self.start_hot_reload();
-        self.warm_intact_cache();
         self.env.changed();
-        self.upgrade_legacy_officials();
+        self.update_plugins_for_browser(crate::cli::app_version());
     }
 
     pub fn profiles_changed(&self) {
@@ -314,7 +304,7 @@ impl Manager {
         });
     }
 
-    pub(super) fn start_journal_watch(self: &Arc<Self>) {
+    pub(crate) fn start_journal_watch(self: &Arc<Self>) {
         if self.closing() || self.journal_watch.lock().is_some() {
             return;
         }
@@ -369,8 +359,11 @@ impl Manager {
                 kept
             });
             for found in found {
-                let problems = found.manifest.as_ref().err().cloned().unwrap_or_default();
-                if !problems.is_empty() {
+                if found
+                    .manifest
+                    .as_ref()
+                    .is_err_and(|problems| !problems.is_empty())
+                {
                     telemetry::failed(Failure::Manifest);
                 }
                 match plugins.get_mut(&found.id) {
@@ -380,8 +373,7 @@ impl Manager {
                         }) {
                             stale.push(found.id.clone());
                         }
-                        entry.problems = problems;
-                        entry.found = found;
+                        entry.rediscovered(found);
                     }
                     None => {
                         telemetry::note(Event::Discovered);
@@ -401,7 +393,8 @@ impl Manager {
                             Entry {
                                 found,
                                 running: None,
-                                problems,
+                                failure: None,
+                                unsaved: Vec::new(),
                                 announced: awaiting,
                             },
                         );
@@ -448,6 +441,23 @@ impl Manager {
         Some(grants::effective(&manifest, book.get(id)?))
     }
 
+    fn start_problem(&self, id: &str) -> Option<&'static str> {
+        if self.refuses_in_safe_mode() {
+            return Some(super::safe_mode::SAFE_MODE_ON);
+        }
+        if self.manifest(id).is_none() {
+            return Some("Couldn't load plugin.json. Check Settings › Plugins for details.");
+        }
+        let approved = self
+            .book
+            .lock()
+            .get(id)
+            .is_some_and(|grants| !grants.approved.is_empty());
+        (!approved).then_some(
+            "Not approved. In Settings › Plugins, review What it gets and turn the plugin on.",
+        )
+    }
+
     pub fn running(&self, id: &str) -> Option<Arc<PluginCtx>> {
         self.plugins.lock().get(id).and_then(|entry| {
             entry
@@ -472,7 +482,14 @@ impl Manager {
 
     fn enable_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let started = self.start_locked(id);
-        if started.is_err() && !self.closing() {
+        if let Err(problem) = &started
+            && !self.closing()
+        {
+            if self.wants_to_run(id)
+                && let Some(entry) = self.plugins.lock().get_mut(id)
+            {
+                entry.failure = Some(problem.clone());
+            }
             self.refresh_hot();
         }
         started
@@ -512,8 +529,11 @@ impl Manager {
         if !effective.enabled {
             return Err("it's turned off or asks for new access".into());
         }
+        self.refresh_official_approval(id, &manifest, launch_pin.is_some());
         let storage_dir = host::storage::storage_dir(&self.config.data_dir, id);
-        std::fs::create_dir_all(&storage_dir).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&storage_dir).map_err(|error| {
+            format!("Couldn't create the plugin's storage folder. Check its permissions. {error}")
+        })?;
         let ctx = PluginCtx::new(CtxParts {
             id: id.to_owned(),
             dir: dir.clone(),
@@ -539,9 +559,6 @@ impl Manager {
                 }
                 Err(problem) => {
                     ctx.teardown.close();
-                    if let Some(entry) = self.plugins.lock().get_mut(id) {
-                        entry.problems = vec![problem.clone()];
-                    }
                     return Err(problem);
                 }
             }
@@ -605,11 +622,7 @@ impl Manager {
             }
             runtime.shutdown(STOP_TIMEOUT);
             telemetry::failed(Failure::Entrypoint);
-            let problem = format!("{main}: {}", error.message);
-            if let Some(entry) = self.plugins.lock().get_mut(id) {
-                entry.problems = vec![problem.clone()];
-            }
-            return Err(problem);
+            return Err(format!("{main}: {}", error.message));
         }
         self.mount_contributions(&ctx, &runtime);
         let current_palette = self.palette.read();
@@ -636,7 +649,7 @@ impl Manager {
         }
         let joined = (Arc::clone(&ctx), runtime.clone());
         if let Some(entry) = plugins.get_mut(id) {
-            entry.problems.clear();
+            entry.failure = None;
             entry.running = Some(Running {
                 ctx,
                 runtime,
@@ -660,7 +673,11 @@ impl Manager {
             pillars.start();
         }
         self.refresh_hot();
+        let verified_cli = id == super::CONTROL_PLUGIN && launch_pin.is_some();
         self.link_programs(id, launch_pin);
+        if verified_cli {
+            self.restore_control_after_start(&manifest);
+        }
         telemetry::note(Event::Enabled);
         telemetry::took(Timing::Enable, started.elapsed());
         Ok(())
@@ -705,13 +722,4 @@ impl Manager {
     fn closing(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
-}
-
-fn still_approved(found: &Found, running: &Running, grants: Option<&grants::Grants>) -> bool {
-    found.source == running.source
-        && found.dir == running.dir
-        && found.manifest.as_ref().is_ok_and(|manifest| {
-            manifest.capability_hash() == running.ctx.manifest.capability_hash()
-                && grants.is_some_and(|grants| grants::effective(manifest, grants).enabled)
-        })
 }

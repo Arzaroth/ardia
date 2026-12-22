@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -21,13 +21,17 @@ import {
   inspectExecutable,
   seedControlApproval,
   waitForSocket,
+  waitForBlockerStatus,
   CHECKS,
   KNOWN_GAPS,
   NOT_SET_UP,
   EXTENSIONS_PROBE,
   UBO_ID,
   spawnPlan,
+  checkBlocking,
+  FIXTURE_TITLE,
   checkExtensionsPage,
+  checkSettingsPage,
   classify,
   gapOf,
   connectControl,
@@ -39,6 +43,7 @@ import {
   judgeCopy,
   judgeExtensionsList,
   judgeExtensionsPage,
+  judgeSettingsPage,
   judgeUboMissing,
   judgeUpdates,
   knownGaps,
@@ -47,10 +52,13 @@ import {
   launcherOf,
   linuxFamily,
   markdown,
+  packagedResourcesHash,
   parseArgs,
   permanentControlError,
   pollUntil,
   runFeatureChecks,
+  SETTINGS_PROBE,
+  stillLoading,
   seedSession,
   startFixture,
   WINDOWS_FAMILY_SCRIPT,
@@ -223,6 +231,60 @@ test("the extensions checks need uBlock Origin loaded and a finished, rendered e
   assert.deepEqual([loading.ok, loading.symptom], [false, null], "a page still loading never passes and is never the known gap");
   assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).symptom, "not-rendered");
   assert.equal(judgeExtensionsPage(null).symptom, null);
+});
+
+test("Settings needs the localized bundle to render its main view", () => {
+  const rendered = { url: "chrome://settings/", readyState: "complete", main: true };
+  assert.equal(judgeSettingsPage(rendered).ok, true);
+  assert.equal(judgeSettingsPage({ ...rendered, main: false }).ok, false);
+  assert.equal(judgeSettingsPage({ ...rendered, readyState: "loading" }).ok, false);
+  assert.equal(judgeSettingsPage({ ...rendered, url: "about:blank" }).ok, false);
+  const errored = judgeSettingsPage({ ...rendered, errorPage: true });
+  assert.deepEqual([errored.ok, errored.detail], [false, "url chrome://settings/, readyState complete, settings-main rendered, an error page"]);
+});
+
+test("Linux package roots, runtimes and launchers identify the same resource pack", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "features-packs-"));
+  try {
+    for (const prefix of ["", "usr"]) {
+      const root = join(tmp, prefix || "tar");
+      const runtime = join(root, prefix, "lib", "ardia");
+      const bin = join(root, prefix, "bin");
+      mkdirSync(runtime, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      const launcher = join(runtime, "ardia-launch");
+      const wrapper = join(bin, "ardia");
+      writeFileSync(launcher, "");
+      if (prefix && process.platform !== "win32") symlinkSync("../lib/ardia/ardia-launch", wrapper);
+      else writeFileSync(wrapper, "");
+      writeFileSync(join(runtime, "resources.pak"), "fixture");
+      const paths = [root, runtime, launcher, wrapper];
+      if (!prefix) {
+        writeFileSync(join(root, "AppRun"), "");
+        paths.push(join(root, "AppRun"));
+      }
+      const digest = createHash("sha256").update("fixture").digest("hex");
+      for (const path of paths) assert.equal(packagedResourcesHash("linux", path), digest, path);
+    }
+    assert.equal(packagedResourcesHash("linux", tmp), null);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("only the published packs with the orphaned pin toggle expect the Settings crash", () => {
+  const crash = { id: "settings.page", status: "FAIL", symptom: "renderer-crashed", detail: "renderer crashed" };
+  for (const [platform, resourcesHash] of [
+    ["linux", "f058718fd682121bbe3883800e8d944d58dd655da4cbd1220198642135a4c955"],
+    ["windows", "69e7481eb97a3112d845c1255a78ecf6f34313b0b8a7c35f6c1ccfc92950fd72"],
+  ]) {
+    const gaps = knownGaps(platform, { resourcesHash });
+    assert.equal(classify([crash], gaps)[0].status, "XFAIL");
+    assert.equal(classify([{ ...crash, symptom: null }], gaps)[0].status, "FAIL");
+    assert.equal(classify([{ ...crash, status: "PASS" }], gaps)[0].status, "XPASS");
+    assert.equal(classify([crash], knownGaps(platform, { resourcesHash, enforceAll: true }))[0].status, "FAIL");
+    assert.equal(classify([crash], knownGaps(platform, { resourcesHash: "0".repeat(64) }))[0].status, "FAIL");
+  }
 });
 
 test("known gaps turn a failure showing the known symptom into XFAIL, never an unanswered probe, and a pass into an XPASS", () => {
@@ -617,6 +679,7 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
     assert.equal(report.ok, true);
     const written = JSON.parse(readFileSync(join(out, "features.json"), "utf8"));
     assert.equal(written.results.length, 4);
+    assert.ok(written.results.every((row) => row.elapsedMs >= 0 && row.elapsedMs <= written.elapsedMs));
     assert.match(readFileSync(join(out, "features.md"), "utf8"), /copy.platform \| PASS \|/);
     assert.deepEqual(JSON.parse(readFileSync(join(out, "features-status.json"), "utf8")), status);
 
@@ -636,6 +699,22 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
     await ardia.close();
     rmSync(out, { recursive: true, force: true });
   }
+});
+
+test("status checks wait only for selected features and catch regressions while the blocker starts", async (t) => {
+  const out = mkdtempSync(join(tmpdir(), "status-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const run = async (only) => {
+    let calls = 0;
+    const control = { call: async () => {
+      calls++;
+      return { updates: NOT_CONFIGURED, syncCopy: calls === 1 ? PORTABLE_SYNC_COPY : MAC_SYNC_COPY, adBlocker: calls === 1 ? null : READY_BLOCKER };
+    } };
+    const report = await runFeatureChecks({ control, cdpPort: 1, platform: "windows", out, only, timeoutSeconds: 5 });
+    return [calls, report.results.map(({ status }) => status)];
+  };
+  assert.deepEqual(await run(["copy.platform", "updates.configured"]), [1, ["PASS", "PASS"]]);
+  assert.deepEqual(await run(["adblock.settings", "copy.platform"]), [2, ["PASS", "FAIL"]]);
 });
 
 test("a missing uBlock Origin is the known symptom only when DevTools answered", () => {
@@ -677,7 +756,7 @@ function readFrames(buffer) {
   return { messages, rest: buffer.subarray(at) };
 }
 
-async function silentDevtools({ targets = [{ id: "t1", type: "page", url: "about:blank" }], answers = {} } = {}) {
+async function silentDevtools({ targets = [{ id: "t1", type: "page", url: "about:blank" }], answers = {}, crashOn = null } = {}) {
   const seen = [];
   const sockets = new Set();
   const server = http.createServer((req, res) => {
@@ -698,10 +777,15 @@ async function silentDevtools({ targets = [{ id: "t1", type: "page", url: "about
       const { messages, rest } = readFrames(Buffer.concat([pending, chunk]));
       pending = rest;
       for (const text of messages) {
-        const { id, method } = JSON.parse(text);
+        const { id, method, params } = JSON.parse(text);
         seen.push(method);
-        const results = { "Target.createTarget": { targetId: "t1" }, "Target.closeTarget": { success: true }, "Page.enable": {}, "Page.navigate": { frameId: "f1" }, ...answers };
-        if (method in results) socket.write(frame(JSON.stringify({ id, result: results[method] })));
+        if (method === crashOn) {
+          crashOn = null;
+          socket.end(frame(JSON.stringify({ method: "Inspector.targetCrashed" })));
+          continue;
+        }
+        const results = { "Target.createTarget": { targetId: "t1" }, "Target.closeTarget": { success: true }, "Page.enable": {}, "Inspector.enable": {}, "Page.navigate": { frameId: "f1" }, ...answers };
+        if (method in results) socket.write(frame(JSON.stringify({ id, result: typeof results[method] === "function" ? results[method](seen, params) : results[method] })));
       }
     });
   });
@@ -736,6 +820,17 @@ function runProbe(manager) {
   const document = { title: "Extensions", readyState: "complete", querySelector: (selector) => (selector === "extensions-manager" ? manager : null) };
   return vm.runInNewContext(EXTENSIONS_PROBE, { document, location: { href: "chrome://extensions/" } });
 }
+
+test("the Settings page probe reports a Chromium error page so it fails instead of being retried", () => {
+  const settingsDocument = (errorNode) => ({ readyState: "complete", querySelector: (selector) => (selector === "#main-frame-error, .neterror" ? errorNode : null) });
+  const errorFrame = element("div", [], null, { id: "main-frame-error" });
+  const neterror = vm.runInNewContext(SETTINGS_PROBE, { document: settingsDocument(errorFrame), location: { href: "chrome://settings/" } });
+  const chromeError = vm.runInNewContext(SETTINGS_PROBE, { document: settingsDocument(null), location: { href: "chrome-error://chromewebdata/" } });
+  const blank = vm.runInNewContext(SETTINGS_PROBE, { document: settingsDocument(null), location: { href: "chrome://settings/" } });
+  assert.deepEqual([neterror.errorPage, chromeError.errorPage, blank.errorPage], [true, true, false]);
+  assert.equal(judgeSettingsPage(neterror).ok, false);
+  assert.equal(stillLoading({ ...chromeError, readyState: "interactive" }), false);
+});
 
 test("the extensions page probe reads text and items through nested shadow roots", () => {
   const items = element("extensions-item-list", [], fragment([text("No extensions found"), element("extensions-item", [], fragment([text("Dark Reader")]))]));
@@ -874,10 +969,126 @@ test("a malformed /json/list fails extensions.listed even when the control socke
 
 const liveTimers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
 
+test("readiness wakes a pending settings retry and shortens subsequent waits", async () => {
+  const ready = new AbortController();
+  const pending = waitForBlockerStatus(ready.signal, 500, (ms, _, { signal }) => {
+    assert.equal(ms, 500);
+    return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  ready.abort();
+  await pending;
+  const clock = fakeClock({ step: (ms) => ms });
+  await waitForBlockerStatus(ready.signal, 500, clock.wait);
+  assert.deepEqual(clock.waits, [100]);
+});
+
+test("the blank target opens during uBlock startup, sends no request before readiness and closes on either outcome", async () => {
+  for (const ready of [true, false]) {
+    const events = [];
+    let failed;
+    const open = async () => {
+      events.push("open");
+      return {
+        session: {
+          on: (name, callback) => { if (name === "Network.loadingFailed") failed = callback; },
+          send: async (method) => events.push(method),
+          eval: async () => {
+            events.push("fetch");
+            failed({ errorText: "net::ERR_BLOCKED_BY_CLIENT" });
+            return ["loaded", "failed"];
+          },
+        },
+        navigate: async (url) => events.push(url),
+        evaluate: async () => FIXTURE_TITLE,
+        close: async () => events.push("close"),
+      };
+    };
+    const load = async () => ({
+      async uboReady() {
+        events.push("ready");
+        if (!ready) throw new Error("startup failed");
+        return "100 ms";
+      },
+    });
+    const verdict = await checkBlocking({ cdpPort: 1, fixture: { url: "fixture" }, deadline: Date.now() + 5000, open, load, onReady: () => events.push("wake") });
+    assert.equal(verdict.ok, ready);
+    assert.deepEqual(events, ["open", "Network.enable", "ready", ...(ready ? ["wake", "fixture", "fetch"] : []), "close"]);
+  }
+});
+
+test("a fixture load during the first title check wakes the next check without a polling delay", async (t) => {
+  let notify, failed, reads = 0;
+  const waits = [];
+  t.mock.method(globalThis, "setTimeout", (done, ms) => { waits.push(ms); done(); });
+  const page = {
+    session: {
+      on(method, handler) {
+        if (method === "Page.loadEventFired") notify = handler;
+        if (method === "Network.loadingFailed") failed = handler;
+      },
+      async send() {},
+      async eval() {
+        failed({ errorText: "net::ERR_BLOCKED_BY_CLIENT" });
+        return ["loaded", "failed"];
+      },
+    },
+    async navigate() {},
+    async evaluate() {
+      if (++reads === 1) {
+        notify?.();
+        return false;
+      }
+      return FIXTURE_TITLE;
+    },
+    async close() {},
+  };
+  const verdict = await checkBlocking({
+    cdpPort: 1, fixture: { url: "fixture" }, deadline: Date.now() + 5000,
+    open: async () => page, load: async () => ({ uboReady: async () => "100 ms" }),
+  });
+  assert.equal(verdict.ok, true, verdict.detail);
+  assert.equal(reads, 2);
+  assert.deepEqual(waits, []);
+  assert.match(verdict.detail, /ms to fixture, .* ms for requests/);
+});
+
+test("uBlock startup releases the WebUI probes before the long readiness wait and preserves the extension clock", async (t) => {
+  const events = [];
+  const timers = [];
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    timers.push(ms);
+    return schedule(fn, ms, ...args);
+  });
+  const devtools = await silentDevtools({
+    targets: [{ id: "ubo", ...UBO_TARGET }],
+    answers: {
+      "Runtime.evaluate": (_, { expression }) => {
+        const value = vm.runInNewContext(expression, {
+          self: { µBlock: { isReadyPromise: true }, vAPI: { T0: 100 } },
+          µBlock: { isReadyPromise: { then: (fn) => { events.push("resolved"); return fn(); } }, supportStats: { allReadyAfter: "55000 ms" } },
+          Date: { now: () => 55101 },
+        });
+        return { result: { value } };
+      },
+    },
+  });
+  try {
+    const ready = await uboReady(devtools.port, {
+      seconds: 90, onStarted: () => events.push("started"), onTiming: (timing) => events.push(timing),
+    });
+    assert.equal(ready, "55000 ms");
+    assert.deepEqual(events, ["started", "resolved", { origin: 100, resolved: 55101 }]);
+    assert.ok(timers.filter((ms) => ms > 55_000 && ms <= 90_000).length >= 2, "both connection and evaluation allow a cold launch");
+  } finally {
+    await devtools.close();
+  }
+});
+
 test("uboReady and DevTools sends leave no timer holding Node open until their deadline once they answer", async () => {
   const devtools = await silentDevtools({
     targets: [{ id: "ubo", ...UBO_TARGET }],
-    answers: { "Runtime.evaluate": { result: { type: "string", value: "2730 ms" } } },
+    answers: { "Runtime.evaluate": { result: { type: "object", value: { ready: "2730 ms" } } } },
   });
   const before = liveTimers();
   try {
@@ -892,6 +1103,24 @@ test("uboReady and DevTools sends leave no timer holding Node open until their d
   assert.ok(devtools.seen.includes("Runtime.evaluate"), `uboReady asked uBlock Origin (${devtools.seen.join(", ")})`);
   assert.equal(liveTimers(), before, `uboReady and send left ${liveTimers() - before} timers running, so a smoke that awaits them lingers until their 20 s deadline`);
 });
+
+for (const crashOn of ["Inspector.enable", "Page.navigate", "Runtime.evaluate"]) {
+  test(`a Settings renderer crash during ${crashOn} fails even if a retry would pass`, async () => {
+    const rendered = { url: "chrome://settings/", readyState: "complete", main: true };
+    const devtools = await silentDevtools({ crashOn, answers: { "Runtime.evaluate": { result: { value: rendered } } } });
+    const out = mkdtempSync(join(tmpdir(), "features-out-"));
+    try {
+      const report = await runFeatureChecks({ cdpPort: devtools.port, platform: "macos", out, only: ["settings.page"], timeoutSeconds: 5 });
+      assert.equal(report.ok, false);
+      assert.equal(report.results[0].detail, "chrome://settings renderer crashed");
+      assert.equal(report.results[0].symptom, crashOn === "Inspector.enable" ? null : "renderer-crashed");
+      assert.equal(devtools.seen.filter((method) => method === "Target.createTarget").length, 1);
+    } finally {
+      await devtools.close();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+}
 
 test("a connected DevTools page that stops answering Runtime.evaluate can't hold a probe past the shared deadline", async () => {
   const devtools = await silentDevtools();
@@ -908,6 +1137,99 @@ test("a connected DevTools page that stops answering Runtime.evaluate can't hold
     rmSync(out, { recursive: true, force: true });
   }
 });
+
+const opened = (seen) => seen.filter((method) => method === "Target.createTarget").length;
+const shot = { "Page.captureScreenshot": { data: "" } };
+
+test("only a WebUI page that hasn't finished loading or shown an error page counts as still loading", () => {
+  assert.equal(stillLoading({ readyState: "interactive" }), true);
+  assert.equal(stillLoading({ readyState: "loading", errorPage: false }), true);
+  assert.equal(stillLoading({ readyState: "complete" }), false);
+  assert.equal(stillLoading({ readyState: "interactive", errorPage: true }), false);
+  assert.equal(stillLoading(undefined), false);
+});
+
+test("a WebUI page still loading when its wait ends is opened again within the shared deadline", async () => {
+  const rendered = { url: "chrome://settings/", readyState: "complete", main: true };
+  const loading = { url: "chrome://settings/", readyState: "interactive", main: false };
+  const devtools = await silentDevtools({ answers: { ...shot, "Runtime.evaluate": (seen) => ({ result: { value: opened(seen) > 1 ? rendered : loading } }) } });
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  try {
+    const verdict = await checkSettingsPage({ cdpPort: devtools.port, out, deadline: Date.now() + 8000, attemptMs: 400, retryMs: 50 });
+    assert.equal(verdict.ok, true, verdict.detail);
+    assert.equal(opened(devtools.seen), 2);
+  } finally {
+    await devtools.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("a WebUI page that never finishes loading fails at the shared deadline as still loading", { timeout: 10_000 }, async (t) => {
+  const loading = { url: "chrome://settings/", readyState: "interactive", main: false };
+  let now = Date.now();
+  const elapsedPerAttempt = 10_000;
+  const deadline = now + 2 * elapsedPerAttempt;
+  t.mock.method(Date, "now", () => now);
+  const devtools = await silentDevtools({
+    answers: {
+      ...shot,
+      "Runtime.evaluate": { result: { value: loading } },
+      "Target.closeTarget": () => {
+        now += elapsedPerAttempt;
+        return { success: true };
+      },
+    },
+  });
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  try {
+    const verdict = await checkSettingsPage({ cdpPort: devtools.port, out, deadline, attemptMs: 200, retryMs: 0 });
+    assert.deepEqual([verdict.ok, verdict.detail], [false, "url chrome://settings/, readyState interactive, settings-main missing"]);
+    assert.equal(opened(devtools.seen), 2);
+    assert.equal(now, deadline);
+  } finally {
+    await devtools.close();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+for (const [label, page, check] of [
+  ["a loaded Settings page without settings-main", { url: "chrome://settings/", readyState: "complete", main: false }, checkSettingsPage],
+  ["an extensions error page", { url: "chrome-error://chromewebdata/", readyState: "interactive", manager: false, errorPage: true }, checkExtensionsPage],
+  ["a Settings error page", { url: "chrome-error://chromewebdata/", readyState: "interactive", main: false, errorPage: true }, checkSettingsPage],
+]) {
+  test(`${label} fails at once instead of being opened again`, async () => {
+    const devtools = await silentDevtools({ answers: { ...shot, "Runtime.evaluate": { result: { value: page } } } });
+    const out = mkdtempSync(join(tmpdir(), "features-out-"));
+    try {
+      const verdict = await check({ cdpPort: devtools.port, out, deadline: Date.now() + 8000, attemptMs: 300, retryMs: 50 });
+      assert.deepEqual([verdict.ok, verdict.final], [false, true]);
+      assert.equal(opened(devtools.seen), 1);
+    } finally {
+      await devtools.close();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const [label, page, check] of [
+  ["a Settings error page", { url: "chrome-error://chromewebdata/", readyState: "interactive", main: false, errorPage: true }, checkSettingsPage],
+  ["an extensions error page", { url: "chrome-error://chromewebdata/", readyState: "interactive", manager: false, errorPage: true }, checkExtensionsPage],
+]) {
+  test(`${label} ends its wait on the first probe instead of polling until the attempt times out`, async () => {
+    const devtools = await silentDevtools({ answers: { ...shot, "Runtime.evaluate": { result: { value: page } } } });
+    const out = mkdtempSync(join(tmpdir(), "features-out-"));
+    const started = Date.now();
+    try {
+      const verdict = await check({ cdpPort: devtools.port, out, deadline: started + 30_000, attemptMs: 20_000, retryMs: 50 });
+      assert.deepEqual([verdict.ok, verdict.final], [false, true]);
+      assert.equal(devtools.seen.filter((method) => method === "Runtime.evaluate").length, 1);
+      assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+    } finally {
+      await devtools.close();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+}
 
 test("the extensions page probe ends at the shared deadline with no extra floor", async () => {
   const out = mkdtempSync(join(tmpdir(), "features-out-"));

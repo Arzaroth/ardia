@@ -47,8 +47,15 @@ impl Clock {
         name: &'static str,
         delay: Duration,
     ) -> impl Future<Output = Result<(), oneshot::Canceled>> + 'static {
+        self.sleep_until(name, self.now() + delay)
+    }
+
+    pub(crate) fn sleep_until(
+        &self,
+        name: &'static str,
+        due: Instant,
+    ) -> impl Future<Output = Result<(), oneshot::Canceled>> + 'static {
         let clock = self.clone();
-        let due = clock.now() + delay;
         let mut timer: Option<oneshot::Receiver<()>> = None;
         std::future::poll_fn(move |cx| {
             loop {

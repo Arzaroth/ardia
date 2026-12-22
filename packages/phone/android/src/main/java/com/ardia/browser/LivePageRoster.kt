@@ -33,6 +33,15 @@ class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> Pa
         trim(keeping = id)
     }
 
+    fun prime(id: String) {
+        val page = pages[id] ?: return
+        if (page.isLive) return
+        val recent = mostRecent
+        if (id !in recency) recency.add((recency.size - 1).coerceAtLeast(0), id)
+        page.makeLive()
+        trim(keeping = recent ?: id)
+    }
+
     fun remove(id: String): P? {
         recency.remove(id)
         val page = pages.remove(id) ?: return null

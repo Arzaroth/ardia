@@ -19,6 +19,7 @@ work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-delta-test.XXXXXX")" && pwd -P)"
 server=""
 cleanup() {
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
+  ardia_ls_forget "$work"
   rm -rf "$work"
 }
 trap cleanup EXIT

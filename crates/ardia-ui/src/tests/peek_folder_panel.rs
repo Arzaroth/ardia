@@ -1,43 +1,19 @@
 use std::time::Duration;
 
-use ardia_state::{Action, GroupId, TabId};
+use ardia_state::{GroupId, TabId};
 use gpui::{Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
 use super::nested_fold::set_folded;
-use super::support::Browser;
+use super::support::{Browser, SteppedClock, peeking};
 use crate::sidebar::group_list::{group_panel_key, group_panel_query};
 use crate::sidebar::hover_card::shown_tab;
-
-struct HandClock;
-
-impl HandClock {
-    fn start() -> HandClock {
-        crate::sidebar::motion_clock::step_by_hand();
-        HandClock
-    }
-}
-
-impl Drop for HandClock {
-    fn drop(&mut self) {
-        crate::sidebar::motion_clock::run_freely();
-    }
-}
 
 struct PeekedFolder {
     browser: Browser,
     group: GroupId,
     tabs: Vec<TabId>,
     outside: TabId,
-    _clock: HandClock,
-}
-
-fn peeking(browser: &Browser) -> bool {
-    browser
-        .state()
-        .window(browser.window.as_str())
-        .expect("window")
-        .chrome
-        .sidebar_peeking
+    _clock: SteppedClock,
 }
 
 fn frames(visual: &mut VisualTestContext, count: usize) {
@@ -60,28 +36,18 @@ fn glide(visual: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>)
 
 impl PeekedFolder {
     fn open(cx: &mut TestAppContext, side: &str) -> PeekedFolder {
-        let clock = HandClock::start();
+        let clock = SteppedClock::start();
         let browser = Browser::open(cx);
-        browser.act(
+        browser.patch(
             cx,
-            Action::UpdateSettings {
-                patch: ardia_state::settings::SettingsPatch::new().set("sidebarSide", side),
-                from_sync: false,
-            },
+            ardia_state::settings::SettingsPatch::new().set("sidebarSide", side),
         );
         let tabs: Vec<TabId> = ["https://alpha.test/", "https://beta.test/"]
             .iter()
             .map(|url| browser.new_tab(cx, url))
             .collect();
         let outside = browser.new_tab(cx, "https://outside.test/");
-        browser.act(
-            cx,
-            Action::GroupTabs {
-                tabs: tabs.clone(),
-                name: "Folded".into(),
-                pinned: false,
-            },
-        );
+        browser.group_tabs(cx, tabs.clone(), "Folded", false);
         browser.redraw(cx);
         let group = browser
             .state()
@@ -93,10 +59,7 @@ impl PeekedFolder {
         set_folded(&browser, cx, &group, true);
         browser.settle_rows(cx);
         browser.keys(cx, "cmd-s");
-        browser
-            .handle
-            .update(cx, |view, _, _| view.dock.snap(0.0))
-            .expect("open");
+        browser.update(cx, |view, _, _| view.snap_dock(0.0));
         browser.redraw(cx);
         PeekedFolder {
             browser,
@@ -108,7 +71,7 @@ impl PeekedFolder {
     }
 
     fn visual(&self, cx: &mut TestAppContext) -> VisualTestContext {
-        VisualTestContext::from_window(self.browser.handle.into(), cx)
+        self.browser.visual(cx)
     }
 
     fn trailing(&self) -> bool {
@@ -116,7 +79,7 @@ impl PeekedFolder {
     }
 
     fn peek_with_pointer(&self, cx: &mut TestAppContext) -> VisualTestContext {
-        let page = self.browser.bounds(cx, "page").expect("the page");
+        let page = self.browser.drawn(cx, "page");
         let mut visual = self.visual(cx);
         let width = visual.update(|window, _| window.viewport_size().width);
         let edge_x = if self.trailing() {
@@ -129,14 +92,11 @@ impl PeekedFolder {
         visual.simulate_mouse_move(point(edge_x, page.center().y), None, Modifiers::none());
         visual.run_until_parked();
         assert!(peeking(&self.browser), "the pointer at the edge peeks");
-        self.browser
-            .handle
-            .update(cx, |view, window, cx| {
-                view.peek.snap(1.0);
-                window.refresh();
-                cx.notify();
-            })
-            .expect("open");
+        self.browser.update(cx, |view, window, cx| {
+            view.peek.snap(1.0);
+            window.refresh();
+            cx.notify();
+        });
         self.browser.redraw(cx);
         let mut visual = self.visual(cx);
         frames(&mut visual, 40);
@@ -219,7 +179,7 @@ fn onto_the_panel_keeps_both_open(cx: &mut TestAppContext, side: &str) {
     let mut visual = folder.peek_with_pointer(cx);
     let far = rest_on_the_panel(&folder, &mut visual, side);
 
-    let page = folder.browser.bounds(cx, "page").expect("the page");
+    let page = folder.browser.drawn(cx, "page");
     glide(&mut visual, far, page.center());
     frames(&mut visual, 60);
     assert!(
@@ -310,7 +270,7 @@ fn onto_the_tab_card_keeps_both_open(cx: &mut TestAppContext, side: &str) {
         "{side}: the tab's card stays up while the pointer rests on it"
     );
 
-    let page = folder.browser.bounds(cx, "page").expect("the page");
+    let page = folder.browser.drawn(cx, "page");
     let mut visual = folder.visual(cx);
     glide(&mut visual, far, page.center());
     frames(&mut visual, 60);

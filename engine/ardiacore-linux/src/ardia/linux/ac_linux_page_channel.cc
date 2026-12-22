@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "ardia/core/ac_content_hooks.h"
+#include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "ardia/linux/ac_linux_autoplay.h"
 #include "ardia/linux/ac_linux_page_evaluation.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
@@ -18,6 +19,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -346,7 +348,8 @@ void LinuxPageChannel::Post(const std::string& kind, const std::string& json) {
   content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
   if (!LinuxPageMessageEnvelopeFits(kind, json)) return;
   const auto type = LinuxPageMessageKindOf(kind);
-  if (!type || (!hooks_ && *type != LinuxPageMessageKind::kNowPlaying)) return;
+  if (!type || (!hooks_ && *type != LinuxPageMessageKind::kNowPlaying &&
+                *type != LinuxPageMessageKind::kFaviconLinks)) return;
   const LinuxPageSender sender{frame.IsInPrimaryMainFrame(), frame.GetPage().IsPrimary(),
                                frame.IsActive() && frame.IsRenderFrameLive() && Scriptable(&frame)};
   if (!LinuxPageSenderAccepted(*type, sender)) return;
@@ -397,6 +400,15 @@ void LinuxPageChannel::Accept(content::RenderFrameHost& frame, LinuxPageMessage 
       return new_tab_links_.Note(*message.data.GetDict().FindString("url"), Now());
     case LinuxPageMessageKind::kNowPlaying:
       return NoteVideo(frame, message.data);
+    case LinuxPageMessageKind::kFaviconLinks: {
+      if (auto* tab = ardia::desktop::DesktopTabObserver::FromWebContents(&GetWebContents())) {
+        tab->Send("favicon", std::move(message.data).TakeDict());
+      } else if (hooks_) {
+        auto emit = hooks_->emit;
+        emit.Run("favicon", std::move(message.data));
+      }
+      return;
+    }
     case LinuxPageMessageKind::kTheme: {
       std::optional<LinuxTheme::Sample> sample;
       if (const base::DictValue* dict = message.data.GetIfDict())
@@ -499,6 +511,19 @@ void LinuxPageChannel::RenderFrameCreated(content::RenderFrameHost* frame) {
 
 void LinuxPageChannel::RenderFrameHostChanged(content::RenderFrameHost* old_host, content::RenderFrameHost* new_host) {
   if (new_host) Watch(new_host->GetRenderWidgetHost());
+}
+
+void LinuxPageChannel::DidFinishNavigation(content::NavigationHandle* handle) {
+  if (!hooks_ || !handle || !handle->HasCommitted() || handle->IsSameDocument() ||
+      handle->IsInPrimaryMainFrame()) {
+    return;
+  }
+  content::RenderFrameHost* frame = handle->GetRenderFrameHost();
+  if (!frame || !frame->GetPage().IsPrimary()) return;
+  if (LinuxAutoplayBlocked(frame->GetOutermostMainFrame()->GetLastCommittedURL(),
+                           frame->GetBrowserContext())) {
+    Greet(*frame);
+  }
 }
 
 void LinuxPageChannel::PrimaryPageChanged(content::Page& page) {

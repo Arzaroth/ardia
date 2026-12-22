@@ -234,8 +234,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     older version was dropped (the native reader required the running binary's UUID, JS the running version), so a
     crash found at the first launch after an update never arrived. Crash reports are now read 1 s after an unclean
     launch (5 s otherwise) and again every hour, and the queue goes out 2 s after an unclean launch.
-  - `app_launched` adds, every launch: `chip`, `gpu`, `memory_gb`, `displays`, `max_scale`, `hw_decode_av1`,
-    `hw_decode_vp9`, `hw_decode_hevc`, `hw_decode_h264` (VideoToolbox's `VTIsHardwareDecodeSupported`). After an
+  - `app_launched` adds, every launch: `chip`, `gpu`, `memory_gb`, `displays`, `max_scale`. After an
     unclean session it adds that session's last context as `prev_*` (the `ctx_*` names) and `rebooted_since` (the Mac
     restarted since that session started).
   - `page_process_gone` (a page's renderer stopped: `reason` `crashed`, `killed`, `oom`, `launchFailed`, `integrity`,
@@ -256,7 +255,10 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     Ardia's engine stayed; `unusable`: its address couldn't be used), `changed` (Ardia's engine changed) and `offered`
     (you had chosen an engine yourself, so Ardia kept it and the done screen offered the source's instead). Never
     which engine, its name or its address. `usage_counts.import_search_engine_offers_taken` counts presses of that
-    offer's Use … for Search button. `usage_counts.onboarding_preset_kept_imports` counts onboarding's Continue
+    offer's Use … for Search button; `usage_counts.import_search_engine_offers_renamed` counts the presses that gave
+    the engine a free shortcut (`-2` and up) because a site search or another engine had its own, and
+    `usage_counts.import_search_engine_offers_failed` the presses that couldn't add it (the notice then points to
+    Settings › Profiles). `usage_counts.onboarding_preset_kept_imports` counts onboarding's Continue
     on the browser step leaving out the preset's search engine because an import had already brought one.
   - `tab_presses` (hourly and at quit, when there were any): `presses` on sidebar rows, pinned tiles and top-strip
     chips, `down_switches` (the press switched to the tab on mouse down), `clicks` (the press opened the tab),

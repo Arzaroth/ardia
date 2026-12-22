@@ -59,12 +59,22 @@ impl Manager {
 
     pub fn settle_safe_mode(self: &Arc<Self>) {
         let _serial = self.lifecycle.lock();
-        let Some(wish) = self.safe_mode_wish.lock().take() else {
-            return;
+        let (wish, published) = {
+            let mut slot = self.safe_mode_wish.lock();
+            let Some(wish) = slot.take() else {
+                return;
+            };
+            let published = match wish {
+                SafeModeWish::Enter(reason) => self.publish_safe_mode(reason),
+                SafeModeWish::Exit => false,
+            };
+            (wish, published)
         };
         match wish {
             SafeModeWish::Enter(reason) => {
-                self.enter_locked(reason);
+                if published {
+                    self.pause_for_safe_mode(reason);
+                }
             }
             SafeModeWish::Exit => {
                 if let Err(problem) = self.exit_locked() {
@@ -74,20 +84,53 @@ impl Manager {
         }
     }
 
-    fn enter_locked(self: &Arc<Self>, reason: SafeModeReason) -> bool {
-        {
-            let mut on = self.safe_mode.lock();
-            if on.is_some() {
-                return false;
-            }
-            *on = Some(reason);
+    pub fn commands_paused(&self) -> bool {
+        let wish = self.safe_mode_wish.lock();
+        matches!(*wish, Some(SafeModeWish::Enter(_))) || self.safe_mode.lock().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_safe_mode(&self) -> parking_lot::MutexGuard<'_, Option<SafeModeReason>> {
+        self.safe_mode.lock()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wish_safe_mode(&self, wish: SafeModeWish) {
+        *self.safe_mode_wish.lock() = Some(wish);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peek_safe_mode_wish(&self) -> Option<Option<SafeModeWish>> {
+        self.safe_mode_wish.try_lock().map(|wish| *wish)
+    }
+
+    fn publish_safe_mode(&self, reason: SafeModeReason) -> bool {
+        let mut on = self.safe_mode.lock();
+        if on.is_some() {
+            return false;
         }
+        *on = Some(reason);
+        true
+    }
+
+    fn enter_locked(self: &Arc<Self>, reason: SafeModeReason) -> bool {
+        if !self.publish_safe_mode(reason) {
+            return false;
+        }
+        self.pause_for_safe_mode(reason);
+        true
+    }
+
+    fn pause_for_safe_mode(self: &Arc<Self>, reason: SafeModeReason) {
         self.ui.send(UiOp::SafeMode { on: true });
         let paused = self
             .ids()
             .iter()
             .filter(|id| self.stop_locked(id, false))
             .count();
+        for entry in self.plugins.lock().values_mut() {
+            entry.failure = None;
+        }
         self.pillar_shared.set_safe(true);
         self.refresh_hot();
         ardia_telemetry::counts::count(counted(reason));
@@ -95,7 +138,6 @@ impl Manager {
         log::warn!(target: "ardia_app::plugins::v3", "Safe Mode is on ({}): paused {paused} plugin(s)", reason.as_str());
         self.env.toast("Plugins are paused", reason.banner());
         self.env.changed();
-        true
     }
 
     fn exit_locked(self: &Arc<Self>) -> Result<usize, String> {
@@ -178,7 +220,7 @@ impl Manager {
                     let grants = book.get(id)?;
                     let enabled = match &entry.found.manifest {
                         Ok(manifest) => super::super::grants::effective(manifest, grants).enabled,
-                        Err(_) => grants.enabled,
+                        Err(_) => grants.is_enabled(),
                     };
                     enabled.then(|| Tracked {
                         id: id.clone(),
@@ -225,7 +267,7 @@ impl Manager {
             .map(|(id, entry)| Inspected {
                 id: id.clone(),
                 manifest: entry.found.manifest.as_ref().ok().cloned(),
-                problems: entry.problems.clone(),
+                problems: entry.problems(),
                 ctx: entry
                     .running
                     .as_ref()

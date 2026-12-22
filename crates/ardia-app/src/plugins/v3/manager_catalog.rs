@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ardia_shell::HostModule;
 use ardia_ui::host::{LinkedProgram, OfficialPlugin, OfficialPluginState, PluginDetail};
-use ardia_ui::plugins::disclosure::AccessToggle;
-use ardia_ui::plugins::model::{PluginPrograms, ProgramsStatus, RemovalIdentity};
+use ardia_ui::plugins::model::{PluginPrograms, PluginRemoval, ProgramsStatus, RemovalIdentity};
+use sha2::{Digest, Sha256};
 
 use super::super::host::{self, PluginCtx};
 use super::super::manifest::ManifestV3;
@@ -202,10 +202,7 @@ impl Manager {
             .into_iter()
             .filter(|entry| entry.v3)
             .map(|entry| entry.name)
-            .filter(|name| {
-                self.awaiting_v3_upgrade(name)
-                    && migrate::legacy_enabled(&self.config.data_dir, name)
-            })
+            .filter(|name| self.awaiting_v3_upgrade(name))
             .collect()
     }
 
@@ -231,6 +228,7 @@ impl Manager {
     }
 
     pub fn notify_changed(&self) {
+        self.recheck_officials();
         self.env.changed();
     }
 
@@ -254,19 +252,6 @@ impl Manager {
                 verified_at: std::time::Instant::now(),
             },
         );
-    }
-
-    pub(super) fn warm_intact_cache(&self) {
-        self.warm_intact_cache_except(&BTreeSet::new());
-    }
-
-    pub(super) fn warm_intact_cache_except(&self, verified_by_launch: &BTreeSet<String>) {
-        let receipts = official::read_receipts(&self.config.data_dir);
-        for (name, receipt) in &receipts {
-            if !verified_by_launch.contains(name) {
-                let _ = self.intact_cached(name, receipt);
-            }
-        }
     }
 
     pub(super) fn intact_verified(&self, name: &str, receipt: &Receipt) -> bool {
@@ -355,27 +340,22 @@ impl Manager {
     }
 
     fn show_officials_with_catalog(&self, catalog: &[PinEntry], shown: &mut [OfficialPlugin]) {
-        let receipts = official::read_receipts(&self.config.data_dir);
+        let seen = self.shown.seen();
         for plugin in shown {
-            let entry = official::entry(catalog, &plugin.name);
-            let newest = entry.map(|entry| entry.version.clone());
-            match receipts.get(&plugin.name) {
-                Some(receipt) if self.intact_cached(&plugin.name, receipt) => {
+            let newest = official::entry(catalog, &plugin.name).map(|entry| entry.version.clone());
+            match seen.receipts.get(&plugin.name) {
+                Some(receipt) if !seen.damaged.contains(&plugin.name) => {
                     plugin.state = OfficialPluginState::Installed;
                     plugin.version = Some(receipt.version.clone()).filter(|v| !v.is_empty());
-                    plugin.update =
-                        newest.filter(|_| !official::up_to_date(catalog, &receipts, &plugin.name));
+                    plugin.update = newest
+                        .filter(|_| !official::up_to_date(catalog, &seen.receipts, &plugin.name));
                 }
                 Some(_) => {
                     plugin.state = OfficialPluginState::Available;
                     plugin.version = None;
                     plugin.update = None;
                 }
-                None if entry.is_some_and(|entry| entry.v3)
-                    && migrate::legacy_installed(&self.config.data_dir, &plugin.name) =>
-                {
-                    plugin.update = newest;
-                }
+                None if seen.legacy.contains(&plugin.name) => plugin.update = newest,
                 None => {}
             }
         }
@@ -403,6 +383,23 @@ impl Manager {
 
     pub fn official_detail(&self, name: &str) -> Option<PluginDetail> {
         let receipt = self.official_receipt(name)?;
+        Some(self.official_page(name, self.intact_cached(name, &receipt)))
+    }
+
+    pub fn shows_official(&self, name: &str) -> bool {
+        self.shown.seen().receipts.contains_key(name)
+    }
+
+    pub fn shown_detail(&self, name: &str) -> Option<PluginDetail> {
+        let seen = self.shown.seen();
+        if seen.receipts.contains_key(name) {
+            Some(self.official_page(name, !seen.damaged.contains(name)))
+        } else {
+            self.user_page(name)
+        }
+    }
+
+    fn official_page(&self, name: &str, intact: bool) -> PluginDetail {
         let manifest = self.manifest(name);
         let running = self.is_running(name);
         let enabled = self
@@ -412,12 +409,18 @@ impl Manager {
             .plugins
             .lock()
             .get(name)
-            .map(|entry| entry.problems.clone())
+            .map(super::Entry::problems)
             .unwrap_or_default();
-        if !self.intact_cached(name, &receipt) && !problems.iter().any(|p| p == TAMPERED_OFFICIAL) {
+        if !intact && !problems.iter().any(|p| p == TAMPERED_OFFICIAL) {
             problems.push(TAMPERED_OFFICIAL.to_owned());
         }
-        Some(PluginDetail {
+        if !running
+            && (self.refuses_in_safe_mode() || problems.is_empty())
+            && let Some(reason) = self.start_problem(name)
+        {
+            problems.insert(0, reason.to_owned());
+        }
+        PluginDetail {
             name: name.to_owned(),
             title: manifest
                 .as_ref()
@@ -436,9 +439,7 @@ impl Manager {
             ignores_user_folder: false,
             active: running,
             enabled,
-            needs_review: manifest
-                .as_ref()
-                .is_some_and(|m| super::super::grants::needs_review(m, self.book.lock().get(name))),
+            needs_review: false,
             status: running.then(|| "Running".to_owned()),
             program: None,
             programs: manifest
@@ -452,13 +453,164 @@ impl Manager {
                 })
                 .unwrap_or_default(),
             full_control: false,
-            consent: Vec::new(),
+            consent: manifest
+                .as_ref()
+                .map(|m| {
+                    super::super::grants::what_it_gets(m, name == super::super::CONTROL_PLUGIN)
+                })
+                .unwrap_or_default(),
             problems,
             password_manager: false,
             plugins_folder: self.official_root().display().to_string(),
             unsaved: false,
             auto_update: None,
+            removable: true,
+            access_hash: manifest
+                .as_ref()
+                .map(|m| m.capability_hash())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn user_plugin_ids(&self) -> Vec<String> {
+        let seen = self.shown.seen();
+        self.ids()
+            .into_iter()
+            .filter(|id| !seen.receipts.contains_key(id))
+            .collect()
+    }
+
+    pub fn user_detail(&self, id: &str) -> Option<PluginDetail> {
+        if self.owns_official(id) {
+            return None;
+        }
+        self.user_page(id)
+    }
+
+    fn user_page(&self, id: &str) -> Option<PluginDetail> {
+        let (found, running, problems) = {
+            let plugins = self.plugins.lock();
+            let entry = plugins.get(id)?;
+            (
+                entry.found.clone(),
+                entry.running.is_some(),
+                entry.problems(),
+            )
+        };
+        let manifest = found.manifest.as_ref().ok();
+        let grants = self.book.lock().get(id).cloned();
+        let enabled = manifest
+            .zip(grants.as_ref())
+            .is_some_and(|(m, g)| super::super::grants::effective(m, g).enabled);
+        Some(PluginDetail {
+            name: id.to_owned(),
+            title: manifest.map_or_else(|| id.to_owned(), |m| m.name.clone()),
+            version: manifest
+                .map(|m| m.version.clone())
+                .filter(|v| !v.is_empty()),
+            description: manifest.map(|m| m.description.clone()).unwrap_or_default(),
+            icon: None,
+            loads: manifest.is_some(),
+            official: false,
+            ignores_user_folder: false,
+            active: running,
+            enabled,
+            needs_review: false,
+            status: running.then(|| "Running".to_owned()),
+            program: None,
+            programs: manifest
+                .map(|m| {
+                    m.contributions
+                        .programs
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            full_control: manifest.is_some_and(|m| {
+                m.capabilities
+                    .has(super::super::capabilities::Capability::FullAccess)
+            }),
+            consent: manifest
+                .map(|m| super::super::grants::what_it_gets(m, false))
+                .unwrap_or_default(),
+            problems,
+            password_manager: false,
+            plugins_folder: self.official_root().display().to_string(),
+            unsaved: false,
+            auto_update: None,
+            removable: found.source == super::super::discovery::Source::Installed,
+            access_hash: manifest.map(|m| m.capability_hash()).unwrap_or_default(),
         })
+    }
+
+    pub fn user_removal_identity(&self, id: &str) -> Option<RemovalIdentity> {
+        let hash = self
+            .manifest(id)
+            .map(|manifest| manifest.capability_hash())
+            .unwrap_or_default();
+        self.user_removal_identity_with(id, &hash)
+    }
+
+    fn user_removal_identity_on_disk(&self, id: &str) -> Option<RemovalIdentity> {
+        let dir = self.folder(id)?;
+        let hash = super::super::discovery::load(&dir, id)
+            .and_then(Result::ok)
+            .map(|manifest| manifest.capability_hash())
+            .unwrap_or_default();
+        self.user_removal_identity_with(id, &hash)
+    }
+
+    fn user_removal_identity_with(&self, id: &str, hash: &str) -> Option<RemovalIdentity> {
+        let detail = self.user_detail(id).filter(|detail| detail.removable)?;
+        let written = self
+            .folder(id)
+            .and_then(|dir| super::super::discovery::read_manifest_text(&dir))
+            .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
+            .unwrap_or_default();
+        Some(RemovalIdentity {
+            official: false,
+            folder_id: format!("v3:user:{}:{hash}:{written}", detail.name),
+        })
+    }
+
+    pub fn remove_confirmed_user(&self, id: &str, confirmed: &RemovalIdentity) -> PluginRemoval {
+        let _serial = self.lifecycle.lock();
+        if self.user_removal_identity_on_disk(id).as_ref() != Some(confirmed) {
+            return PluginRemoval {
+                removed: false,
+                reason: Some("It changed while you were deciding. Try again.".into()),
+            };
+        }
+        match self.uninstall_locked(id) {
+            Ok(()) => PluginRemoval {
+                removed: true,
+                reason: None,
+            },
+            Err(problem) => PluginRemoval {
+                removed: !self.ids().iter().any(|known| known == id),
+                reason: Some(problem),
+            },
+        }
+    }
+
+    pub fn turn_on_installed_official(
+        self: &Arc<Self>,
+        name: &str,
+        reviewed: Option<&str>,
+    ) -> bool {
+        let reason = match self.official_receipt(name) {
+            None => Some(official::NOT_OURS),
+            Some(receipt) if !self.intact_cached(name, &receipt) => Some(TAMPERED_OFFICIAL),
+            Some(_) if self.refuses_in_safe_mode() => Some(super::super::safe_mode::SAFE_MODE_ON),
+            Some(_) => None,
+        };
+        if let Some(reason) = reason {
+            log::warn!(target: "ardia_app::plugins::v3", "{name} didn't turn on: {reason}");
+            self.recheck_officials();
+            return false;
+        }
+        self.turn_on_with_access(name, reviewed)
     }
 
     pub fn linked_programs(&self, name: &str) -> Vec<LinkedProgram> {
@@ -519,19 +671,6 @@ impl Manager {
         let result = self.programs.relink(id).map(|_| ());
         self.env.changed();
         result
-    }
-
-    pub fn turn_on_approved(self: &Arc<Self>, id: &str) -> bool {
-        let Some(manifest) = self.manifest(id) else {
-            return false;
-        };
-        let hash = manifest.capability_hash();
-        let approved = self
-            .book
-            .lock()
-            .get(id)
-            .is_some_and(|grants| grants.approved == hash);
-        approved && self.set_toggle(id, AccessToggle::Enabled, true, &hash)
     }
 
     pub(super) fn unlink_programs(&self, id: &str, uninstalled: bool) {

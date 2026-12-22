@@ -15,10 +15,10 @@ const demoSrc = `${base}/demo/?embed`;
       <Plate hour="morning" sun={{ x: 0.84, y: 0.16 }} still class="showcase-plate">
         <div class="demo" data-demo style={`--demo-ratio: ${windowShot.width} / ${windowShot.height}`}>
           <p class="label demo-cue">
-            <span>Not a screenshot.</span>
+            <span>Try the sidebar.</span>
             <span class="demo-cue-swap">
-              <span class="demo-nudge"><span class="go-on">Go on, </span><span class="by-pointer">click</span><span class="by-touch">tap</span> a tab</span>
-              <span class="demo-told" aria-hidden="true">Told you.</span>
+              <span class="demo-nudge"><span class="by-pointer">Click</span><span class="by-touch">Tap</span> a tab</span>
+              <span class="demo-told" aria-hidden="true">Try Split View.</span>
             </span>
           </p>
           <div class="demo-poster" data-demo-poster>
@@ -27,41 +27,26 @@ const demoSrc = `${base}/demo/?embed`;
               alt="Ardia in light mode with pinned tiles and tabs in the sidebar and Wikipedia open on the right."
               sizes="(max-width: 1440px) 88vw, 1240px"
             />
-            <button type="button" class="btn demo-play" data-demo-play hidden aria-label="Play Ardia walkthrough video">
-              Watch walkthrough
-            </button>
           </div>
           <div class="demo-stage" data-demo-stage>
             <iframe
               class="demo-frame"
               src={fullPage ? demoSrc : undefined}
               data-src={fullPage ? undefined : demoSrc}
-              title="Ardia, live: try the sidebar, split view and the command bar"
+              title="Interactive Ardia demo with tabs, Split View and the command bar"
               allow="clipboard-write; fullscreen"
               loading={fullPage ? "eager" : "lazy"}></iframe>
           </div>
-          <video
-            class="demo-video"
-            data-demo-video
-            data-src={`${base}/release-videos/dia-look.mp4`}
-            poster={`${base}/release-videos/dia-look.jpg`}
-            controls
-            playsinline
-            preload="none"
-            hidden
-            aria-label="Ardia walkthrough showing the sidebar, split view, and command bar"
-          />
         </div>
       </Plate>
       <div class="demo-controls" data-demo-controls hidden>
         <div class="demo-actions">
-          <a class="btn demo-action" href={`${base}/demo/`} data-liquid-glass="light">Open full screen</a>
-          <button type="button" class="btn demo-action" data-demo-video-toggle data-liquid-glass="light">Watch walkthrough</button>
+          <a class="btn demo-action" href={`${base}/demo/`} data-frost="paper">Open full screen</a>
         </div>
       </div>
     </figure>
     <aside class="band" aria-label="Download" data-download-band hidden>
-      <p class="band-line poster"><span data-band-lead>Done clicking around? </span><span>Get the app.</span></p>
+      <p class="band-line poster"><span data-band-lead>Keep your tabs close. </span><span>Get Ardia.</span></p>
       <DownloadButton location="office-band" />
     </aside>
   </div>
@@ -134,9 +119,6 @@ const demoSrc = `${base}/demo/?embed`;
   .demo[data-live] .demo-cue {
     visibility: visible;
   }
-  .demo[data-video] .demo-cue {
-    visibility: hidden;
-  }
   .demo-cue-swap {
     display: grid;
     color: var(--sun-pale);
@@ -165,17 +147,11 @@ const demoSrc = `${base}/demo/?embed`;
       display: none;
     }
   }
-  @media (max-width: 400px) {
-    .go-on {
-      display: none;
-    }
-  }
   .showcase :global(.showcase-plate) {
     padding-top: clamp(50px, 6.5%, 78px);
   }
   .demo-poster,
-  .demo-stage,
-  .demo-video {
+  .demo-stage {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -185,26 +161,6 @@ const demoSrc = `${base}/demo/?embed`;
     box-shadow:
       0 1px 2px rgb(22 19 15 / 0.14),
       0 22px 44px rgb(22 19 15 / 0.2);
-  }
-  .demo-video {
-    z-index: 4;
-    object-fit: cover;
-    background: #1b1a1f;
-  }
-  .demo-video[hidden],
-  .demo-play[hidden] {
-    display: none;
-  }
-  .demo-play {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 3;
-    --h: 46px;
-    padding: 0 22px;
-    cursor: pointer;
-    border: 0;
   }
   .demo-stage {
     z-index: 2;
@@ -218,10 +174,6 @@ const demoSrc = `${base}/demo/?embed`;
   }
   .demo[data-live] .demo-poster {
     visibility: hidden;
-  }
-  .demo[data-video] .demo-stage {
-    visibility: hidden;
-    pointer-events: none;
   }
   .demo-frame {
     display: block;
@@ -257,7 +209,6 @@ const demoSrc = `${base}/demo/?embed`;
   }
   .demo-action {
     --h: 44px;
-    --btn-bg: transparent;
     --btn-fg: var(--ink);
     --btn-wipe: color-mix(in srgb, var(--ink) 10%, transparent);
     box-shadow: inset 0 0 0 1.5px var(--ink);
@@ -265,10 +216,6 @@ const demoSrc = `${base}/demo/?embed`;
     cursor: pointer;
     border: 0;
     text-decoration: none;
-  }
-  .demo-action[data-lg-ready] {
-    --btn-bg: transparent;
-    box-shadow: 0 8px 22px rgb(22 19 15 / 0.14);
   }
   .demo-action:focus-visible {
     outline: 2px solid var(--accent);

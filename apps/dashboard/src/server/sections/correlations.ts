@@ -50,10 +50,10 @@ const METRIC_SQL: Record<CorrelationMetricId, MetricSql> = {
   new_tab_p95_ms: { events: ["perf_journeys"], expr: "toFloat64OrZero(LogAttributes['j2_typeable_p95'])", filter: "toFloat64OrZero(LogAttributes['j2_typeable_p95']) > 0 AND toFloat64OrZero(LogAttributes['j2_typeable_p95']) < 10000", agg: "median" },
   nav_fcp_p95_ms: { events: ["perf_journeys"], expr: "toFloat64OrZero(LogAttributes['j4_fcp_p95'])", filter: "toFloat64OrZero(LogAttributes['j4_fcp_p95']) > 0 AND toFloat64OrZero(LogAttributes['j4_fcp_p95']) < 30000", agg: "median" },
   session_minutes: { events: ["app_session_ended"], expr: "toFloat64OrZero(LogAttributes['duration_minutes'])", filter: "toFloat64OrZero(LogAttributes['duration_minutes']) > 0 AND toFloat64OrZero(LogAttributes['duration_minutes']) < 4320", agg: "median" },
-  freeze_ms: { events: ["app_freeze"], expr: "toFloat64OrZero(LogAttributes['freeze_ms'])", filter: "toFloat64OrZero(LogAttributes['freeze_ms']) > 0 AND toFloat64OrZero(LogAttributes['freeze_ms']) < 120000", agg: "median" },
+  freeze_ms: { events: ["app_freeze"], expr: "toFloat64OrZero(LogAttributes['freeze_ms'])", filter: "LogAttributes['freeze_ongoing'] != 'true' AND toFloat64OrZero(LogAttributes['freeze_ms']) > 0 AND toFloat64OrZero(LogAttributes['freeze_ms']) < 120000", agg: "median" },
   active_days: { events: APP_ACTIVITY_EVENTS, expr: "1", filter: "1", agg: "uniqDays" },
   crashes: { events: ["$exception"], expr: "1", filter: "LogAttributes['source'] = 'native_crash'", agg: "count" },
-  freezes: { events: ["app_freeze"], expr: "1", filter: "1", agg: "count" },
+  freezes: { events: ["app_freeze"], expr: "1", filter: "LogAttributes['freeze_ongoing'] != 'true'", agg: "count" },
   command_bar_opens: { events: ["command_bar_opened"], expr: "1", filter: "1", agg: "count" },
   split_views: { events: ["split_view_opened"], expr: "1", filter: "1", agg: "count" },
 };
@@ -447,7 +447,7 @@ async function fetchTimeSeries(metric: TimeSeriesMetricId, startMs: number, sign
       sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = '$exception' AND LogAttributes['source'] = 'native_crash' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "freezes":
-      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = 'app_freeze' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
+      sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = 'app_freeze' AND LogAttributes['freeze_ongoing'] != 'true' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;
       break;
     case "unclean_exits":
       sql = `SELECT ${otelDayBucket} AS d, count() FROM ${logs} WHERE Event = 'app_launched' AND LogAttributes['previous_session'] = 'unclean' AND ${OTEL_APP_SOURCE} AND ${span} GROUP BY d`;

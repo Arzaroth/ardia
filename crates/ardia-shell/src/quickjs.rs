@@ -277,7 +277,7 @@ impl Loader for ShellLoader {
 }
 
 pub struct QuickJsEngine {
-    runtime: Runtime,
+    _runtime: Runtime,
     context: Context,
     watchdog: Arc<Watchdog>,
     heap: Arc<HeapBudget>,
@@ -388,7 +388,7 @@ impl QuickJsEngine {
         let context =
             Context::full(&runtime).map_err(|error| ScriptError::internal(error.to_string()))?;
         let mut engine = Self {
-            runtime,
+            _runtime: runtime,
             context,
             watchdog,
             heap,
@@ -482,14 +482,6 @@ impl QuickJsEngine {
             Ok(())
         })?;
         Ok(engine)
-    }
-
-    pub fn memory_used(&self) -> usize {
-        usize::try_from(self.runtime.memory_usage().memory_used_size).unwrap_or(usize::MAX)
-    }
-
-    pub fn heap_bytes(&self) -> usize {
-        self.heap.used()
     }
 
     fn turn<R>(

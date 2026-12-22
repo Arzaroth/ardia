@@ -7,7 +7,7 @@ use ardia_state::omnibox::suggest::Suggestion;
 use ardia_state::windows::WindowKind;
 use gpui::TestAppContext;
 
-use super::support::Browser;
+use super::support::{AnyWindow, Browser, OpenWindow};
 use crate::mock::{HookAsk, HostCall, MockUiHost, SuggestionAsk};
 use crate::omnibox::PanelMsg;
 use crate::{OpenWindowTarget, UiHost, open_little_ardia_window};
@@ -207,15 +207,44 @@ fn a_private_window_never_looks_up_hook_providers(cx: &mut TestAppContext) {
             )
         })
         .expect("opens");
-    handle
-        .update(cx, |_, window, _| window.activate_window())
-        .expect("open");
+    handle.with_view(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
     cx.simulate_keystrokes(handle, &crate::tests::support::chord("cmd-l"));
     cx.simulate_input(handle, "abc");
     cx.run_until_parked();
     assert_eq!(host.hook_lookups(), 0);
     assert!(host.take_hook_asks().is_empty());
+}
+
+#[gpui::test]
+fn removing_a_suggestion_in_a_private_window_removes_it_from_the_original_history(
+    cx: &mut TestAppContext,
+) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+    let original = super::support::profile_of(&browser).incognito_original();
+    let seen = || {
+        browser
+            .state()
+            .history_of(&original)
+            .is_some_and(|history| !history.is_empty())
+    };
+    browser.act(
+        cx,
+        Action::RecordVisit {
+            profile: original.clone(),
+            url: "https://seen.example/".into(),
+            title: "Seen".into(),
+            favicon: None,
+        },
+    );
+    assert!(seen());
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "seen");
+    browser.redraw(cx);
+    crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
+    browser.click(cx, "suggestion-remove-0");
+    assert!(!seen());
 }
 
 #[gpui::test]
@@ -241,9 +270,7 @@ fn little_ardia_shows_global_hook_rows(cx: &mut TestAppContext) {
         .expect("little ardia opens")
         .downcast::<crate::little_ardia::LittleArdiaWindowView>()
         .expect("a little ardia window");
-    handle
-        .update(cx, |_, window, _| window.activate_window())
-        .expect("open");
+    handle.with_view(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
@@ -252,9 +279,7 @@ fn little_ardia_shows_global_hook_rows(cx: &mut TestAppContext) {
     let ask = ask_for(host.take_hook_asks(), "deck");
     let _ = ask.answer.send(vec![row("deck-row")]);
     cx.run_until_parked();
-    let titles = handle
-        .read_with(cx, |view, _| provider_titles(&view.panel().result.items))
-        .expect("open");
+    let titles = handle.read_view(cx, |view, _| provider_titles(&view.panel().result.items));
     assert_eq!(titles, ["deck-row"]);
 }
 
@@ -281,9 +306,7 @@ fn little_ardia_enter_waits_for_a_keyword_hooks_first_row(cx: &mut TestAppContex
         .expect("little ardia opens")
         .downcast::<crate::little_ardia::LittleArdiaWindowView>()
         .expect("a little ardia window");
-    handle
-        .update(cx, |_, window, _| window.activate_window())
-        .expect("open");
+    handle.with_view(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
@@ -291,9 +314,7 @@ fn little_ardia_enter_waits_for_a_keyword_hooks_first_row(cx: &mut TestAppContex
     cx.run_until_parked();
     cx.simulate_input(handle.into(), " ");
     cx.run_until_parked();
-    let scoped = handle
-        .read_with(cx, |view, _| view.panel().scope.as_ref().map(|s| s.kind))
-        .expect("open");
+    let scoped = handle.read_view(cx, |view, _| view.panel().scope.as_ref().map(|s| s.kind));
     assert_eq!(scoped, Some(ScopeKind::Provider));
     cx.simulate_input(handle.into(), "plan");
     cx.run_until_parked();
@@ -477,17 +498,14 @@ fn reply(cx: &mut TestAppContext, ask: SuggestionAsk, body: Option<&str>) {
     cx.run_until_parked();
 }
 
-fn answer_engine(browser: &Browser, cx: &mut TestAppContext, body: &str) {
+pub(super) fn answer_engine(browser: &Browser, cx: &mut TestAppContext, body: &str) {
     reply(cx, last_engine_ask(browser), Some(body));
 }
 
 fn hover_rows(browser: &Browser, cx: &mut TestAppContext, over: bool) {
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.panel_msg(PanelMsg::RowsHovered(over), window, cx)
-        })
-        .expect("the window is open");
+    browser.update(cx, |view, window, cx| {
+        view.panel_msg(PanelMsg::RowsHovered(over), window, cx)
+    });
     cx.run_until_parked();
 }
 
@@ -713,4 +731,85 @@ fn engine_suggestions_never_come_back_after_a_keyword_scope(cx: &mut TestAppCont
         rows(cx).is_empty(),
         "rows asked before the scope never come back after leaving it"
     );
+}
+
+const ATLAS: &str = "https://docs.example/reference";
+
+fn type_atlas_title_match(cx: &mut TestAppContext, prepare: impl FnOnce(&MockUiHost)) -> Browser {
+    let browser = Browser::open_with(cx, prepare);
+    let profile = browser.profile();
+    browser.act(
+        cx,
+        Action::RecordVisit {
+            profile,
+            url: ATLAS.into(),
+            title: "Atlas reference".into(),
+            favicon: None,
+        },
+    );
+    browser.keys(cx, "cmd-l");
+    for letter in ["a", "t", "l", "a", "s"] {
+        browser.typed(cx, letter);
+    }
+    browser.host.take_calls();
+    assert_eq!(
+        browser.view(cx, |view| view.panel.shown_completion().to_owned()),
+        "",
+        "a title match completes nothing inline"
+    );
+    assert_eq!(first_row_url(&browser, cx).as_deref(), Some(ATLAS));
+    browser
+}
+
+fn first_row_url(browser: &Browser, cx: &mut TestAppContext) -> Option<String> {
+    browser.view(cx, |view| {
+        let panel = &view.panel;
+        panel
+            .result
+            .items
+            .get(panel.selected_index())
+            .and_then(Suggestion::url)
+            .map(str::to_owned)
+    })
+}
+
+fn navigated_to(browser: &Browser) -> Option<String> {
+    browser
+        .host
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            HostCall::Navigate { input, .. } => Some(input),
+            _ => None,
+        })
+}
+
+#[gpui::test]
+fn a_late_engine_reply_keeps_a_title_match_as_the_enter_target(cx: &mut TestAppContext) {
+    let browser = type_atlas_title_match(cx, |_| {});
+    answer_engine(&browser, cx, r#"["atlas",["atlas obscura"]]"#);
+    assert_eq!(
+        browser.view(cx, |view| engine_rows(&view.panel.result.items)),
+        ["atlas obscura"]
+    );
+    assert_eq!(first_row_url(&browser, cx).as_deref(), Some(ATLAS));
+    browser.keys(cx, "enter");
+    assert_eq!(navigated_to(&browser).as_deref(), Some(ATLAS));
+}
+
+#[gpui::test]
+fn a_late_provider_reply_keeps_a_title_match_as_the_enter_target(cx: &mut TestAppContext) {
+    let browser = type_atlas_title_match(cx, |host| {
+        host.set_hook_providers(vec![hook("Notes", None, true)])
+    });
+    let ask = ask_for(browser.host.take_hook_asks(), "atlas");
+    let _ = ask.answer.send(vec![row("atlas-notes")]);
+    cx.run_until_parked();
+    assert_eq!(
+        browser.view(cx, |view| provider_titles(&view.panel.result.items)),
+        ["atlas-notes"]
+    );
+    assert_eq!(first_row_url(&browser, cx).as_deref(), Some(ATLAS));
+    browser.keys(cx, "enter");
+    assert_eq!(navigated_to(&browser).as_deref(), Some(ATLAS));
 }

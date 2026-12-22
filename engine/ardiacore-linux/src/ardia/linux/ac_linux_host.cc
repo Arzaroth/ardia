@@ -45,10 +45,10 @@
 #include "ardia/linux/ac_linux_credential_service.h"
 #include "ardia/linux/ac_linux_credentials.h"
 #include "ardia/linux/ac_linux_live_service.h"
-#include "ardia/linux/ac_linux_search_engines.h"
 #include "ardia/linux/ac_linux_sync_service.h"
 #include "ardia/linux/ac_linux_desktop_core.h"
 #include "ardia/desktop/ac_desktop_platform.h"
+#include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/linux/ac_linux_hardware.h"
 #include "ardia/linux/ac_linux_dialog_views.h"
 #include "ardia/linux/ac_linux_document_service.h"
@@ -93,6 +93,7 @@
 #include "ardia/linux/ac_linux_private_services.h"
 #include "ardia/linux/ac_linux_profile_service.h"
 #include "ardia/linux/ac_linux_profiles.h"
+#include "chrome/browser/ardia/ac_page_commands.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "ardia/core/ac_launch_switches.h"
@@ -155,6 +156,7 @@
 #include "base/uuid.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
+#include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_hooks.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
@@ -191,6 +193,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/unload_controller.h"
@@ -540,10 +543,8 @@ class ViewportView : public views::WebView {
 
  public:
   explicit ViewportView(Profile* profile) : views::WebView(profile) {
-    if (holder()->layer_managed_by_views()) {
-      SetPaintToLayer(ui::LAYER_NOT_DRAWN);
-      layer()->SetFillsBoundsOpaquely(false);
-    }
+    SetPaintToLayer(ui::LAYER_NOT_DRAWN);
+    layer()->SetFillsBoundsOpaquely(false);
   }
   ~ViewportView() override { SetWebContents(nullptr); }
 
@@ -571,30 +572,14 @@ class ViewportView : public views::WebView {
 
   void ApplyCornerRadii(const gfx::RoundedCornersF& radii) {
     if (ClipsContent()) {
-      if (holder()->layer_managed_by_views() && layer()) {
-        layer()->SetMasksToBounds(true);
-        layer()->SetRoundedCornerRadius(radii);
-        layer()->SetIsFastRoundedCorner(true);
-        holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
-        return;
-      }
-      if (aura::Window* container = holder()->GetNativeViewContainer();
-          container && container != holder()->native_view() && container->layer()) {
-        container->layer()->SetRoundedCornerRadius(radii);
-        container->layer()->SetIsFastRoundedCorner(true);
-        holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
-        return;
-      }
-      holder()->SetNativeViewCornerRadii(radii);
+      layer()->SetMasksToBounds(true);
+      layer()->SetRoundedCornerRadius(radii);
+      layer()->SetIsFastRoundedCorner(true);
+      holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
       return;
     }
-    if (holder()->layer_managed_by_views() && layer()) {
-      layer()->SetMasksToBounds(false);
-      layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
-    } else if (aura::Window* container = holder()->GetNativeViewContainer();
-               container && container != holder()->native_view() && container->layer()) {
-      container->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
-    }
+    layer()->SetMasksToBounds(false);
+    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
     holder()->SetNativeViewCornerRadii(radii);
   }
 
@@ -610,8 +595,9 @@ class ViewportView : public views::WebView {
 
  private:
   bool CapturesFullscreen() const {
-    return web_contents() && web_contents()->IsBeingCaptured() && !web_contents()->GetPreferredSize().IsEmpty() &&
-           web_contents()->GetDelegate() && web_contents()->GetDelegate()->IsFullscreenForTabOrPending(web_contents());
+    return web_contents() && content::ArdiaIsVisiblyCapturedByOthers(web_contents()) &&
+           !web_contents()->GetPreferredSize().IsEmpty() && web_contents()->GetDelegate() &&
+           web_contents()->GetDelegate()->IsFullscreenForTabOrPending(web_contents());
   }
 
   std::optional<gfx::Rect> content_bounds_;
@@ -4935,7 +4921,9 @@ void DeliverOpenUrls() {
   }
   if (!chosen) return;
   base::ListValue urls;
-  for (std::string& url : ardia::TakeLinuxOpenUrls()) urls.Append(std::move(url));
+  for (auto& batch : ardia::TakeLinuxOpenUrls()) {
+    for (auto& url : batch.urls) urls.Append(std::move(url));
+  }
   if (urls.empty()) return;
   chosen->Event("ArdiaShell", "onOpenURLs", base::Value(base::DictValue().Set("urls", std::move(urls))));
 }
@@ -5791,7 +5779,10 @@ void ShellHostView::LayoutPane(TabBinding* binding) {
     page->SetVisible(true);
     owner_view->GetActiveContentsWebView()->SetWebContents(nullptr);
     page->SetWebContents(contents);
-    if (!attached) page->SyncClipLayout();
+    if (!attached) {
+      page->SyncClipLayout();
+      ardia::RefreshWebModalDialogs(contents);
+    }
     ClipPaneView(binding, page);
     ardiacore::NoteTabInShownSlot(contents);
   } else {
@@ -5979,6 +5970,7 @@ void ShellHostView::ReattachViewports() {
       if (focused) focus->ClearFocus();
       page->SetWebContents(nullptr);
       page->SetWebContents(contents);
+      ardia::RefreshWebModalDialogs(contents);
       if (focused) binding->FocusFromHost();
     }
     if (binding->devtools_viewport()) LayoutPane(binding.get());
@@ -6577,7 +6569,8 @@ void ShellHostView::TabCommand(
     if (values.empty() || !values[0].is_bool()) {
       return std::move(done).Run(false, base::Value("setMuted requires a boolean"));
     }
-    contents->SetAudioMuted(values[0].GetBool());
+    SetTabAudioMuted(contents, values[0].GetBool(), TabMutedReason::kAudioIndicator,
+                     std::string());
   } else if (command == "zoomStep") {
     if (!binding->page() || !binding->page()->ZoomStep(values)) {
       return std::move(done).Run(false, base::Value("zoomStep requires -1, 0 or 1 on a live page"));
@@ -8335,7 +8328,7 @@ void ShellHostView::Invoke(
     return std::move(done).Run(true, base::Value());
   }
   if (method == "search.setEngineName") {
-    const std::optional<std::string> error = ardiacore::SetLinuxDefaultSearchEngine(
+    const std::optional<std::string> error = ardia::desktop::SetDesktopDefaultSearchEngine(
         ArgumentString(values, 0), ArgumentString(values, 1), ArgumentString(values, 2));
     if (error) return std::move(done).Run(false, base::Value(*error));
     return std::move(done).Run(true, base::Value());

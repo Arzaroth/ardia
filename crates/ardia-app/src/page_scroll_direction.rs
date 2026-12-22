@@ -47,9 +47,11 @@ impl AppCoordinator {
             if !tells_every_page(told, wanted) {
                 return;
             }
-            let shown = !wanted && !bridge.scrolled_down.is_empty();
+            let mut shown = false;
             if !wanted {
-                bridge.scrolled_down.clear();
+                for runtime in bridge.tab_runtime.values_mut() {
+                    shown |= std::mem::take(&mut runtime.scrolled_down);
+                }
             }
             let tabs: Vec<EngineTabId> = bridge.tabs.iter().map(|(_, tab)| *tab).collect();
             (tabs, shown)
@@ -163,16 +165,16 @@ mod tests {
         let tab = world.front.clone();
         hide_toolbar(&world, true);
         page_says(&world, front, "scroll", "{\"state\":\"down\"}", true);
-        assert!(world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert!(world.app.bridge.lock().runtime(&tab).scrolled_down);
 
         hide_toolbar(&world, false);
-        assert!(!world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert!(!world.app.bridge.lock().runtime(&tab).scrolled_down);
         page_says(&world, front, "scroll", "{\"state\":\"top\"}", true);
         hide_toolbar(&world, true);
-        assert!(!world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert!(!world.app.bridge.lock().runtime(&tab).scrolled_down);
 
         page_says(&world, front, "scroll", "{\"state\":\"down\"}", true);
-        assert!(world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert!(world.app.bridge.lock().runtime(&tab).scrolled_down);
     }
 
     #[test]
@@ -203,7 +205,7 @@ mod tests {
         let tab = world.front.clone();
         hide_toolbar(&world, true);
         page_says(&world, front, "scroll", "{\"state\":\"down\"}", true);
-        assert!(world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert!(world.app.bridge.lock().runtime(&tab).scrolled_down);
         let told = switches(&world, front).len();
 
         for on in [false, true] {
@@ -213,7 +215,7 @@ mod tests {
             });
         }
         world.pump();
-        assert!(!world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert!(!world.app.bridge.lock().runtime(&tab).scrolled_down);
         assert_eq!(switches(&world, front)[told..], ["false", "true"]);
     }
 

@@ -73,7 +73,7 @@ impl Stroke {
                 "cmd" | "command" | "super" | "meta" | "win" | "platform" => mods.command = true,
                 "fn" | "function" => mods.function = true,
                 "mod" | "secondary" => {
-                    if cfg!(target_os = "macos") {
+                    if ardia_state::platform::Platform::current().is_mac() {
                         mods.command = true
                     } else {
                         mods.control = true
@@ -234,7 +234,7 @@ pub fn forget_recovery_watch(window: gpui::WindowId) {
 
 pub const LIVE_CONTEXTS: &[&str] = &["browser"];
 
-pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App)>;
+pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App) -> bool>;
 
 #[derive(Default)]
 pub struct PluginCommandSink(pub Option<CommandSink>);
@@ -349,19 +349,20 @@ pub fn dispatch_live_in(
     let sink = cx
         .try_global::<PluginCommandSink>()
         .and_then(|sink| sink.0.clone());
-    let mut consumed = false;
+    let claimed = matches!(
+        outcomes.last(),
+        Some(KeyOutcome::Run { .. } | KeyOutcome::Pending)
+    );
     let mut pending = false;
     for outcome in outcomes {
         match outcome {
             KeyOutcome::Run { owner, command } => {
-                consumed = true;
                 ardia_telemetry::counts::count("plugin_shortcuts_fired");
                 if let Some(sink) = sink.as_ref() {
                     sink(&owner, &command, cx);
                 }
             }
             KeyOutcome::Pending => {
-                consumed = true;
                 pending = true;
             }
             KeyOutcome::Unmatched | KeyOutcome::Reserved(_) => {}
@@ -377,7 +378,7 @@ pub fn dispatch_live_in(
         })
         .detach();
     }
-    consumed
+    claimed
 }
 
 pub fn chord_starts_with_modifier(keys: &[Stroke]) -> bool {
@@ -1521,7 +1522,8 @@ mod tests {
             cx.set_global(registry);
             set_command_sink(
                 Some(std::rc::Rc::new(move |_: &str, _: &str, _: &mut App| {
-                    seen.set(seen.get() + 1)
+                    seen.set(seen.get() + 1);
+                    true
                 })),
                 cx,
             );

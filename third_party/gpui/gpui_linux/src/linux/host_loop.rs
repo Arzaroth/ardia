@@ -36,6 +36,20 @@ pub trait HostLoop {
 
     fn set_display_dispatch(&self, _dispatch: Option<Box<dyn FnMut()>>) {}
 
+    fn start_tab_drag(
+        &self,
+        _window: u64,
+        _origin: u64,
+        _serial: u32,
+        _drop: Box<dyn FnOnce(u64, f32, f32)>,
+    ) -> bool {
+        false
+    }
+
+    fn cancel_tab_drag(&self) -> bool {
+        false
+    }
+
     fn set_native_keyboard(&self, _window: u64, _view: Option<u64>) {}
 
     fn claim_native_key(&self, _time: u32, _key: u32) {}
@@ -47,6 +61,8 @@ pub trait HostLoop {
     fn window_closing(&self, _window: u64) {}
 
     fn native_view_attached(&self, _window: u64, _view: u64, _generation: u64, _attached: bool) {}
+
+    fn write_clipboard_text(&self, _text: String) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

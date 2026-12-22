@@ -1,10 +1,9 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::scale::px;
+use crate::sidebar::hover_card::Fade;
 use ardia_theme::layout::sidebar;
-use ardia_theme::motion::CubicBezier;
 use gpui::{
     AnyElement, App, ElementId, Hsla, IntoElement, RenderOnce, ScrollHandle, SharedString, Styled,
     Window, div, prelude::*,
@@ -14,7 +13,6 @@ use crate::window::chrome::Chrome;
 use crate::window::layout::ChromeLayout;
 use ardia_state::model::EffectiveLayout;
 
-pub const EDGE_GAP: f32 = 4.0;
 pub const EDGE_INSET: f32 = 1.0;
 pub const EDGE_FADE: Duration = Duration::from_millis(ardia_theme::motion::SCROLL_EDGE_FADE_MS);
 pub const SCROLLED_PAST: f32 = 0.5;
@@ -65,10 +63,7 @@ pub fn span_of(handle: &ScrollHandle) -> Span {
 #[derive(Clone, Copy, Debug)]
 pub struct EdgeFade {
     shown: bool,
-    from: f32,
-    to: f32,
-    started: Instant,
-    span: Duration,
+    fade: Fade,
 }
 
 impl EdgeFade {
@@ -76,55 +71,43 @@ impl EdgeFade {
         let to = if shown { 1.0 } else { 0.0 };
         Self {
             shown,
-            from: 0.0,
-            to,
-            started: now,
-            span: if still || !shown {
-                Duration::ZERO
-            } else {
-                EDGE_FADE
-            },
+            fade: Fade::over(
+                0.0,
+                to,
+                now,
+                still,
+                ardia_theme::motion::SCROLL_EDGE_FADE_MS,
+            ),
         }
     }
 
     pub fn alpha(&self, now: Instant, still: bool) -> f32 {
-        if still || self.span.is_zero() {
-            return self.to;
-        }
-        let t = (now.saturating_duration_since(self.started).as_secs_f32()
-            / self.span.as_secs_f32())
-        .clamp(0.0, 1.0);
-        let eased = CubicBezier::HOVER_CARD.ease(f64::from(t)) as f32;
-        self.from + (self.to - self.from) * eased
+        self.fade.alpha(now, still)
     }
 
     pub fn running(&self, now: Instant, still: bool) -> bool {
-        !still && !self.span.is_zero() && now.saturating_duration_since(self.started) < self.span
+        self.fade.running(now, still)
     }
 
     pub fn set_shown(&mut self, shown: bool, now: Instant, still: bool) {
         if self.shown == shown {
             return;
         }
-        let from = self.alpha(now, still);
         let to = if shown { 1.0 } else { 0.0 };
-        let distance = (to - from).abs();
-        let ms = if still || distance < 1e-4 {
-            0
-        } else {
-            ((EDGE_FADE.as_millis() as f32) * distance).round().max(1.0) as u64
-        };
         self.shown = shown;
-        self.from = from;
-        self.to = to;
-        self.started = now;
-        self.span = Duration::from_millis(ms);
+        self.fade = Fade::over(
+            self.alpha(now, still),
+            to,
+            now,
+            still,
+            ardia_theme::motion::SCROLL_EDGE_FADE_MS,
+        );
     }
 }
 
-thread_local! {
-    static HANDLES: RefCell<HashMap<String, ScrollHandle>> = RefCell::new(HashMap::new());
-    static EDGES: RefCell<HashMap<String, EdgeFade>> = RefCell::new(HashMap::new());
+crate::window::forget::window_state! {
+    static HANDLES: HashMap<String, ScrollHandle>;
+    static EDGES: HashMap<String, EdgeFade> where edge_of;
 }
 
 fn edge_of(key: &str, window: &str) -> bool {
@@ -132,41 +115,14 @@ fn edge_of(key: &str, window: &str) -> bool {
         || crate::window::forget::owns_after(key, "edge-bottom:", window)
 }
 
-pub(crate) fn forget_window(window: &str) {
-    HANDLES
-        .with(|handles| crate::window::forget::drop_window_keys(&mut handles.borrow_mut(), window));
-    EDGES.with(|edges| edges.borrow_mut().retain(|key, _| !edge_of(key, window)));
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
-        (
-            "scroll_edge::HANDLES",
-            HANDLES.with(|handles| {
-                crate::window::forget::count_window_keys(&handles.borrow(), window)
-            }),
-        ),
-        (
-            "scroll_edge::EDGES",
-            EDGES.with(|edges| {
-                edges
-                    .borrow()
-                    .keys()
-                    .filter(|key| edge_of(key, window))
-                    .count()
-            }),
-        ),
-    ]
-}
-
 pub fn handle(key: &str) -> ScrollHandle {
-    HANDLES.with(|handles| {
-        handles
-            .borrow_mut()
-            .entry(key.to_owned())
-            .or_default()
-            .clone()
+    HANDLES.with_borrow_mut(|handles| {
+        if let Some(handle) = handles.get(key) {
+            return handle.clone();
+        }
+        let handle = ScrollHandle::default();
+        handles.insert(key.to_owned(), handle.clone());
+        handle
     })
 }
 
@@ -203,6 +159,22 @@ impl RenderOnce for ScrollEdgeLine {
             .bg(self.color)
             .opacity(alpha)
     }
+}
+
+pub(super) fn edge_slot(line: Option<AnyElement>, top: f32) -> AnyElement {
+    div()
+        .flex_none()
+        .h_0()
+        .relative()
+        .children(line.map(|line| {
+            div()
+                .absolute()
+                .left(px(-sidebar::INSET))
+                .right(px(-sidebar::INSET))
+                .top(px(top))
+                .child(line)
+        }))
+        .into_any_element()
 }
 
 pub fn edge_line(c: &Chrome, key: String, shown: bool) -> Option<AnyElement> {

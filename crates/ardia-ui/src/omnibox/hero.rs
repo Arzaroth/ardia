@@ -1,13 +1,18 @@
+mod index_ready;
+mod submit_watch;
+
 use ardia_state::model::EffectiveLayout;
 use ardia_state::omnibox::resolve_input;
 use ardia_state::settings::CommandBarPlacement;
 use ardia_state::splits::SplitSide;
-use ardia_state::windows::{CommandBarPlacementState, Popover, WindowKind};
+use ardia_state::windows::{CommandBarPlacementState, NewTabTarget, Popover, WindowKind};
 use ardia_state::{Action, BrowserState, TabId};
 use gpui::{ClipboardItem, Context, Window};
 
+use crate::HostCommand;
 use crate::content::toolbar::is_new_tab_page;
 use crate::msg::Msg;
+use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::frame::Variant;
 use crate::omnibox::view::field_style;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg};
@@ -24,7 +29,7 @@ pub fn hero_shown_beside(
     back_new_tab: impl Fn(&TabId) -> bool,
 ) -> Option<TabId> {
     let shown = state.window(window)?;
-    if !shown.kind.shows_sidebar() {
+    if !shown.kind.shows_sidebar() || state.shown_peek(window).is_some() {
         return None;
     }
     let tab = state.active_tab(window)?;
@@ -74,19 +79,14 @@ pub fn panel_variant(
     new_tab: bool,
     placement: &CommandBarPlacementState,
 ) -> Variant {
-    if new_tab || *placement == CommandBarPlacementState::Centred {
+    if new_tab || *placement == CommandBarPlacementState::Centred || state.minimalism_in(window) {
         Variant::Floating
     } else if state
         .window(window)
         .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+        || state.effective_layout(window) == EffectiveLayout::ArcSidebar
     {
         Variant::Dropdown
-    } else if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
-        if state.minimalism_in(window) {
-            Variant::Floating
-        } else {
-            Variant::Dropdown
-        }
     } else {
         Variant::Panel
     }
@@ -120,6 +120,7 @@ impl BrowserWindowView {
             .is_some_and(|w| w.kind == WindowKind::Incognito);
         let style = field_style(&self.look, Variant::Hero);
         let state = std::sync::Arc::clone(&self.state);
+        self.panel.warm_index(&state, &self.window_id, cx);
         self.panel.open_hero(&state, &tab, style, window, cx);
         let opened = ardia_telemetry::ids::now_ms();
         ardia_telemetry::journeys::bar_committed(tab.as_str(), opened);
@@ -147,11 +148,18 @@ impl BrowserWindowView {
             && self.fresh_tab_returns_to().is_some()
         {
             self.dismiss_by_key(window, cx);
-            cx.notify();
             return;
         }
+        if let InputEvent::Submit(kind) = event
+            && let Some(id) = own_ctrl_enter_command(*kind, &state, crate::platform::current(cx))
+        {
+            window.dispatch_action(crate::keybindings::action_for(&id), cx);
+            return;
+        }
+        let submitted = self.submit_began(matches!(event, InputEvent::Submit(_)), window, cx);
         let outcome = match event {
             InputEvent::Changed { deleting } => {
+                self.note_chrome_edit_for_popup();
                 self.panel.extensions =
                     crate::omnibox::extension_candidates(&self.host.extensions(&self.window_id));
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(
@@ -168,23 +176,16 @@ impl BrowserWindowView {
                 }
                 self.panel
                     .refresh(&state, &self.window_id, *deleting, Self::now(), cx);
-                if let Some(tab) = &hero
-                    && !self.panel.result.items.is_empty()
-                {
-                    ardia_telemetry::journeys::suggestions(
-                        tab.as_str(),
-                        ardia_telemetry::ids::now_ms(),
-                    );
-                }
+                self.track_suggestions();
                 self.request_remote(window, cx);
                 self.request_providers(window, cx);
                 Outcome::Stay
             }
-            InputEvent::Submit(SubmitKind::Plain) => {
-                self.panel.submit(Disposition::Current, &engine, cx)
-            }
-            InputEvent::Submit(SubmitKind::Alternate) => {
+            InputEvent::Submit(SubmitKind::Alternate) if crate::platform::current(cx).is_mac() => {
                 self.panel.enter(true, false, false, false, &engine, cx)
+            }
+            InputEvent::Submit(kind @ (SubmitKind::Plain | SubmitKind::Alternate)) => {
+                self.panel.submit_in_place(*kind, &engine, cx)
             }
             InputEvent::Submit(SubmitKind::Shift) => {
                 self.panel.enter(false, false, true, false, &engine, cx)
@@ -208,8 +209,7 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
         };
-        self.run_outcome(outcome, window, cx);
-        cx.notify();
+        self.run_submitted(submitted, outcome, window, cx);
     }
 
     pub(crate) fn panel_msg(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +218,10 @@ impl BrowserWindowView {
         }
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
+        let submitted = self.submit_began(submit_watch::submits(&msg), window, cx);
+        if self.queue_panel_key(&msg, submitted, window) {
+            return;
+        }
         let last = self.panel.result.items.len().saturating_sub(1);
         let outcome = match msg {
             PanelMsg::Key(PanelKey::PageUp) => {
@@ -272,7 +276,7 @@ impl BrowserWindowView {
                 if native {
                     let entries = crate::omnibox::view::add_menu_entries(&state, &self.window_id);
                     crate::popovers::context_menu::show_native(
-                        &self.host, &self.emit, &entries, window, cx,
+                        &self.host, &self.emit, None, &entries, window, cx,
                     );
                 }
                 self.panel.add_menu = if native { None } else { at };
@@ -289,12 +293,23 @@ impl BrowserWindowView {
             PanelMsg::OpenFile => {
                 self.panel.add_menu = None;
                 self.dismiss_bar(window, cx);
-                self.host.open_file(self.window_id.clone());
+                self.host
+                    .send(HostCommand::OpenFile(self.window_id.clone()));
                 Outcome::Stay
             }
             PanelMsg::Dictate => {
                 crate::primitives::text_input::focus_input(&self.panel.input, window, cx);
                 self.host.start_dictation();
+                Outcome::Stay
+            }
+            PanelMsg::Copying => {
+                let page = self.page_focus_target();
+                if self
+                    .panel
+                    .copies_page_url(page.as_ref().map(|tab| tab.url.as_str()), cx)
+                {
+                    self.panel.note_page_url_copied();
+                }
                 Outcome::Stay
             }
             PanelMsg::SiteControls => {
@@ -304,7 +319,7 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
         };
-        self.run_outcome(outcome, window, cx);
+        self.run_submitted(submitted, outcome, window, cx);
         cx.notify();
     }
 
@@ -315,7 +330,7 @@ impl BrowserWindowView {
         };
         let reply = self
             .host
-            .search_suggestions(ask.profile.clone(), ask.url.clone());
+            .search_suggestions(ask.profile.clone(), ask.request.clone());
         cx.spawn_in(window, async move |view, cx| {
             let body = reply.await.ok().flatten();
             let _ = view.update_in(cx, |this, _, cx| {
@@ -350,14 +365,14 @@ impl BrowserWindowView {
                     this.panel
                         .take_provider_rows(answer, &state, &this.window_id, Self::now(), cx);
                 if let Some(outcome) = chosen {
-                    this.run_outcome(outcome, window, cx);
+                    this.run_submitted(true, outcome, window, cx);
                 }
                 cx.notify();
             },
         );
     }
 
-    fn dismiss_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_hero() {
             self.panel.reset_hero(cx);
         } else {
@@ -379,7 +394,7 @@ impl BrowserWindowView {
                 let profile = self
                     .state
                     .window(self.window_id.as_str())
-                    .map(|w| w.profile_id.clone())
+                    .map(|w| w.profile_id.suggestion_source())
                     .unwrap_or_else(|| self.state.last_active_profile());
                 self.host.dispatch(Action::RemoveHistory { profile, url });
                 let state = self.host.store().snapshot();
@@ -390,7 +405,7 @@ impl BrowserWindowView {
                 self.dismiss_bar(window, cx);
                 match open {
                     ardia_state::omnibox::providers::ExtensionOpen::Action => {
-                        if let Some(tab) = self.active_tab() {
+                        if let Some(tab) = self.page_focus_target() {
                             self.host.extension_command(
                                 crate::host::ExtensionCommand::ExecuteAction {
                                     tab: tab.id.clone(),
@@ -400,12 +415,16 @@ impl BrowserWindowView {
                         }
                     }
                     ardia_state::omnibox::providers::ExtensionOpen::Options => {
-                        let options = self
+                        if let Some(destination) =
+                            crate::settings::SettingsDestination::extension_options(&id)
+                        {
+                            self.handle(Msg::SettingsTo(destination), window, cx);
+                        } else if let Some(url) = self
                             .host
                             .extensions(&self.window_id)
                             .find(&id)
-                            .and_then(|x| x.options_url.clone());
-                        if let Some(url) = options {
+                            .and_then(|x| x.options_url.clone())
+                        {
                             self.open_into(url, Destination::NewTab, window, cx);
                         }
                     }
@@ -413,13 +432,14 @@ impl BrowserWindowView {
             }
             Outcome::Bookmarklet(url) => {
                 self.dismiss_bar(window, cx);
-                if let Some(tab) = self.active_tab() {
-                    self.host.run_bookmarklet(tab.id.clone(), url);
+                if let Some(tab) = self.page_focus_target() {
+                    self.host
+                        .send(HostCommand::RunBookmarklet(tab.id.clone(), url));
                 }
             }
             Outcome::Command(id) => {
                 self.dismiss_bar(window, cx);
-                self.run_command(&id, window, cx);
+                super::organize::run_command(self, &id, window, cx);
             }
             Outcome::Switch { tab, .. } => {
                 self.dismiss_bar(window, cx);
@@ -439,12 +459,15 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.panel.new_tab.clone();
-        let hero = self.panel.is_hero();
         self.note_typed_redirect_chosen(&url);
         match disposition {
             Disposition::Current => {
-                if !hero {
+                let target = self.panel.new_tab.clone().or_else(|| {
+                    self.state
+                        .shown_peek(self.window_id.as_str())
+                        .map(|peek| NewTabTarget::Into(peek.tab_id.clone()))
+                });
+                if !self.panel.is_hero() {
                     self.close_panel(window, cx);
                 }
                 if let Some(loaded) =
@@ -465,13 +488,10 @@ impl BrowserWindowView {
                     return;
                 }
                 let shown = self.state.window(self.window_id.as_str()).cloned();
-                let kind = shown.as_ref().map_or(WindowKind::Main, |w| {
-                    if w.kind == WindowKind::Incognito {
-                        WindowKind::Incognito
-                    } else {
-                        WindowKind::Main
-                    }
-                });
+                let kind = match shown.as_ref().map(|w| w.kind) {
+                    Some(WindowKind::Incognito) => WindowKind::Incognito,
+                    _ => WindowKind::Main,
+                };
                 let profile = shown.map(|w| {
                     if w.profile_id.is_incognito() {
                         w.profile_id.incognito_original()
@@ -541,24 +561,6 @@ impl BrowserWindowView {
                     cx,
                 );
             }
-        }
-    }
-}
-
-impl BrowserWindowView {
-    fn note_typed_redirect_chosen(&self, url: &str) {
-        let Some(profile) = self
-            .state
-            .window(self.window_id.as_str())
-            .map(|w| w.profile_id.clone())
-        else {
-            return;
-        };
-        let engine = self.state.engine_profile(&profile);
-        if !self.state.suggestion_redirects(&profile).is_empty()
-            && self.state.typed_redirects.has(&engine, url)
-        {
-            ardia_telemetry::counts::count("command_bar_typed_redirects_chosen");
         }
     }
 

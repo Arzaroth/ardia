@@ -3,18 +3,14 @@ use std::sync::Arc;
 use ardia_state::ProfileId;
 use ardia_state::windows::WindowKind;
 use gpui::{
-    Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    WindowHandle, point, px,
+    Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
 
+use super::support::settings_window;
+use super::support::{OpenWindow, bounds};
 use crate::mock::MockUiHost;
 use crate::settings::SettingsWindowView;
-use crate::{UiHost, bind_global_keybindings, open_settings_window};
-
-fn bounds(v: &mut VisualTestContext, sel: &str) -> Bounds<Pixels> {
-    v.update(|w, _| w.debug_bounds(sel))
-        .unwrap_or_else(|| panic!("{sel}"))
-}
+use crate::{UiHost, bind_global_keybindings};
 
 fn click(v: &mut VisualTestContext, sel: &str) {
     let pos = bounds(v, sel).center();
@@ -63,11 +59,7 @@ fn settings(
     host.open_window(WindowKind::Main, Some("https://example.com"))
         .expect("main");
     let shared: Arc<dyn UiHost> = host.clone();
-    let handle = cx
-        .update(|cx| open_settings_window(shared, cx))
-        .expect("settings open")
-        .downcast::<SettingsWindowView>()
-        .expect("settings view");
+    let handle = settings_window(cx, shared);
     cx.run_until_parked();
     let mut v = VisualTestContext::from_window(handle.into(), cx);
     click(&mut v, "settings-pane:Profiles");
@@ -91,11 +83,9 @@ fn names(host: &MockUiHost) -> Vec<String> {
 }
 
 fn command(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, name: &'static str) {
-    handle
-        .update(cx, |view, window, cx| {
-            view.run_container_command(name, window, cx)
-        })
-        .expect("open");
+    handle.with_view(cx, |view, window, cx| {
+        view.run_container_command(name, window, cx)
+    });
     cx.run_until_parked();
 }
 
@@ -117,6 +107,9 @@ fn adding_a_container_dispatches_create_with_a_trimmed_name(cx: &mut TestAppCont
     let (host, handle, mut v) = settings(cx);
     scroll_to(&mut v, "container-name-field");
     command(cx, handle, "settings:containerAdd");
+    command(cx, handle, "settings:containerSave");
+    assert!(v.update(|w, _| w.debug_bounds("container-error")).is_some());
+    assert_eq!(names(&host).len(), 4);
     cx.simulate_input(handle.into(), "  Gym  ");
     cx.run_until_parked();
     command(cx, handle, "settings:containerSave");
@@ -162,14 +155,12 @@ fn searching_for_container_finds_the_rows(cx: &mut TestAppContext) {
     click(&mut v, "settings-search");
     cx.simulate_input(handle.into(), "container");
     cx.run_until_parked();
-    let hits: Vec<&'static str> = handle
-        .read_with(cx, |view, _| {
-            crate::settings::panes::result_rows(view)
-                .iter()
-                .map(|row| row.id)
-                .collect()
-        })
-        .expect("open");
+    let hits: Vec<&'static str> = handle.read_view(cx, |view, _| {
+        crate::settings::panes::result_rows(view)
+            .iter()
+            .map(|row| row.id)
+            .collect()
+    });
     assert!(hits.contains(&"profiles.containers"), "{hits:?}");
     assert!(hits.contains(&"profiles.containerIndicator"), "{hits:?}");
 }

@@ -1,8 +1,10 @@
+use crate::plugins::v3::host::storage::set_private_dir;
+use crate::plugins::v3::host::storage::set_private_file;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +23,6 @@ const MAX_NAV_URL_BYTES: usize = 32 * 1024;
 const PURGE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_SINCE_LIMIT: usize = 500;
 pub const MAX_SINCE_LIMIT: usize = 2_000;
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn clip_utf8(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
@@ -88,6 +89,50 @@ struct DiffState {
     profiles: BTreeSet<String>,
 }
 
+#[derive(Default)]
+struct DiskWriter {
+    path: Option<PathBuf>,
+    file: Option<std::fs::File>,
+}
+
+impl DiskWriter {
+    fn reset(&mut self) {
+        self.file = None;
+        self.path = None;
+    }
+
+    fn append(&mut self, path: &Path, lines: &[String]) {
+        if self.path.as_deref() != Some(path) || self.file.is_none() {
+            self.reset();
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return;
+                }
+                set_private_dir(parent);
+            }
+            let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            else {
+                return;
+            };
+            set_private_file(path);
+            self.path = Some(path.to_path_buf());
+            self.file = Some(file);
+        }
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        for line in lines {
+            if writeln!(file, "{line}").is_err() {
+                self.reset();
+                return;
+            }
+        }
+    }
+}
+
 enum DiskOp {
     Append {
         path: PathBuf,
@@ -95,7 +140,7 @@ enum DiskOp {
     },
     Rewrite {
         path: PathBuf,
-        lines: Vec<String>,
+        lines: std::vec::IntoIter<String>,
         for_purge: bool,
     },
     WipeProfile {
@@ -127,24 +172,6 @@ fn non_private_window(state: &BrowserState, window: &ardia_state::WindowId) -> b
         !private && matches!(listed.kind, WindowKind::Main | WindowKind::LittleArdia)
     })
 }
-
-#[cfg(unix)]
-fn set_private_file(path: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn set_private_file(_path: &Path) {}
-
-#[cfg(unix)]
-fn set_private_dir(path: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-}
-
-#[cfg(not(unix))]
-fn set_private_dir(_path: &Path) {}
 
 impl EventJournal {
     pub fn open(data_dir: &Path, persist: bool) -> Self {
@@ -221,8 +248,9 @@ impl EventJournal {
                 "ardia-plugin-journal",
                 crate::counted::token(),
                 move || {
+                    let mut writer = DiskWriter::default();
                     while let Ok(op) = rx.recv() {
-                        run_disk_op(op, &dirty, &pending_wipes);
+                        run_disk_op(op, &dirty, &pending_wipes, &mut writer);
                     }
                 },
             )
@@ -234,7 +262,8 @@ impl EventJournal {
         if let Some(tx) = slot.as_ref() {
             let _ = tx.send(op);
         } else {
-            run_disk_op(op, &self.rewrite_dirty, &self.pending_wipes);
+            let mut writer = DiskWriter::default();
+            run_disk_op(op, &self.rewrite_dirty, &self.pending_wipes, &mut writer);
         }
     }
 
@@ -306,21 +335,23 @@ impl EventJournal {
             let mut changed_tabs = Vec::new();
             let mut removed_tabs = Vec::new();
             if !Arc::ptr_eq(&previous.tabs, &state.tabs) {
-                let mut next_urls = HashMap::with_capacity(state.tabs.len());
                 for (id, tab) in state.tabs.iter() {
-                    if !non_private_window(state, &tab.window_id) {
-                        continue;
-                    }
-                    let tab_id = id.to_string();
-                    next_urls.insert(tab_id.clone(), tab.url.clone());
                     if previous
                         .tabs
                         .get(id)
-                        .is_none_or(|old| !Arc::ptr_eq(old, tab))
+                        .is_some_and(|old| Arc::ptr_eq(old, tab))
                     {
-                        changed_tabs.push(tab_id.clone());
-                        let prev_url = inner.diff.tab_urls.get(&tab_id).map(String::as_str);
-                        if prev_url != Some(tab.url.as_str()) && !tab.url.is_empty() {
+                        continue;
+                    }
+                    if !non_private_window(state, &tab.window_id) {
+                        inner.diff.tab_urls.remove(id.as_str());
+                        continue;
+                    }
+                    let tab_id = id.to_string();
+                    changed_tabs.push(tab_id.clone());
+                    let prev_url = inner.diff.tab_urls.get(&tab_id).map(String::as_str);
+                    if prev_url != Some(tab.url.as_str()) {
+                        if !tab.url.is_empty() {
                             produced.push((
                                 "navigation",
                                 json!({
@@ -336,15 +367,17 @@ impl EventJournal {
                                 }),
                             ));
                         }
+                        inner.diff.tab_urls.insert(tab_id, tab.url.clone());
                     }
                 }
                 for (id, old) in previous.tabs.iter() {
-                    if non_private_window(&previous, &old.window_id) && !state.tabs.contains_key(id)
-                    {
-                        removed_tabs.push(id.to_string());
+                    if !state.tabs.contains_key(id) {
+                        if non_private_window(&previous, &old.window_id) {
+                            removed_tabs.push(id.to_string());
+                        }
+                        inner.diff.tab_urls.remove(id.as_str());
                     }
                 }
-                inner.diff.tab_urls = next_urls;
                 if !changed_tabs.is_empty() || !removed_tabs.is_empty() {
                     topics.push("tabs");
                 }
@@ -704,12 +737,12 @@ fn serialize_lines<'a>(events: impl Iterator<Item = &'a JournalEvent>) -> (Vec<S
 fn prepare_rewrite_journal(inner: &mut Inner, for_purge: bool) -> Option<DiskOp> {
     let path = inner.path.clone()?;
     let target_bytes = MAX_JOURNAL_FILE_BYTES / 2;
-    let (mut lines, mut total) = serialize_lines(inner.events.iter());
+    let (lines, mut total) = serialize_lines(inner.events.iter());
+    let mut lines = lines.into_iter();
     while total > target_bytes && inner.events.len() > 1 {
         inner.events.pop_front();
-        if let Some(removed) = lines.first() {
+        if let Some(removed) = lines.next() {
             total = total.saturating_sub(removed.len() as u64 + 1);
-            lines.remove(0);
         }
     }
     inner.earliest_seq = inner.events.front().map_or(inner.next_seq, |e| e.seq);
@@ -767,55 +800,35 @@ fn run_disk_op(
     op: DiskOp,
     rewrite_dirty: &AtomicBool,
     pending_wipes: &Mutex<Vec<(PathBuf, String)>>,
+    writer: &mut DiskWriter,
 ) {
     retry_pending_wipes(pending_wipes);
     match op {
         DiskOp::Append { path, lines } => {
-            if let Some(parent) = path.parent() {
-                if std::fs::create_dir_all(parent).is_err() {
-                    return;
-                }
-                set_private_dir(parent);
-            }
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
-                set_private_file(&path);
-                for line in lines {
-                    let _ = writeln!(file, "{line}");
-                }
-            }
+            writer.append(&path, &lines);
         }
         DiskOp::Rewrite {
             path,
             lines,
             for_purge,
         } => {
+            writer.reset();
             let mut succeeded = false;
             if let Some(parent) = path.parent()
                 && std::fs::create_dir_all(parent).is_ok()
             {
                 set_private_dir(parent);
-                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                let pid = std::process::id();
-                let staged = parent.join(format!(".event-journal.tmp-{pid}-{seq}"));
-                if let Ok(mut file) = std::fs::File::create(&staged) {
-                    set_private_file(&staged);
-                    let mut ok = true;
-                    for line in lines {
-                        if writeln!(file, "{line}").is_err() {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok && std::fs::rename(&staged, &path).is_ok() {
-                        succeeded = true;
-                    } else {
-                        let _ = std::fs::remove_file(&staged);
-                    }
+                let mut text = String::new();
+                for line in lines {
+                    text.push_str(&line);
+                    text.push('\n');
                 }
+                succeeded = ardia_fs::durable::replace(
+                    &path,
+                    text.as_bytes(),
+                    ardia_fs::durable::Options::PLAIN.private(),
+                )
+                .is_ok();
             }
             if succeeded {
                 rewrite_dirty.store(false, Ordering::Release);
@@ -845,6 +858,7 @@ fn run_disk_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::v3::test_support::{open_tab, open_window, profile_store};
 
     #[test]
     fn durable_journal_persists_across_reopen_and_serves_cursor_catchup() {
@@ -881,40 +895,10 @@ mod tests {
     fn clearing_history_purges_prior_navigations_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(dir.path(), true);
-        let store = ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("journal"),
-        );
         let profile = ardia_state::ProfileId::new("p1");
-        store
-            .dispatch(ardia_state::Action::CreateProfileAs {
-                id: profile.clone(),
-                name: "Default".into(),
-                color: None,
-                icon: None,
-            })
-            .unwrap();
-        let window = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(profile.clone()),
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let tab = store
-            .dispatch(ardia_state::Action::NewTab {
-                window,
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://keep.example".into()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
+        let store = profile_store("journal", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile.clone()));
+        let tab = open_tab(&store, window, "https://keep.example");
         store
             .dispatch(ardia_state::Action::RecordVisit {
                 profile: profile.clone(),
@@ -974,40 +958,10 @@ mod tests {
     fn removing_a_single_history_entry_purges_prior_navigations_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(dir.path(), true);
-        let store = ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("journal-single"),
-        );
         let profile = ardia_state::ProfileId::new("p1");
-        store
-            .dispatch(ardia_state::Action::CreateProfileAs {
-                id: profile.clone(),
-                name: "Default".into(),
-                color: None,
-                icon: None,
-            })
-            .unwrap();
-        let window = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(profile.clone()),
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let tab = store
-            .dispatch(ardia_state::Action::NewTab {
-                window,
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://keep.example".into()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
+        let store = profile_store("journal-single", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile.clone()));
+        let tab = open_tab(&store, window, "https://keep.example");
         store
             .dispatch(ardia_state::Action::RecordVisit {
                 profile: profile.clone(),
@@ -1075,40 +1029,10 @@ mod tests {
     fn clearing_default_profile_history_purges_navigations_keyed_by_default_id() {
         let dir = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(dir.path(), true);
-        let store = ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("journal-default"),
-        );
         let profile = ProfileId::default_profile();
-        store
-            .dispatch(ardia_state::Action::CreateProfileAs {
-                id: profile.clone(),
-                name: "Default".into(),
-                color: None,
-                icon: None,
-            })
-            .unwrap();
-        let window = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(profile.clone()),
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let tab = store
-            .dispatch(ardia_state::Action::NewTab {
-                window,
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://start.example".into()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
+        let store = profile_store("journal-default", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile.clone()));
+        let tab = open_tab(&store, window, "https://start.example");
         store
             .dispatch(ardia_state::Action::RecordVisit {
                 profile: profile.clone(),
@@ -1186,46 +1110,17 @@ mod tests {
         assert_eq!(next, 2201);
         reopened.flush();
         assert!(std::fs::metadata(&path).unwrap().len() <= MAX_JOURNAL_FILE_BYTES);
+        drop(file);
     }
 
     #[test]
     fn clearing_empty_history_still_purges_journaled_file_navigation_and_evicted_disk_entries() {
         let dir = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(dir.path(), true);
-        let store = ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("journal-empty-clear"),
-        );
         let profile = ProfileId::default_profile();
-        store
-            .dispatch(ardia_state::Action::CreateProfileAs {
-                id: profile.clone(),
-                name: "Default".into(),
-                color: None,
-                icon: None,
-            })
-            .unwrap();
-        let window = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(profile.clone()),
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let tab = store
-            .dispatch(ardia_state::Action::NewTab {
-                window,
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://start.example".into()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
+        let store = profile_store("journal-empty-clear", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile.clone()));
+        let tab = open_tab(&store, window, "https://start.example");
         journal.prime(&store.snapshot());
         store
             .dispatch(ardia_state::Action::UpdatePage {
@@ -1270,49 +1165,11 @@ mod tests {
     #[test]
     fn incognito_only_focus_changes_do_not_persist_windows_events() {
         let journal = EventJournal::in_memory();
-        let store = ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("journal-incog-focus"),
-        );
         let profile = ProfileId::default_profile();
-        store
-            .dispatch(ardia_state::Action::CreateProfileAs {
-                id: profile.clone(),
-                name: "Default".into(),
-                color: None,
-                icon: None,
-            })
-            .unwrap();
-        let _public = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(profile),
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let incog_a = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Incognito,
-                profile: None,
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let incog_b = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Incognito,
-                profile: None,
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
+        let store = profile_store("journal-incog-focus", &profile);
+        let _public = open_window(&store, WindowKind::Main, Some(profile));
+        let incog_a = open_window(&store, WindowKind::Incognito, None);
+        let incog_b = open_window(&store, WindowKind::Incognito, None);
         journal.prime(&store.snapshot());
         let cursor_before = journal.latest_cursor();
         store
@@ -1334,40 +1191,10 @@ mod tests {
     fn huge_tab_title_is_bounded_and_survives_journal_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(dir.path(), true);
-        let store = ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("journal-huge-title"),
-        );
         let profile = ProfileId::default_profile();
-        store
-            .dispatch(ardia_state::Action::CreateProfileAs {
-                id: profile.clone(),
-                name: "Default".into(),
-                color: None,
-                icon: None,
-            })
-            .unwrap();
-        let window = store
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(profile),
-                url: None,
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
-        let tab = store
-            .dispatch(ardia_state::Action::NewTab {
-                window,
-                tab: ardia_state::actions::NewTab {
-                    url: Some("https://start.example".into()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .unwrap()
-            .tab
-            .unwrap();
+        let store = profile_store("journal-huge-title", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile));
+        let tab = open_tab(&store, window, "https://start.example");
         journal.prime(&store.snapshot());
         let huge_title = "é".repeat(200_000);
         store
@@ -1460,5 +1287,71 @@ mod tests {
         journal.flush();
         assert!(!profile_dir.exists());
         assert!(journal.pending_wipes.lock().is_empty());
+    }
+
+    #[test]
+    fn in_place_tab_url_diff_tracks_navigations_and_reuses_append_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path(), true);
+        let profile = ardia_state::ProfileId::new("p1");
+        let store = profile_store("journal-inplace", &profile);
+        let window = open_window(&store, WindowKind::Main, Some(profile));
+        journal.prime(&store.snapshot());
+
+        let tab = open_tab(&store, window, "https://one.example/");
+        journal.observe(&store.snapshot());
+
+        store
+            .dispatch(ardia_state::Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::actions::PageUpdate {
+                    title: Some("Title One".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        journal.observe(&store.snapshot());
+
+        store
+            .dispatch(ardia_state::Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::actions::PageUpdate {
+                    url: Some("https://two.example/".into()),
+                    title: Some("Title Two".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        journal.observe(&store.snapshot());
+
+        store
+            .dispatch(ardia_state::Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: false,
+            })
+            .unwrap();
+        journal.observe(&store.snapshot());
+        journal.flush();
+
+        let reopened = EventJournal::open(dir.path(), true);
+        let mut only_nav = BTreeSet::new();
+        only_nav.insert("navigation".to_owned());
+        let navs = reopened.since(0, 10, Some(&only_nav))["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let urls: Vec<&str> = navs
+            .iter()
+            .filter_map(|e| e["payload"]["url"].as_str())
+            .collect();
+        assert_eq!(urls, vec!["https://one.example/", "https://two.example/"]);
+        assert!(
+            !journal
+                .inner
+                .lock()
+                .diff
+                .tab_urls
+                .contains_key(tab.as_str())
+        );
     }
 }

@@ -22,6 +22,11 @@ pub fn headless() -> gpui::Application {
 }
 
 #[cfg(target_os = "macos")]
+pub fn prewarm_metal() {
+    gpui_macos::prewarm_metal();
+}
+
+#[cfg(target_os = "macos")]
 pub use gpui_macos::hosted_window as macos_hosted_window;
 
 #[cfg(target_os = "macos")]
@@ -33,6 +38,7 @@ pub fn attached_macos_application() -> gpui::Application {
 pub use gpui_windows::{
     MSG as WindowsMessage, key_down_keystroke as windows_key_down_keystroke,
     pre_translate_message as windows_pre_translate_message,
+    use_taskbar_icon_file as windows_use_taskbar_icon_file,
 };
 
 #[cfg(target_os = "windows")]

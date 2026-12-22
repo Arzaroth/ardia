@@ -87,15 +87,7 @@ impl PostSlot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct WorkerNote {
-    pub profile: String,
-    pub origin: String,
-    pub title: String,
-    pub body: String,
-    pub tag: String,
-    pub silent: bool,
-}
+pub use ardia_webkit::notification_workers::WorkerNote;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebNote {
@@ -906,11 +898,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn install_webkit_notifications(&self) {
+        super::host::install();
         *COORDINATOR
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(self.weak());
-        #[cfg(target_os = "macos")]
-        crate::notifications::install_responder(self.notification_responder());
+        super::host::install_notification_responder(|| self.notification_responder());
     }
 
     fn notification_responder(&self) -> Responder {
@@ -1433,12 +1425,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn handle_notification_response(&self, response: &NotificationResponse) -> bool {
-        self.handle_notification_response_with_activation(response, |action| {
-            #[cfg(target_os = "macos")]
-            super::notification_hub::activate_on_click(action);
-            #[cfg(not(target_os = "macos"))]
-            let _ = action;
-        })
+        self.handle_notification_response_with_activation(response, super::host::activate_on_click)
     }
 
     fn handle_notification_response_with_activation(
@@ -1569,7 +1556,7 @@ fn now_ms() -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::notifications::{IconPosted, PostDone};
     use ardia_state::ids::IdGen;
@@ -1577,7 +1564,7 @@ mod tests {
     use ardia_state::{BrowserState, BrowserStore};
     use std::sync::mpsc;
 
-    fn notes_coordinator(launch: &str, background: bool) -> Arc<AppCoordinator> {
+    pub(crate) fn notes_coordinator(launch: &str, background: bool) -> Arc<AppCoordinator> {
         let state = BrowserState::from_session(
             SessionData::fresh(LoadOptions::default()),
             1_795_000_000_000,
@@ -1725,19 +1712,6 @@ mod tests {
             IconPosted::None,
         );
         assert!(p["error_domain"] == "WinRT" && p["error_code"] == code);
-    }
-
-    #[cfg(any(target_os = "linux", windows))]
-    #[test]
-    fn a_hosted_background_launch_uses_silent_notifiers() {
-        let crate::cli::CliOutcome::Run(cfg) =
-            crate::cli::parse(["ardia".into(), "--background".into()], &|_| None)
-        else {
-            panic!("the hosted launch arguments must parse");
-        };
-        let active = |l, bg| notes_coordinator(l, bg).web_notifier().app_active();
-        assert!(cfg.background && !active("fg-notes", false) && active("bg-notes", cfg.background));
-        assert!(crate::notifications::system(cfg.background, None).app_active());
     }
 
     #[test]
@@ -2026,7 +2000,7 @@ mod tests {
             |b| !b.asked.contains_key(&old) && b.asked.contains_key(&kept)
         ));
         assert_ne!(ask(&tab), old);
-        let page = include_str!("../../assets/webkit/notify_page.js");
+        let page = super::services::NOTIFY_PAGE_SCRIPT;
         assert!(page.contains(r#"const id = "p" + token + "-" + ++next;"#));
         forget_asks(&tab);
         forget_asks(&other);

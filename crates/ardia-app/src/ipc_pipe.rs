@@ -69,10 +69,7 @@ pub mod identity {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{
-        GetLengthSid, GetTokenInformation, IsValidSid, PSID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
-        TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
-    };
+    use windows_sys::Win32::Security::{IsValidSid, PSID};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
     };
@@ -80,8 +77,8 @@ pub mod identity {
         GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
 
     struct Owned(HANDLE);
@@ -94,65 +91,7 @@ pub mod identity {
         }
     }
 
-    fn token_user(process: HANDLE) -> Option<Vec<u8>> {
-        token_sid(process, TokenUser)
-    }
-
-    fn token_sid(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u8>> {
-        let mut token: HANDLE = null_mut();
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-            return None;
-        }
-        let token = Owned(token);
-        let mut needed = 0u32;
-        unsafe { GetTokenInformation(token.0, class, null_mut(), 0, &mut needed) };
-        if needed == 0 || needed > 64 * 1024 {
-            return None;
-        }
-        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-        if unsafe {
-            GetTokenInformation(
-                token.0,
-                class,
-                buffer.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            )
-        } == 0
-        {
-            return None;
-        }
-        let sid: PSID = if class == TokenOwner {
-            unsafe { &*(buffer.as_ptr() as *const TOKEN_OWNER) }.Owner
-        } else {
-            unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) }.User.Sid
-        };
-        if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-            return None;
-        }
-        let length = unsafe { GetLengthSid(sid) } as usize;
-        Some(unsafe { std::slice::from_raw_parts(sid as *const u8, length) }.to_vec())
-    }
-
-    pub fn current_user() -> Option<Vec<u8>> {
-        token_user(unsafe { GetCurrentProcess() })
-    }
-
-    pub fn current_default_owner() -> Option<Vec<u8>> {
-        token_sid(unsafe { GetCurrentProcess() }, TokenOwner)
-    }
-
-    pub fn process_user(pid: u32) -> Option<Vec<u8>> {
-        if pid == 0 {
-            return None;
-        }
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return None;
-        }
-        let process = Owned(process);
-        token_user(process.0)
-    }
+    pub use ardia_fs::windows_identity::{current_user, process_user};
 
     pub fn sid_string(sid: &[u8]) -> Option<String> {
         if sid.len() < 8
@@ -636,10 +575,14 @@ fn serve_connection(
     };
     crate::control_events::connected_with(connection, writer.clone(), permit.clone());
     let mut reader = BufReader::new(pipe);
-    let mut line = Vec::new();
+    let mut line = zeroize::Zeroizing::new(Vec::new());
     loop {
         if stop.load(Ordering::Acquire) {
             return;
+        }
+        zeroize::Zeroize::zeroize(&mut *line);
+        if line.capacity() > PIPE_BUFFER as usize {
+            line.shrink_to(PIPE_BUFFER as usize);
         }
         match read_line(&mut reader, &mut line) {
             Ok(true) => {}
@@ -664,22 +607,26 @@ fn serve_connection(
                 return;
             }
         }
-        let request = std::mem::take(&mut line);
-        let trimmed = request.trim_ascii();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let _counting = crate::counted::carried().enter();
-        let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-        let peer_state = || {
-            if reader.get_ref().peer_left() {
-                super::wire::Peer::Gone
-            } else {
-                super::wire::Peer::Here
+        let answer = {
+            let trimmed = line.trim_ascii();
+            if trimmed.is_empty() {
+                continue;
             }
+            let _counting = crate::counted::carried().enter();
+            let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
+            let peer_state = || {
+                if reader.get_ref().peer_left() {
+                    super::wire::Peer::Gone
+                } else {
+                    super::wire::Peer::Here
+                }
+            };
+            let answer =
+                answer_wire_line_with(connection, request, trimmed, coordinator, Some(&peer_state));
+            (request, answer)
         };
-        let answer =
-            answer_wire_line_with(connection, request, trimmed, coordinator, Some(&peer_state));
+        zeroize::Zeroize::zeroize(&mut *line);
+        let (request, answer) = answer;
         let live = coordinator
             .upgrade()
             .is_some_and(|c| c.control_connection_live(connection));
@@ -756,13 +703,7 @@ mod tests {
     }
 
     fn app_with_control() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
-        let store = Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
+        let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("pipe"),
         ));
         let engine = Arc::new(ardia_engine::MockBrowserEngine::started());

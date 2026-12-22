@@ -593,6 +593,27 @@ class HeliumTests(unittest.TestCase):
                     with self.assertRaisesRegex(helium.StageError, 'submodule does not match'):
                         helium.stage_pins(ctx)
 
+    def test_copy_resources_expands_globs_and_rejects_empty_matches(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            res = root / 'res'
+            tree = root / 'tree'
+            (res).mkdir()
+            (res / 'stub.png').write_bytes(b'stub')
+            for rel in ('a/default_100_percent/sub/x.png', 'a/default_200_percent/sub/y.png'):
+                target = tree / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'orig')
+            listing = root / 'resources.txt'
+            listing.write_text('stub.png a/default_*_percent/**/*.png\n')
+            ctx = argparse.Namespace(tree=tree)
+            self.assertEqual(helium.copy_resources(ctx, listing, [res]), 2)
+            self.assertEqual((tree / 'a/default_100_percent/sub/x.png').read_bytes(), b'stub')
+            self.assertEqual((tree / 'a/default_200_percent/sub/y.png').read_bytes(), b'stub')
+            listing.write_text('stub.png a/missing/*.png\n')
+            with self.assertRaisesRegex(helium.StageError, 'no matching files in the tree'):
+                helium.copy_resources(ctx, listing, [res])
+
 
 class PackagingTests(unittest.TestCase):
     def test_packaged_gpui_library_sits_beside_binary_and_runtime_files_survive(self):
@@ -819,6 +840,8 @@ class PackagingTests(unittest.TestCase):
         (runtime / 'ardia').write_text(env.get('browser', '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n'))
         (runtime / 'ardia').chmod(0o755)
         proc = root / 'proc'
+        if env.get('hosts_app'):
+            (runtime / 'libardia_app.so').write_text('')
         for name, value in env.get('proc', {}).items():
             (proc / name).parent.mkdir(parents=True, exist_ok=True)
             (proc / name).write_text(value)
@@ -881,6 +904,36 @@ class PackagingTests(unittest.TestCase):
                 result = self.launcher_run(root, {'vars': variables, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [expected])
+
+    def test_the_app_always_writes_crash_dumps_inside_the_profile_it_opens(self):
+        home = {'HOME': '/home/me'}
+        inherited = {'BREAKPAD_DUMP_LOCATION': '/home/me/.local/share/ardia-gpui/Chromium/Ardia Crash Reports'}
+        cases = [
+            ('everyday', (), home, '/home/me/.local/share/ardia-gpui/Chromium'),
+            ('scratch', (), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('scratch that inherits the everyday folder', (), {**home, **inherited, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('scratch that names the everyday profile', ('--user-data-dir=/home/me/.local/share/ardia-gpui/Chromium',), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('a profile the app refuses', ('--user-data-dir=/one',), {**home, **inherited}, '/home/me/.local/share/ardia-gpui/Chromium'),
+            ('config folders never matter', (), {**home, 'ARDIA_CONFIG_HOME': '/a', 'XDG_CONFIG_HOME': '/x'}, '/home/me/.local/share/ardia-gpui/Chromium'),
+        ]
+        for label, extra, variables, profile in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                result = self.launcher_run(pathlib.Path(scratch), {'vars': variables, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [f'{profile}/Ardia Crash Reports'])
+
+    def test_a_launch_without_the_app_or_with_two_data_folders_leaves_its_dumps_where_the_app_never_reads(self):
+        everyday = '/home/me/.local/share/ardia-gpui'
+        cases = [
+            ('headless in the everyday profile', ('--headless', f'--user-data-dir={everyday}/Chromium'), {}, f'{everyday}/Chromium'),
+            ('web UI', ('--ardia-shell=webui',), {'ARDIA_DATA_DIR': '/scratch'}, '/home/me/.config/ardia'),
+            ('two data folders', (f'--data-dir={everyday}',), {'ARDIA_DATA_DIR': '/scratch'}, f'{everyday}/Chromium'),
+        ]
+        for label, extra, variables, profile in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                result = self.launcher_run(pathlib.Path(scratch), {'vars': {'HOME': '/home/me', **variables}, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [f'{profile}/Crash Reports'])
 
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb is required')
     def test_the_deb_installs_under_usr_with_a_setuid_helper_the_policy_and_the_apparmor_profile(self):

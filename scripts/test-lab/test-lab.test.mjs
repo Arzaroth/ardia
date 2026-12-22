@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { prepareApp } from "../lib/app-copy.mjs";
 import { launch } from "../lib/instance.mjs";
 import { CLAIM_FILE, checkAppPath, checkDataDir, claimScratch, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
+
+process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "test-lab-test-"));
@@ -138,28 +141,88 @@ test("launch() refuses a symlink that resolves into /Applications before it crea
   assert.throws(() => checkAppPath(link), /never an installed app/);
 });
 
-test("the release download lock serializes runs and frees itself when its holder is killed", async () => {
+test("the release download lock serializes runs, bounds waits, and frees itself when its holder is killed", async (t) => {
   const lock = join(scratch, "asset.lock");
-  const locked = (command) => spawn("bash", ["-c", `. "${join(here, "lib.sh")}"; with_file_lock "$1" bash -c "$2"`, "_", lock, command], { stdio: ["pipe", "pipe", "pipe"], detached: true });
-  const output = (child, stream, pattern) => new Promise((resolve, reject) => {
-    let text = "";
-    child[stream].on("data", (chunk) => { text += chunk; if (pattern.test(text)) resolve(text); });
-    child.on("close", () => (pattern.test(text) ? resolve(text) : reject(new Error(`${stream} never matched ${pattern}: ${text}`))));
-  });
-  const exited = (child) => new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
-  const first = locked("echo held; read -r line");
-  await output(first, "stdout", /held/);
-  const second = locked("echo second");
-  await output(second, "stderr", /waiting for another run/);
-  first.stdin.end("go\n");
-  assert.deepEqual(await exited(first), { code: 0, signal: null });
-  assert.match(await output(second, "stdout", /second/), /second/);
-  const holder = locked("echo held; read -r line");
-  await output(holder, "stdout", /held/);
-  const waiter = locked("echo after-kill");
-  await output(waiter, "stderr", /waiting for another run/);
-  process.kill(-holder.pid, "SIGKILL");
-  assert.match(await output(waiter, "stdout", /after-kill/), /after-kill/);
+  const deadline = performance.now() + 30_000;
+  const runs = [];
+  const locked = (command, { input = "ignore", timeout = 20 } = {}) => {
+    const log = join(scratch, `lock-${runs.length}.log`);
+    const fd = openSync(log, "w");
+    try {
+      const child = spawn("bash", ["-c", '. "$1" && with_file_lock "$2" bash -c "$3"', "_", join(here, "lib.sh"), lock, command], {
+        stdio: [input, fd, fd],
+        detached: true,
+        env: { ...process.env, ARDIA_LAB_LOCK_TIMEOUT_SECONDS: String(timeout) },
+      });
+      const run = { child, log, error: null };
+      child.once("error", (error) => { run.error = error; });
+      runs.push(run);
+      return run;
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const waitFor = async (run, pattern) => {
+    const { child, log } = run;
+    while (performance.now() < deadline) {
+      if (run.error) throw run.error;
+      const output = readFileSync(log, "utf8");
+      if (pattern?.test(output)) return output;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        if (pattern) assert.match(output, pattern);
+        return output;
+      }
+      await delay(15, undefined, { signal: t.signal });
+    }
+    assert.fail(`timed out waiting for ${pattern ?? "lock command exit"}:\n${readFileSync(log, "utf8")}`);
+  };
+  const exited = async (run, code, signal = null) => {
+    const output = await waitFor(run);
+    assert.deepEqual([run.child.exitCode, run.child.signalCode], [code, signal], output);
+    return output;
+  };
+  const hold = () => locked("echo held; read -r line || :", { input: "pipe" });
+  try {
+    const first = hold();
+    await waitFor(first, /^held$/m);
+    const second = locked("echo second");
+    await waitFor(second, /for another run to finish/);
+    assert.doesNotMatch(readFileSync(second.log, "utf8"), /^second$/m);
+    first.child.stdin.destroy();
+    await exited(first, 0);
+    assert.match(await exited(second, 0), /^second$/m);
+
+    const holder = hold();
+    await waitFor(holder, /^held$/m);
+    const expired = await exited(locked("echo unexpected", { timeout: 1 }), 1);
+    assert.match(expired, /timed out after 1s waiting for asset\.lock/);
+    assert.doesNotMatch(expired, /^unexpected$/m);
+    for (const invalid of ["0", "1.5", "soon", "100000001"]) {
+      const rejected = await exited(locked("echo unexpected", { timeout: invalid }), 1);
+      assert.match(rejected, /ARDIA_LAB_LOCK_TIMEOUT_SECONDS must be whole seconds/);
+      assert.doesNotMatch(rejected, /^unexpected$/m);
+    }
+
+    const waiter = locked("echo after-kill");
+    await waitFor(waiter, /for another run to finish/);
+    process.kill(-holder.child.pid, "SIGKILL");
+    await exited(holder, null, "SIGKILL");
+    assert.match(await exited(waiter, 0), /^after-kill$/m);
+
+    assert.match(await exited(locked('yes | head -1 >/dev/null; echo "yes-status ${PIPESTATUS[0]}"'), 0), /^yes-status 141$/m);
+  } finally {
+    const errors = [];
+    for (const { child } of runs) {
+      child.stdin?.destroy();
+      if (!child.pid) continue;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, "could not clean up lab lock process groups");
+  }
 });
 
 test("macos-check reads Rosetta translation, the front pid and lipo slices", () => {
@@ -196,6 +259,32 @@ test("run-linux.sh syncs the smoke scripts to the lab host and forwards the rele
   }
   assert.ok(args.includes("--require-ubo"));
   assert.ok(!args.includes("--host"));
+});
+
+test("every subset of scripts/ a lab script ships to a remote host can source test-lab/lib.sh", () => {
+  const repo = join(here, "../..");
+  const shipped = readdirSync(here)
+    .filter((name) => name.endsWith(".sh"))
+    .flatMap((name) => [...readFileSync(join(here, name), "utf8").matchAll(/tar -C "\$repo_root" -cf - ([^|]+)\|/g)].map((match) => ({ name, paths: match[1].trim().split(/\s+/) })))
+    .filter(({ paths }) => paths.some((path) => path === "scripts" || path === "scripts/test-lab"));
+  assert.ok(shipped.length >= 3, JSON.stringify(shipped));
+  for (const { name, paths } of shipped) {
+    const remote = mkdtempSync(join(scratch, "shipped-"));
+    const pack = spawnSync("bash", ["-c", 'tar -C "$1" -cf - "${@:3}" | tar -C "$2" -xf -', "_", repo, remote, ...paths], { encoding: "utf8" });
+    assert.equal(pack.status, 0, pack.stderr);
+    const source = spawnSync("bash", ["-euc", '. "$1/scripts/test-lab/lib.sh"; echo sourced', "_", remote], { encoding: "utf8" });
+    assert.equal(source.stdout.trim(), "sourced", `${name} ships ${paths.join(" ")}: ${source.stderr}`);
+  }
+});
+
+test("status.sh reports a remote host from the scripts it ships there", () => {
+  const bin = mkdtempSync(join(scratch, "status-ssh-"));
+  writeFileSync(join(bin, "ssh"), '#!/bin/bash\ncd "$(dirname "$0")" && HOME="$PWD" exec bash -c "${@: -1}"\n');
+  chmodSync(join(bin, "ssh"), 0o755);
+  const res = run("status.sh", ["lab-mac"], { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(res.status, 0, res.stderr);
+  assert.doesNotMatch(res.stdout, /"reachable":false/);
+  assert.ok(JSON.parse(res.stdout.trim().split("\n").at(-1)).host);
 });
 
 test("a hostile package name never reaches a remote shell as code", () => {

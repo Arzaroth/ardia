@@ -93,16 +93,16 @@ test("the Agent check run restores the same paths the GPUI jobs save", () => {
 
 test("the Agent check run builds tests with the Cargo profile the GPUI job cached, so restored artifacts stay fresh", () => {
   const agentEnv = agentCheck.match(/\n {4}env:\n((?: {6}.*\n)+)/)[1];
-  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows", "windows-arm": "windows" })) {
+  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows-build", "windows-arm": "windows-build" })) {
     const cached = profileEnv(job(gpui, jobName), "unused", "TEST");
     assert.ok(Object.keys(cached).length, `gpui.yml's ${jobName} job sets its test profile`);
     assert.deepEqual(profileEnv(agentEnv, runner, "TEST"), cached, `${runner} matches gpui.yml's ${jobName} job`);
   }
   assert.deepEqual(profileEnv(agentEnv, "macos", "DEV"), {}, "debug builds a run sends back, such as scripts/build-gpui-macos.sh's, keep their debug info");
-  const overrides = [...gpuiTests.matchAll(/profile\.test\.package\.([\w-]+)\.opt-level=(\d+)/g)].map(([, name, level]) => `${name}=${level}`);
+  const overrides = [...gpuiTests.matchAll(/profile\.test\.package\.([\w-]+)\.opt-level=(\d+)/g)].flatMap(([, name, level]) => [name, level]);
   assert.ok(overrides.length, "gpui-tests.py raises some packages' test opt-level");
   assert.match(gpuiTests, /CARGO_PROFILE_TEST_OPT_LEVEL"\) == "0"/, "gpui-tests.py raises them only at test opt-level 0");
-  const written = agentCheck.match(/if \[ "\$CARGO_PROFILE_TEST_OPT_LEVEL" = 0 \]; then\n.*\n\s+printf '\[profile\.test\.package\.%s\]\\nopt-level = (\d+)\\n' ([\w -]+) >>/);
+  const written = agentCheck.match(/if \[ "\$CARGO_PROFILE_TEST_OPT_LEVEL" = 0 \]; then\n.*\n\s+printf '\[profile\.test\.package\.%s\]\\nopt-level = %s\\n' ([\w -]+) >>/);
   assert.ok(written, "agent-check.yml writes the same package overrides at test opt-level 0");
-  assert.deepEqual(written[2].trim().split(/\s+/).map((name) => `${name}=${written[1]}`), overrides);
+  assert.deepEqual(written[1].trim().split(/\s+/), overrides);
 });

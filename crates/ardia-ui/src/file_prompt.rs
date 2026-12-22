@@ -12,6 +12,28 @@ pub async fn chosen_path<E: Display>(
     })
 }
 
+pub async fn picked_path<E: Display>(
+    answer: impl Future<Output = Result<anyhow::Result<Option<Vec<PathBuf>>>, E>>,
+) -> Result<Option<PathBuf>, String> {
+    single_path(answer.await)
+}
+
+pub async fn picked_new_path<E: Display>(
+    answer: impl Future<Output = Result<anyhow::Result<Option<PathBuf>>, E>>,
+) -> Result<Option<PathBuf>, String> {
+    new_path(answer.await)
+}
+
+fn new_path<E: Display>(
+    answer: Result<anyhow::Result<Option<PathBuf>>, E>,
+) -> Result<Option<PathBuf>, String> {
+    match answer {
+        Ok(Ok(path)) => Ok(path),
+        Ok(Err(error)) => Err(format!("failed: {error:#}")),
+        Err(error) => Err(format!("closed without an answer: {error}")),
+    }
+}
+
 fn single_path<E: Display>(
     answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, E>,
 ) -> Result<Option<PathBuf>, String> {
@@ -29,7 +51,7 @@ fn single_path<E: Display>(
 
 #[cfg(test)]
 mod tests {
-    use super::{chosen_path, single_path};
+    use super::{chosen_path, new_path, picked_new_path, single_path};
     use futures::executor::block_on;
     use std::path::PathBuf;
 
@@ -66,6 +88,25 @@ mod tests {
             PathBuf::from("other.html"),
         ])));
         assert_eq!(chosen(answer), None);
+    }
+
+    #[test]
+    fn a_save_picker_answers_its_path_cancel_or_problem() {
+        let saved: Result<anyhow::Result<Option<PathBuf>>, &str> =
+            Ok(Ok(Some(PathBuf::from("Ardia Bookmarks.html"))));
+        assert_eq!(
+            block_on(picked_new_path(async { saved })),
+            Ok(Some(PathBuf::from("Ardia Bookmarks.html")))
+        );
+        assert_eq!(new_path::<&str>(Ok(Ok(None))), Ok(None));
+        assert_eq!(
+            new_path::<&str>(Ok(Err(anyhow::anyhow!("Show failed")))),
+            Err("failed: Show failed".to_owned())
+        );
+        assert_eq!(
+            new_path::<&str>(Err("canceled")),
+            Err("closed without an answer: canceled".to_owned())
+        );
     }
 
     #[test]

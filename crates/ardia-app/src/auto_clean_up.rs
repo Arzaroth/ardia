@@ -1,6 +1,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use ardia_platform::OsKind;
 use ardia_state::auto_clean_up;
 use ardia_state::model::Millis;
 use ardia_state::store::now_ms;
@@ -21,13 +22,29 @@ struct Shared {
     store: Weak<BrowserStore>,
     plan: Mutex<Plan>,
     wake: Condvar,
-    prev: Mutex<Arc<BrowserState>>,
+    inactive_for: Mutex<Option<Millis>>,
     clock: Box<dyn Fn() -> Millis + Send + Sync>,
 }
 
 pub struct AutoCleanUp {
     shared: Arc<Shared>,
     _watch: Subscription,
+}
+
+impl AutoCleanUp {
+    pub fn on_system_wake(&self) {
+        let _plan = self.shared.plan.lock();
+        self.shared.wake.notify_all();
+    }
+}
+
+fn sleep_until_due(os: OsKind, due: Millis, now: Millis) -> Duration {
+    let until_due = Duration::from_millis(due.saturating_sub(now).max(0) as u64);
+    if os.is_mac() {
+        until_due
+    } else {
+        until_due.min(Duration::from_secs(60))
+    }
 }
 
 impl Drop for AutoCleanUp {
@@ -51,9 +68,10 @@ impl Shared {
         self.wake.notify_all();
     }
 
-    fn changed(&self, state: &Arc<BrowserState>) {
-        let prev = std::mem::replace(&mut *self.prev.lock(), Arc::clone(state));
-        if auto_clean_up::inactive_for(state) != auto_clean_up::inactive_for(&prev) {
+    fn changed(&self, state: &BrowserState) {
+        let next = auto_clean_up::inactive_for(state);
+        let previous = std::mem::replace(&mut *self.inactive_for.lock(), next);
+        if next != previous {
             self.schedule(None);
         }
     }
@@ -141,12 +159,8 @@ impl Shared {
                                 plan.due = None;
                                 break;
                             }
-                            let generation = plan.generation;
-                            let wait = Duration::from_millis((due - now).min(60_000) as u64);
-                            self.wake.wait_for(&mut plan, wait);
-                            if plan.generation != generation {
-                                continue;
-                            }
+                            self.wake
+                                .wait_for(&mut plan, sleep_until_due(OsKind::current(), due, now));
                         }
                     }
                 }
@@ -156,8 +170,10 @@ impl Shared {
     }
 }
 
-pub fn start(store: &Arc<BrowserStore>) -> Option<AutoCleanUp> {
-    start_with(store, Box::new(now_ms))
+pub fn start(app: &crate::coordinator::AppCoordinator) {
+    if let Some(timer) = start_with(app.store(), Box::new(now_ms)) {
+        let _ = app.auto_clean_up.set(timer);
+    }
 }
 
 pub fn start_with(
@@ -168,7 +184,7 @@ pub fn start_with(
         store: Arc::downgrade(store),
         plan: Mutex::new(Plan::default()),
         wake: Condvar::new(),
-        prev: Mutex::new(store.snapshot()),
+        inactive_for: Mutex::new(store.read(auto_clean_up::inactive_for)),
         clock,
     });
     let watched = Arc::downgrade(&shared);
@@ -303,6 +319,40 @@ mod tests {
     }
 
     #[test]
+    fn system_wake_rechecks_the_full_deadline_after_sleep() {
+        for (os, seconds) in [
+            (OsKind::Mac, 7200),
+            (OsKind::Windows, 60),
+            (OsKind::Linux, 60),
+        ] {
+            assert_eq!(
+                sleep_until_due(os, 3 * HOUR, HOUR),
+                Duration::from_secs(seconds)
+            );
+        }
+        let world = world(&["https://a.test/", "https://b.test/"]);
+        turn_on(&world, 60.0);
+        let (entered, sleeping) = std::sync::mpsc::channel();
+        let clock = clocked(&world);
+        let timer = start_with(
+            &world.store,
+            Box::new(move || {
+                let now = clock();
+                let _ = entered.send(());
+                now
+            }),
+        )
+        .expect("starts");
+        for _ in 0..2 {
+            sleeping.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(open_tabs(&world) > 1);
+        world.clock.fetch_add(2 * HOUR, Ordering::SeqCst);
+        timer.on_system_wake();
+        eventually("overdue tabs after wake", || open_tabs(&world) == 1);
+    }
+
+    #[test]
     fn the_timer_closes_tabs_left_alone_past_the_setting_into_recently_cleaned() {
         let started = crate::telemetry::test_client::start_isolated(true);
         let world = world(&["https://a.test/", "https://b.test/", "https://c.test/"]);
@@ -400,6 +450,33 @@ mod tests {
         let all = counts.get(AUTO_TABS).and_then(|v| v.as_u64()).unwrap_or(0);
         assert!(hidden >= 1, "{counts:?}");
         assert!(all >= hidden, "{counts:?}");
+    }
+
+    #[test]
+    fn timer_releases_cleared_history() {
+        let world = world(&[]);
+        let store = &world.store;
+        let profile = store.snapshot().last_active_profile();
+        store
+            .dispatch(Action::RecordVisit {
+                profile: profile.clone(),
+                url: "https://example.test/".into(),
+                title: "Example".into(),
+                favicon: None,
+            })
+            .unwrap();
+        let history = Arc::downgrade(store.snapshot().history_of(&profile).unwrap());
+        let timer = start_with(store, clocked(&world)).unwrap();
+        turn_on(&world, 60.0);
+        store
+            .dispatch(Action::ClearHistory {
+                profile,
+                since: None,
+                until: Millis::MAX,
+            })
+            .unwrap();
+        assert_eq!(history.strong_count(), 0);
+        assert_eq!(timer.shared.plan.lock().generation, 2);
     }
 
     #[test]

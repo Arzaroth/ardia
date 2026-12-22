@@ -38,6 +38,7 @@ cleanup() {
   security delete-keychain "$keychain" 2>/dev/null || true
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -rf "$data" "$HOME/Library/Caches/$test_id" "$HOME/Library/Saved Application State/$test_id.savedState"
+  ardia_ls_forget "$work"
   rm -rf "$work"
 }
 trap cleanup EXIT

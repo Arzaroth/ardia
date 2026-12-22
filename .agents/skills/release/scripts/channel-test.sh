@@ -13,6 +13,7 @@ cleanup() {
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -f "$HOME/Library/Preferences/$test_id.plist"
+  ardia_ls_forget "$work"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -61,6 +62,7 @@ candidate() {
   [ "$channel" = stable ] || plist -c "Add :ACUpdateChannel string $channel" "$info_plist"
   codesign --force --deep --timestamp=none --sign "$identity" "$dir/$zip_name" 2>/dev/null
   (cd "$dir" && ditto -c -k --keepParent "$zip_name" "$work/candidates/Ardia-$short.zip")
+  ardia_ls_forget "$dir"
   rm -rf "$dir"
 }
 candidate "$nightly1" $((build + 1)) nightly
@@ -92,6 +94,7 @@ check "generate_appcast --channel nightly tags the nightly items and leaves the 
 
 scenario() {
   local what="$1" feed="$2" expected="$3" channels="${4:-}" copy="$work/run/$2-${4:-stable}"
+  ardia_ls_forget "$copy"
   rm -rf "$copy" && mkdir -p "$copy"
   cp -cR "$work/installed/$installed_name" "$copy/"
   defaults delete "$test_id" >/dev/null 2>&1 || true
@@ -103,6 +106,7 @@ scenario() {
   fi
   [ "$ok" = 1 ] || sed 's/^/      /' "$copy.log"
   check "$what" $ok
+  ardia_ls_forget "$copy"
   rm -rf "$copy"
 }
 scenario "$from on stable (every shipped build) isn't offered $nightly1" nightly-only none

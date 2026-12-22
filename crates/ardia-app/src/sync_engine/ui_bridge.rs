@@ -2,6 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ardia_state::ProfileId;
+pub use ardia_sync::choices::{ChoiceAck, SyncChoice};
+use ardia_sync::choices::{WriteChoices, write_choices_each};
 use ardia_ui::host_data::{HostTopics, SyncDevice, SyncFolderState, SyncStatus, SyncedProfile};
 use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
 
@@ -10,39 +12,9 @@ use crate::coordinator::AppCoordinator;
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
 
-pub struct ChoiceAck(Option<Box<dyn FnOnce(bool) + Send>>);
-
-impl ChoiceAck {
-    pub fn new(reply: impl FnOnce(bool) + Send + 'static) -> Self {
-        Self(Some(Box::new(reply)))
-    }
-
-    pub fn answer(mut self, landed: bool) {
-        if let Some(reply) = self.0.take() {
-            reply(landed);
-        }
-    }
-}
-
-impl Drop for ChoiceAck {
-    fn drop(&mut self) {
-        if let Some(reply) = self.0.take() {
-            reply(false);
-        }
-    }
-}
-
 pub struct HeldChoice {
     choice: SyncChoice,
     ack: Option<ChoiceAck>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum SyncChoice {
-    Type(String, bool),
-    Profile(ProfileId, bool),
-    OpenTabs(ProfileId, bool),
-    Stop,
 }
 
 #[derive(Default)]
@@ -83,11 +55,12 @@ impl Drop for FinishColdStart {
 #[derive(Default)]
 pub struct SyncInit {
     building: bool,
-    closed: bool,
+    pub(crate) closed: bool,
     waiters: Vec<Waiter>,
     choices: Vec<HeldChoice>,
     cold_start: Option<Arc<ColdStart>>,
     drain_save: Arc<parking_lot::Mutex<()>>,
+    pub(crate) folder_watch: super::folder_watch::SyncFolderWatch,
 }
 
 impl SyncInit {
@@ -126,10 +99,6 @@ pub fn when_ready(
         Some((engine, then)) => then(engine),
         None => warm(coordinator),
     }
-}
-
-pub fn choose(coordinator: &AppCoordinator, choice: SyncChoice) {
-    choose_then(coordinator, choice, None);
 }
 
 pub fn choose_then(coordinator: &AppCoordinator, choice: SyncChoice, ack: Option<ChoiceAck>) {
@@ -197,13 +166,6 @@ struct SaveChoices {
     remaining: Vec<HeldChoice>,
 }
 
-struct WriteChoices {
-    landed: Vec<bool>,
-    ok: bool,
-    unretried_error: bool,
-    processed: usize,
-}
-
 fn save_choices_then(
     coordinator: &AppCoordinator,
     choices: Vec<HeldChoice>,
@@ -267,240 +229,6 @@ fn write_choices(
     )
 }
 
-#[cfg(test)]
-pub(super) fn write_choices_on(
-    browser: &Arc<ardia_state::BrowserStore>,
-    key_store: Arc<dyn super::keys::KeyStore>,
-    fs: Arc<dyn super::store::Durable>,
-    data_dir: &Path,
-    choices: &[SyncChoice],
-    closing: bool,
-) -> bool {
-    write_choices_each(browser, key_store, fs, data_dir, choices, closing).ok
-}
-
-fn write_choices_each(
-    browser: &Arc<ardia_state::BrowserStore>,
-    key_store: Arc<dyn super::keys::KeyStore>,
-    fs: Arc<dyn super::store::Durable>,
-    data_dir: &Path,
-    choices: &[SyncChoice],
-    closing: bool,
-) -> WriteChoices {
-    use super::store::{self, Txn};
-    let mut landed = vec![false; choices.len()];
-    let outside = super::outside::EngineOutside::new(
-        super::host::SyncHost::detached(browser.clone()),
-        key_store,
-        Arc::new(super::keys::KeyState::default()),
-        super::vault::ubiquity(),
-        data_dir,
-    );
-    let key_for = |_: &str| None;
-    let handle = match store::migrate::open(data_dir, fs.clone(), &key_for) {
-        Ok(handle) => handle,
-        Err(problem) => {
-            log::warn!("[sync] a sync choice wasn't saved: {problem}");
-            return WriteChoices {
-                landed,
-                ok: false,
-                unretried_error: false,
-                processed: 0,
-            };
-        }
-    };
-    let mut saved = Ok(());
-    let mut unretried_error = false;
-    let mut processed = 0usize;
-    let mut committed = 0usize;
-    for (at, choice) in choices.iter().enumerate() {
-        let held = handle.lock();
-        let waiting = match store::migrate::still_deferred(fs.as_ref(), data_dir) {
-            Ok(waiting) => waiting,
-            Err(problem) => {
-                saved = Err(format!("sync.json couldn't be checked: {problem}"));
-                break;
-            }
-        };
-        if waiting {
-            let written = match choice {
-                SyncChoice::Stop => {
-                    drop(held);
-                    write_unmigrated(&handle, data_dir, fs.as_ref(), choice)
-                }
-                _ => write_unmigrated(&handle, data_dir, fs.as_ref(), choice),
-            };
-            match written {
-                Ok(Unmigrated::Saved) => {
-                    landed[at] = true;
-                    processed = at + 1;
-                    committed += 1;
-                }
-                Ok(Unmigrated::Unconfirmed(problem)) => {
-                    landed[at] = true;
-                    processed = at + 1;
-                    committed += 1;
-                    unretried_error = true;
-                    saved = Err(problem);
-                    break;
-                }
-                Ok(Unmigrated::DoesntApply) => {
-                    processed = at + 1;
-                }
-                Err(problem) => {
-                    saved = Err(problem);
-                    break;
-                }
-            }
-            continue;
-        }
-        drop(held);
-        let mut sync = handle.lock();
-        let base = sync.head().id;
-        let mut doc = (*sync.head().doc).clone();
-        let step = match choice {
-            SyncChoice::Type(data_type, on) => {
-                doc.types.insert(data_type.clone(), *on);
-                sync.commit(
-                    base,
-                    Txn {
-                        doc: Some(doc),
-                        ..Txn::default()
-                    },
-                )
-            }
-            SyncChoice::Profile(profile, on) => {
-                if !crate::profile_sync::mark_profile_synced(&mut doc, profile, *on) {
-                    processed = at + 1;
-                    continue;
-                }
-                sync.commit(
-                    base,
-                    Txn {
-                        doc: Some(doc),
-                        ..Txn::default()
-                    },
-                )
-            }
-            SyncChoice::OpenTabs(profile, on) => {
-                if !doc.profiles.contains_key(profile.as_str()) {
-                    processed = at + 1;
-                    continue;
-                }
-                crate::profile_sync::mark_open_tabs_synced(&mut doc, profile, *on);
-                sync.commit(
-                    base,
-                    Txn {
-                        doc: Some(doc),
-                        ..Txn::default()
-                    },
-                )
-            }
-            SyncChoice::Stop if !doc.enabled => Ok(base),
-            SyncChoice::Stop => {
-                let mut off = ardia_state::sync::SyncDoc {
-                    folder: doc.folder.take(),
-                    types: std::mem::take(&mut doc.types),
-                    ..ardia_state::sync::SyncDoc::default()
-                };
-                super::commits::carry_legacy_markers(&doc, &mut off);
-                sync.stop(base, off, None)
-            }
-        };
-        {
-            let now = sync.head().doc.clone();
-            match now.enabled {
-                true => outside.using(now.device_id.as_deref(), now.folder.as_deref()),
-                false => outside.using(None, None),
-            }
-        }
-        sync.run_effects(&outside, false);
-        landed[at] = matches!(step, Ok(_) | Err(super::store::CommitError::Unsynced(_)));
-        if landed[at] {
-            processed = at + 1;
-            committed += 1;
-        }
-        if let Err(problem) = step {
-            if matches!(problem, super::store::CommitError::Unsynced(_)) {
-                unretried_error = true;
-            }
-            saved = Err(problem.to_string());
-            break;
-        }
-    }
-    if let Err(problem) = handle.lock().flush_acks() {
-        log::warn!("[sync] a finished sync step wasn't recorded: {problem}");
-        unretried_error = true;
-        if saved.is_ok() {
-            saved = Err(problem.to_string());
-        }
-    }
-    if closing {
-        handle.lock().close();
-    }
-    match &saved {
-        Ok(()) if committed > 0 => {
-            ardia_telemetry::counts::add("sync_choices_saved_at_quit", committed as u64)
-        }
-        Ok(()) => {}
-        Err(problem) => log::warn!("[sync] a sync choice wasn't saved: {problem}"),
-    }
-    WriteChoices {
-        landed,
-        ok: saved.is_ok(),
-        unretried_error,
-        processed,
-    }
-}
-
-enum Unmigrated {
-    Saved,
-    Unconfirmed(String),
-    DoesntApply,
-}
-
-fn write_unmigrated(
-    handle: &super::store::StoreHandle,
-    data_dir: &Path,
-    fs: &dyn super::store::Durable,
-    choice: &SyncChoice,
-) -> Result<Unmigrated, String> {
-    let before = super::store::migrate::waiting_legacy_doc(fs, data_dir)?;
-    if let SyncChoice::Profile(profile, _) | SyncChoice::OpenTabs(profile, _) = choice
-        && !before.profiles.contains_key(profile.as_str())
-    {
-        super::store::migrate::check_absent_legacy_profile(fs, data_dir, profile.as_str())?;
-        return Ok(Unmigrated::DoesntApply);
-    }
-    let mut doc = before.clone();
-    match choice {
-        SyncChoice::Type(data_type, on) => {
-            doc.types.insert(data_type.clone(), *on);
-        }
-        SyncChoice::Profile(profile, on) => {
-            crate::profile_sync::mark_profile_synced(&mut doc, profile, *on);
-        }
-        SyncChoice::OpenTabs(profile, on) => {
-            crate::profile_sync::mark_open_tabs_synced(&mut doc, profile, *on);
-        }
-        SyncChoice::Stop => {
-            let off = ardia_state::sync::SyncDoc {
-                folder: doc.folder.take(),
-                types: std::mem::take(&mut doc.types),
-                ..ardia_state::sync::SyncDoc::default()
-            };
-            return match super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, None) {
-                Ok(_) => Ok(Unmigrated::Saved),
-                Err(super::store::CommitError::Unsynced(problem)) => {
-                    Ok(Unmigrated::Unconfirmed(problem))
-                }
-                Err(problem) => Err(problem.to_string()),
-            };
-        }
-    }
-    super::store::migrate::patch_legacy_doc(fs, data_dir, &before, &doc).map(|_| Unmigrated::Saved)
-}
-
 fn preview_choices(coordinator: &AppCoordinator, status: &mut SyncStatus) {
     for held in &coordinator.bridge.lock().sync_init.choices {
         match &held.choice {
@@ -538,7 +266,7 @@ fn warm(coordinator: &AppCoordinator) {
         return;
     };
     let cold_start = Arc::new(ColdStart::default());
-    {
+    let folder_watch = {
         let mut bridge = coordinator.bridge.lock();
         if bridge.sync_init.closed
             || !can_build(coordinator)
@@ -549,7 +277,8 @@ fn warm(coordinator: &AppCoordinator) {
         }
         bridge.sync_init.building = true;
         bridge.sync_init.cold_start = Some(cold_start.clone());
-    }
+        bridge.sync_init.folder_watch.clone()
+    };
     let scratch = coordinator.config.scratch;
     let store = coordinator.store.clone();
     let me = coordinator.weak();
@@ -560,8 +289,20 @@ fn warm(coordinator: &AppCoordinator) {
         .spawn(move || {
             let _finish = finish;
             let started = std::time::Instant::now();
-            let engine = SyncEngine::new(&data_dir, scratch, store.clone(), Some(me.clone()));
-            ardia_telemetry::counts::counting_under(consent.clone(), || engine.prepare());
+            let engine = SyncEngine::with_parts(
+                &data_dir,
+                !super::keys::uses_keychain(&data_dir, scratch),
+                store.clone(),
+                Some(me.clone()),
+                super::keys::store_for(&data_dir, scratch),
+                super::vault::ubiquity(),
+                super::device_name(),
+                super::this_device_details(crate::cli::current_app_version()),
+            );
+            ardia_telemetry::counts::counting_under(consent.clone(), || {
+                engine.prepare();
+                folder_watch.start(&engine);
+            });
             let shared =
                 crate::shared_folders::SharedFolders::new(&data_dir, scratch, store, me.clone());
             ardia_telemetry::counts::add_for(
@@ -571,7 +312,7 @@ fn warm(coordinator: &AppCoordinator) {
             );
             ardia_telemetry::counts::add_for(consent.as_ref(), "sync_cold_inits", 1);
             if let Some(coordinator) = me.upgrade() {
-                coordinator.post(move |coordinator| install(coordinator, engine, shared));
+                coordinator.post_under(consent, move |app| install(app, engine, shared));
             }
         });
     if let Err(problem) = spawned {
@@ -615,8 +356,9 @@ fn install(
         return;
     }
     let me = coordinator.weak();
-    engine.set_sink(Box::new(move |_| {
+    engine.set_sink(Arc::new(move |engine| {
         if let Some(coordinator) = me.upgrade() {
+            super::folder_watch::SyncFolderWatch::sync_coordinator(&coordinator, engine);
             coordinator.signal.emit(HostTopics::SYNC);
         }
     }));
@@ -641,14 +383,6 @@ pub fn running(coordinator: &AppCoordinator) -> Option<Arc<SyncEngine>> {
     coordinator.bridge.lock().sync_engine.clone()
 }
 
-pub fn shutdown(coordinator: &AppCoordinator) -> bool {
-    shutdown_within(coordinator, crate::sync_engine::QUIT_WAIT)
-}
-
-pub fn shutdown_within(coordinator: &AppCoordinator, wait: std::time::Duration) -> bool {
-    shutdown_by(coordinator, std::time::Instant::now() + wait).succeeded
-}
-
 pub fn shutdown_by(
     coordinator: &AppCoordinator,
     deadline: std::time::Instant,
@@ -666,12 +400,13 @@ pub fn shutdown_saving_choices_by(
     deadline: std::time::Instant,
 ) -> ardia_state::settled::Settled {
     use ardia_state::settled::Settled;
-    let (cold_start, drain_save) = {
+    let (cold_start, drain_save, folder_watcher) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.closed = true;
         (
             bridge.sync_init.cold_start.clone(),
             bridge.sync_init.drain_save.clone(),
+            bridge.sync_init.folder_watch.stop_handle(),
         )
     };
     if let Some(engine) = running(coordinator) {
@@ -686,6 +421,7 @@ pub fn shutdown_saving_choices_by(
         restore_choices(coordinator, saved.remaining);
         (saved.ok, saved.unretried_error)
     };
+    super::folder_watch::SyncFolderWatch::stop(folder_watcher);
     let cold_start_settled = if built_in_time {
         Settled::DONE
     } else {
@@ -756,7 +492,11 @@ pub fn shared_folders(
 
 fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
     use ardia_state::actions::Topics;
-    let previous = parking_lot::Mutex::new(coordinator.store.snapshot());
+    let previous = parking_lot::Mutex::new(
+        coordinator
+            .store
+            .read(ardia_state::BrowserState::tab_diff_snapshot),
+    );
     let weak = Arc::downgrade(engine);
     let shared = shared_folders(coordinator).map(|s| Arc::downgrade(&s));
     let topics = Topics::TABS
@@ -780,7 +520,8 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                     shared.note_store_change();
                 }
                 let Some(engine) = weak.upgrade() else { return };
-                let prev = std::mem::replace(&mut *previous.lock(), update.state.clone());
+                let next = update.state.tab_diff_snapshot();
+                let prev = std::mem::replace(&mut *previous.lock(), next);
                 engine.note_pin_choices(&prev, &update.state);
                 if !engine.enabled() {
                     return;
@@ -902,10 +643,19 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
             ardia_telemetry::counts::count("sync_choices_held_for_cold_init");
         }
     }
+    let app = coordinator.weak();
     on_sync_thread(
         coordinator,
         SyncAnswer::Failed("Sync isn’t available in this build.".to_owned()),
-        move |engine| super::actions::run(engine, action),
+        move |engine| {
+            super::actions::run(
+                &super::actions::ActionContext {
+                    engine: engine.clone(),
+                    app,
+                },
+                action,
+            )
+        },
     )
 }
 
@@ -974,6 +724,106 @@ mod deferred_choice_tests {
     use crate::sync_engine::keys::FileKeyStore;
     use crate::sync_engine::store::RealFs;
     use ardia_state::{BrowserState, BrowserStore, IdGen};
+
+    #[test]
+    fn the_sync_folder_is_watched_before_the_main_thread_installs_the_engine() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(
+            data.path().join("sync.json"),
+            serde_json::json!({"v": 1, "enabled": true, "folder": folder.path(), "deviceId": "dev-1"})
+                .to_string(),
+        )
+        .unwrap();
+        let app = AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+                "sync-watch",
+            ))),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig {
+                data_dir: Some(data.path().to_owned()),
+                scratch: true,
+                ..Default::default()
+            },
+        );
+        warm(&app);
+        let cold = app.bridge.lock().sync_init.cold_start.clone().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        assert!(cold.wait_by(deadline));
+        assert!(running(&app).is_none());
+        let watch = app.bridge.lock().sync_init.folder_watch.clone();
+        assert_eq!(watch.watched().as_deref(), folder.path().to_str());
+        let (saved, receipt) = std::sync::mpsc::channel();
+        let during_save = watch.clone();
+        choose_then(
+            &app,
+            SyncChoice::Type("history".into(), false),
+            Some(ChoiceAck::new(move |landed| {
+                saved.send((landed, during_save.watched())).unwrap();
+            })),
+        );
+        shutdown_by(&app, deadline);
+        let (landed, watched) = receipt.try_recv().unwrap();
+        assert!(landed);
+        assert_eq!(watched.as_deref(), folder.path().to_str());
+        assert!(watch.watched().is_none());
+    }
+
+    #[test]
+    fn store_watcher_releases_cleared_history() {
+        use ardia_state::Action;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "history",
+        )));
+        let engine = SyncEngine::with_parts(
+            data.path(),
+            true,
+            store.clone(),
+            None,
+            Box::new(FileKeyStore::new(data.path())),
+            Arc::new(ardia_sync::vault::PlainFolders),
+            "history".into(),
+            Default::default(),
+        );
+        engine.prepare();
+        let app = AppCoordinator::new(
+            store.clone(),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig::default(),
+        );
+        let profile = store.snapshot().last_active_profile();
+        let visit = Action::RecordVisit {
+            profile: profile.clone(),
+            url: "https://example.test/".into(),
+            title: "Example".into(),
+            favicon: None,
+        };
+        store.dispatch(visit.clone()).unwrap();
+        let history = || Arc::downgrade(store.snapshot().history_of(&profile).unwrap());
+        let initial = history();
+        watch_store(&app, &engine);
+        store.dispatch(visit).unwrap();
+        assert_eq!(initial.strong_count(), 0);
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("sidebarWidth", 300),
+                from_sync: false,
+            })
+            .unwrap();
+        let history = history();
+        store
+            .dispatch(Action::ClearHistory {
+                profile,
+                since: None,
+                until: i64::MAX,
+            })
+            .unwrap();
+        assert_eq!(history.strong_count(), 0);
+    }
 
     #[test]
     fn a_choice_for_an_unreadable_deferred_profile_is_reported_and_keeps_the_file() {

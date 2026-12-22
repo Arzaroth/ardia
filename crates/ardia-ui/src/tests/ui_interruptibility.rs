@@ -2,12 +2,9 @@ use std::time::{Duration, Instant};
 
 use ardia_state::windows::{Popover, Toast, ToastKind};
 use ardia_state::{Action, ProfileId, TabId};
-use gpui::{
-    AppContext as _, Bounds, Modifiers, Pixels, ScaledPixels, TestAppContext, VisualTestContext,
-    point, px,
-};
+use gpui::{Bounds, Modifiers, Pixels, ScaledPixels, TestAppContext, point, px};
 
-use super::support::Browser;
+use super::support::{Browser, InWindow, swipe_event};
 use crate::msg::Msg;
 use crate::popovers::closing::SitePanelMotion;
 use crate::popovers::toast::{ToastHold, ToastStack, toast_pose_now};
@@ -30,7 +27,7 @@ fn group_alpha_for(
     cx: &mut TestAppContext,
     target: Bounds<Pixels>,
 ) -> Option<f32> {
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
@@ -41,11 +38,10 @@ fn group_alpha_for(
             .find(|group| encloses(group.bounds, scale, target))
             .map(|group| group.alpha)
     })
-    .expect("the window is open")
 }
 
 fn any_faded_group(browser: &Browser, cx: &mut TestAppContext) -> Option<f32> {
-    cx.update_window(browser.handle.into(), |_, window, cx| {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
         window
@@ -55,7 +51,6 @@ fn any_faded_group(browser: &Browser, cx: &mut TestAppContext) -> Option<f32> {
             .find(|group| group.alpha > 0.0 && group.alpha < 1.0)
             .map(|group| group.alpha)
     })
-    .expect("the window is open")
 }
 
 fn step_ms(cx: &mut TestAppContext, browser: &Browser, millis: u64) {
@@ -64,37 +59,12 @@ fn step_ms(cx: &mut TestAppContext, browser: &Browser, millis: u64) {
     browser.redraw(cx);
 }
 
-fn swipe_event(
-    at: gpui::Point<gpui::Pixels>,
-    dx: f32,
-    phase: gpui::ScrollPhase,
-) -> gpui::ScrollEvent {
-    gpui::ScrollEvent {
-        position: at,
-        delta: gpui::ScrollDelta::Pixels(point(px(dx), px(0.))),
-        gesture_phase: phase,
-        ..gpui::ScrollEvent::default()
-    }
-}
-
 fn two_profile_browser(cx: &mut TestAppContext) -> (Browser, TabId, ProfileId, ProfileId) {
     let browser = Browser::open(cx);
-    let home = browser
-        .state()
-        .window(browser.window.as_str())
-        .expect("window")
-        .profile_id
-        .clone();
+    let home = browser.profile();
     let tab = browser.new_tab(cx, "https://emilkowal.ski/ui/interrupt");
     browser.new_tab(cx, "https://ardia.dev/notes");
-    browser.act(
-        cx,
-        Action::CreateProfile {
-            name: "Work".into(),
-            color: Some(ardia_theme::ProfileColor::Green),
-            icon: None,
-        },
-    );
+    browser.create_profile(cx, "Work", Some(ardia_theme::ProfileColor::Green));
     let work = browser
         .state()
         .profile_order
@@ -102,21 +72,9 @@ fn two_profile_browser(cx: &mut TestAppContext) -> (Browser, TabId, ProfileId, P
         .find(|p| **p != home)
         .cloned()
         .expect("work profile");
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: work.clone(),
-        },
-    );
+    browser.switch_profile(cx, &work);
     browser.new_tab(cx, "https://linear.app/ardia");
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: home.clone(),
-        },
-    );
+    browser.switch_profile(cx, &home);
     browser.redraw(cx);
     browser.settle_rows(cx);
     (browser, tab, home, work)
@@ -128,8 +86,8 @@ fn hover_row_until_card(
     tab: &TabId,
 ) -> (Bounds<Pixels>, Bounds<Pixels>) {
     let selector: &'static str = Box::leak(format!("tab-row:{}", tab.as_str()).into_boxed_str());
-    let row = browser.bounds(cx, selector).expect("the tab row");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let row = browser.drawn(cx, selector);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(row.center(), None, Modifiers::none());
     visual.run_until_parked();
     visual.simulate_mouse_move(
@@ -164,10 +122,7 @@ fn hover_card_fade_in_interrupted_by_dismiss_never_jumps_to_full_opacity(cx: &mu
         "expected mid-fade-in alpha, got {before}"
     );
     let key = browser.window.as_str().to_owned();
-    browser
-        .handle
-        .update(cx, |_, window, cx| hover_card::dismiss(&key, window, cx))
-        .expect("window open");
+    browser.update(cx, |_, window, cx| hover_card::dismiss(&key, window, cx));
     let after = group_alpha_for(&browser, cx, card).expect("mid-fade-out opacity group");
     assert!(
         (after - before).abs() < 0.05,
@@ -193,24 +148,21 @@ fn hover_card_fade_out_interrupted_by_rehover_never_jumps_to_zero(cx: &mut TestA
     step_ms(cx, &browser, 250);
     assert_eq!(group_alpha_for(&browser, cx, card), None);
     let key = browser.window.as_str().to_owned();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(
         point(row.left() - px(4.), row.center().y),
         None,
         Modifiers::none(),
     );
     visual.run_until_parked();
-    browser
-        .handle
-        .update(cx, |_, window, cx| hover_card::dismiss(&key, window, cx))
-        .expect("window open");
+    browser.update(cx, |_, window, cx| hover_card::dismiss(&key, window, cx));
     step_ms(cx, &browser, 60);
     let before = group_alpha_for(&browser, cx, card).expect("mid-fade-out opacity group");
     assert!(
         before > 0.1 && before < 0.9,
         "expected mid-fade-out alpha, got {before}"
     );
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(row.center(), None, Modifiers::none());
     visual.run_until_parked();
     let after = group_alpha_for(&browser, cx, card).expect("resumed fade-in opacity group");
@@ -235,12 +187,12 @@ fn strip_hover_fade_in_interrupted_by_press_never_jumps_to_full_opacity(cx: &mut
     let first = browser.active();
     browser.new_tab(cx, "https://a.test/");
     let other = browser.new_tab(cx, "https://b.test/");
-    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.activate_tab(cx, &first);
     browser.keys(cx, "shift-cmd-s");
     let chip_selector: &'static str =
         Box::leak(format!("strip-tab:{}", other.as_str()).into_boxed_str());
-    let chip = browser.bounds(cx, chip_selector).expect("the chip");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let chip = browser.drawn(cx, chip_selector);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(chip.center(), None, Modifiers::none());
     visual.run_until_parked();
     visual.simulate_mouse_move(
@@ -265,12 +217,9 @@ fn strip_hover_fade_in_interrupted_by_press_never_jumps_to_full_opacity(cx: &mut
         "expected mid-fade-in strip alpha, got {before}"
     );
     let key = browser.window.as_str().to_owned();
-    browser
-        .handle
-        .update(cx, |_, window, cx| {
-            strip_hover::chip_pressed(&key, &other, window, cx)
-        })
-        .expect("window open");
+    browser.update(cx, |_, window, cx| {
+        strip_hover::chip_pressed(&key, &other, window, cx)
+    });
     let after = group_alpha_for(&browser, cx, card).expect("mid-fade-out strip card");
     assert!(
         (after - before).abs() < 0.05,
@@ -288,12 +237,9 @@ fn strip_hover_fade_in_interrupted_by_press_never_jumps_to_full_opacity(cx: &mut
 fn site_controls_popover_open_interrupted_by_close_and_reopen_never_jumps(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let toggle = |cx: &mut TestAppContext| {
-        browser
-            .handle
-            .update(cx, |view, window, cx| {
-                view.handle(Msg::TogglePopover(Popover::SiteControls), window, cx)
-            })
-            .expect("window open");
+        browser.update(cx, |view, window, cx| {
+            view.handle(Msg::TogglePopover(Popover::SiteControls), window, cx)
+        });
         cx.run_until_parked();
     };
     toggle(cx);
@@ -340,7 +286,7 @@ fn hover_card_is_interrupted_immediately_on_profile_swipe(cx: &mut TestAppContex
     assert!(browser.bounds(cx, "tab-hover-card").is_some());
 
     let at = row.center();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::MayBegin));
     visual.simulate_event(swipe_event(at, -20.0, gpui::ScrollPhase::Began));
     visual.simulate_event(swipe_event(at, -28.0, gpui::ScrollPhase::Changed));
@@ -362,12 +308,7 @@ fn hover_card_is_interrupted_immediately_on_profile_swipe(cx: &mut TestAppContex
     visual.run_until_parked();
     step_ms(cx, &browser, 50);
 
-    let current = browser
-        .state()
-        .window(browser.window.as_str())
-        .expect("window")
-        .profile_id
-        .clone();
+    let current = browser.profile();
     assert_eq!(current, work, "swipe switched to the Work profile");
     assert!(
         !hover_card::has_overlay(browser.window.as_str()),
@@ -380,9 +321,9 @@ fn hover_card_is_interrupted_immediately_on_profile_swipe(cx: &mut TestAppContex
 fn pending_hover_card_timer_is_cancelled_by_profile_swipe(cx: &mut TestAppContext) {
     let (browser, tab, _home, _work) = two_profile_browser(cx);
     let selector: &'static str = Box::leak(format!("tab-row:{}", tab.as_str()).into_boxed_str());
-    let row = browser.bounds(cx, selector).expect("the tab row");
+    let row = browser.drawn(cx, selector);
     let at = row.center();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(at, None, Modifiers::none());
     visual.run_until_parked();
     visual.simulate_mouse_move(at + point(px(2.), px(0.)), None, Modifiers::none());
@@ -410,26 +351,14 @@ fn sibling_context_transitions_interrupt_hover_cards_immediately(cx: &mut TestAp
 
     let (_, _) = hover_row_until_card(&browser, cx, &tab);
     assert!(browser.bounds(cx, "tab-hover-card").is_some());
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: work,
-        },
-    );
+    browser.switch_profile(cx, &work);
     browser.redraw(cx);
     assert!(
         browser.bounds(cx, "tab-hover-card").is_none(),
         "programmatic profile switch interrupts hover card immediately"
     );
 
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: home,
-        },
-    );
+    browser.switch_profile(cx, &home);
     browser.redraw(cx);
     browser.settle_rows(cx);
     let (_, _) = hover_row_until_card(&browser, cx, &tab);
@@ -445,24 +374,18 @@ fn sibling_context_transitions_interrupt_hover_cards_immediately(cx: &mut TestAp
 
     let (_, _) = hover_row_until_card(&browser, cx, &tab);
     assert!(browser.bounds(cx, "tab-hover-card").is_some());
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::TogglePopover(Popover::SiteControls), window, cx)
-        })
-        .expect("window open");
+    browser.update(cx, |view, window, cx| {
+        view.handle(Msg::TogglePopover(Popover::SiteControls), window, cx)
+    });
     cx.run_until_parked();
     browser.redraw(cx);
     assert!(
         browser.bounds(cx, "tab-hover-card").is_none(),
         "opening a popover interrupts hover card immediately"
     );
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::TogglePopover(Popover::SiteControls), window, cx)
-        })
-        .expect("window open");
+    browser.update(cx, |view, window, cx| {
+        view.handle(Msg::TogglePopover(Popover::SiteControls), window, cx)
+    });
     cx.run_until_parked();
     step_ms(cx, &browser, 250);
 
@@ -498,10 +421,9 @@ fn sidebar_scroll_interrupt_still_runs_the_hover_card_leave_hook(cx: &mut TestAp
     );
     browser.redraw(cx);
     assert_eq!(left.get(), 1, "the leave hook runs exactly once");
-    assert!(
-        hover_card::kept_for(browser.window.as_str())
-            .iter()
-            .all(|(name, count)| *name != "hover_card::PENDING_LEAVES" || *count == 0)
+    assert_eq!(
+        crate::window::forget::kept_named(browser.window.as_str(), "hover_card::PENDING_LEAVES"),
+        0
     );
 }
 
@@ -510,12 +432,12 @@ fn strip_hover_is_interrupted_immediately_by_profile_switch_and_popover(cx: &mut
     let (browser, _tab, _home, work) = two_profile_browser(cx);
     let first = browser.active();
     let other = browser.new_tab(cx, "https://other.test/");
-    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.activate_tab(cx, &first);
     browser.keys(cx, "shift-cmd-s");
     let chip_selector: &'static str =
         Box::leak(format!("strip-tab:{}", other.as_str()).into_boxed_str());
-    let chip = browser.bounds(cx, chip_selector).expect("strip chip");
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let chip = browser.drawn(cx, chip_selector);
+    let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(chip.center(), None, Modifiers::none());
     visual.run_until_parked();
     visual.simulate_mouse_move(
@@ -533,13 +455,7 @@ fn strip_hover_is_interrupted_immediately_by_profile_switch_and_popover(cx: &mut
         }
         assert!(waited < 2000, "strip card opens");
     }
-    browser.act(
-        cx,
-        Action::SwitchProfile {
-            window: browser.window.clone(),
-            profile: work,
-        },
-    );
+    browser.switch_profile(cx, &work);
     browser.redraw(cx);
     assert!(
         browser.bounds(cx, "strip-hover-card").is_none(),

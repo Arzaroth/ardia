@@ -1,9 +1,13 @@
 package com.ardia.phone
 
 import com.ardia.browser.TouchScrollers
+import com.ardia.browsing.PageSwipe
 import com.ardia.browsing.SwipeDirection
+import com.ardia.browsing.SwipeSettle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageDragDecisionTest {
@@ -38,12 +42,14 @@ class PageDragDecisionTest {
     }
 
     @Test
-    fun edgesModeTakesOnlyDragsThatStartAtAnEdgeAndOffTakesNone() {
+    fun edgesModeTakesOnlyDragsThatStartAtAnEdgeOffTakesNoneAndAMissingModeIsEdges() {
         assertNull(decide(mode = SwipeMode.Edges, dx = 60f, startX = 500f))
         assertEquals(SwipeDirection.Back, decide(mode = SwipeMode.Edges, dx = 60f, startX = 20f)?.direction)
         assertEquals(SwipeDirection.Forward, decide(mode = SwipeMode.Edges, dx = -60f, startX = 1070f)?.direction)
         assertNull(decide(mode = SwipeMode.Off, dx = 60f))
-        assertEquals(SwipeMode.Off, SwipeMode.of("unknown"))
+        assertEquals(SwipeMode.Edges, SwipeMode.of("unknown"))
+        assertEquals(SwipeMode.Edges, SwipeMode.of(null))
+        assertEquals(SwipeMode.Off, SwipeMode.of("off"))
         assertEquals(SwipeMode.Edges, SwipeMode.of("edges"))
     }
 
@@ -189,5 +195,13 @@ class PageDragDecisionTest {
         assertNull(TouchScrollers.parseInnerScroll("innerScroll:a:12:2"))
         assertNull(TouchScrollers.parseInnerScroll("innerScroll:a:12"))
         assertNull(TouchScrollers.parseInnerScroll("touchScroller:100"))
+    }
+
+    @Test
+    fun aSwipeChainsOnlyWhileTheLastInHistorySwipeSettles() {
+        assertTrue(PageSwipe.takesTouch(busy = false, settling = null))
+        assertTrue(PageSwipe.takesTouch(busy = true, settling = SwipeSettle.InHistory))
+        assertFalse(PageSwipe.takesTouch(busy = true, settling = SwipeSettle.PastHistory))
+        assertFalse(PageSwipe.takesTouch(busy = true, settling = null))
     }
 }

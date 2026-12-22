@@ -1,39 +1,13 @@
-use ardia_state::{Action, BrowserState, TabId};
+use ardia_state::{Action, TabId};
 use gpui::{TestAppContext, point, px};
 
-use super::support::Browser;
+use super::support::{Browser, remove_default_containers, window_of};
 use crate::host::NativeMenuItem;
 use crate::mock::HostCall;
 use crate::msg::{MenuTarget, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, key_equivalent, native_menu};
 use crate::popovers::menu_items::tab_or_selection;
 use crate::sidebar::overflow_menu::overflow_menu;
-
-fn remove_default_containers(browser: &Browser, cx: &mut TestAppContext) {
-    let profile = browser.state().profile_order[0].clone();
-    let containers = browser
-        .state()
-        .profile(profile.as_str())
-        .expect("profile")
-        .containers
-        .clone();
-    for container in containers {
-        browser.act(
-            cx,
-            Action::DeleteContainer {
-                profile: profile.clone(),
-                container: container.id,
-            },
-        );
-    }
-}
-
-fn window_of(browser: &Browser, state: &BrowserState) -> ardia_state::windows::BrowserWindow {
-    state
-        .window(browser.window.as_str())
-        .map(|w| w.as_ref().clone())
-        .expect("window")
-}
 
 fn find<'a>(items: &'a [NativeMenuItem], title: &str) -> &'a NativeMenuItem {
     items
@@ -199,7 +173,8 @@ fn the_overflow_menu_matches_the_old_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn duplicate_pages_can_be_closed_from_the_overflow_menu(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
-    browser.new_tab(cx, "https://example.org/same#one");
+    browser.new_tab(cx, "https://example.org/same#");
+    browser.new_tab(cx, "https://example.org/same#two");
     browser.new_tab(cx, "https://example.org/same/");
     let state = browser.state();
     let window = window_of(&browser, &state);
@@ -215,19 +190,16 @@ fn a_right_click_shows_a_native_menu_and_runs_the_pick(cx: &mut TestAppContext) 
     let tab: TabId = browser.active();
     let before = browser.tab_count();
     browser.host.set_menu_pick(Some(Some("duplicate".into())));
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(
-                Msg::Menu(Some((
-                    MenuTarget::Tab(tab.clone()),
-                    point(px(60.), px(80.)),
-                ))),
-                window,
-                cx,
-            )
-        })
-        .expect("open");
+    browser.update(cx, |view, window, cx| {
+        view.handle(
+            Msg::Menu(Some((
+                MenuTarget::Tab(tab.clone()),
+                point(px(60.), px(80.)),
+            ))),
+            window,
+            cx,
+        )
+    });
     browser.redraw(cx);
     cx.run_until_parked();
     assert!(browser.bounds(cx, "context-menu").is_none());
@@ -249,16 +221,13 @@ fn dismissing_the_native_menu_changes_nothing(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let before = browser.tab_count();
     browser.host.set_menu_pick(Some(None));
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(
-                Msg::Menu(Some((MenuTarget::SidebarOverflow, point(px(60.), px(80.))))),
-                window,
-                cx,
-            )
-        })
-        .expect("open");
+    browser.update(cx, |view, window, cx| {
+        view.handle(
+            Msg::Menu(Some((MenuTarget::SidebarOverflow, point(px(60.), px(80.))))),
+            window,
+            cx,
+        )
+    });
     browser.redraw(cx);
     cx.run_until_parked();
     assert!(browser.bounds(cx, "context-menu").is_none());
@@ -333,7 +302,7 @@ fn the_shown_tabs_native_menu_matches_the_old_reference_dump(cx: &mut TestAppCon
         "Duplicate [plus.square.on.square]",
         "Open in Split View [rectangle.split.2x1] ⌃⇧=",
         "Mute Tab [speaker.slash]",
-        "Mute Site [speaker.slash] ⌥ (alt)",
+        "Mute Site [speaker.slash]",
         "---",
         "Pin Tab [pin] ⌥⇧⌘D",
         "Move to [arrow.up.forward.square] ›",
@@ -380,6 +349,50 @@ fn deep(entries: &[MenuEntry]) -> Vec<String> {
     lines
 }
 
+fn mute_rows(browser: &Browser, tab: &TabId) -> Vec<String> {
+    let state = browser.state();
+    deep(&tab_or_selection(&state, &window_of(browser, &state), tab))
+        .into_iter()
+        .filter(|line| !line.ends_with("(alt)"))
+        .filter_map(|line| line.split(" [").next().map(str::to_owned))
+        .filter(|title| {
+            ["Mute Tab", "Unmute Tab", "Mute Site", "Unmute Site"].contains(&title.as_str())
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn the_tab_menu_shows_mute_tab_and_mute_site_side_by_side(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://www.music.test/a");
+    assert_eq!(mute_rows(&browser, &tab), ["Mute Tab", "Mute Site"]);
+    browser.act(
+        cx,
+        Action::SetMuted {
+            tab: tab.clone(),
+            muted: true,
+        },
+    );
+    assert_eq!(mute_rows(&browser, &tab), ["Unmute Tab", "Mute Site"]);
+    browser.act(
+        cx,
+        Action::SetSiteMuted {
+            tab: tab.clone(),
+            muted: true,
+        },
+    );
+    assert_eq!(mute_rows(&browser, &tab), ["Unmute Site"]);
+    let other = browser.new_tab(cx, "https://music.test/b");
+    assert_eq!(mute_rows(&browser, &other), ["Unmute Site"]);
+}
+
+#[gpui::test]
+fn a_page_without_a_host_offers_only_mute_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "about:blank");
+    assert_eq!(mute_rows(&browser, &tab), ["Mute Tab"]);
+}
+
 #[gpui::test]
 fn exit_picture_in_picture_joins_the_quick_actions_while_a_video_floats(cx: &mut TestAppContext) {
     use crate::popovers::menu_items::tab_or_selection_full;
@@ -415,7 +428,7 @@ fn exit_picture_in_picture_joins_the_quick_actions_while_a_video_floats(cx: &mut
         .iter()
         .position(|l| l == "Exit Picture in Picture [pip.exit]")
         .expect("the row is there");
-    assert_eq!(lines[at - 1], "Mute Site [speaker.slash] ⌥ (alt)");
+    assert_eq!(lines[at - 1], "Mute Site [speaker.slash]");
     assert_eq!(lines[at + 1], "---");
 }
 
@@ -565,7 +578,7 @@ fn a_top_apps_tile_matches_the_old_reference_dump(cx: &mut TestAppContext) {
         "Copy Link as Markdown [link] ⌥ (alt)",
         "Duplicate [plus.square.on.square]",
         "Mute Tab [speaker.slash]",
-        "Mute Site [speaker.slash] ⌥ (alt)",
+        "Mute Site [speaker.slash]",
         "---",
         "Unpin from Top Apps [pin.slash]",
         "Move to [arrow.up.forward.square] ›",
@@ -613,12 +626,9 @@ fn edit_pinned_url_asks_like_the_old_sheet_and_saves_the_answer(cx: &mut TestApp
     browser
         .host
         .set_prompt_answer(Some(Some("b.com/start".into())));
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::EditPinnedUrl(a.clone()), window, cx)
-        })
-        .expect("edit");
+    browser.update(cx, |view, window, cx| {
+        view.handle(Msg::EditPinnedUrl(a.clone()), window, cx)
+    });
     cx.run_until_parked();
     let asked = browser
         .host
@@ -651,12 +661,9 @@ fn new_folder_makes_a_folder_and_asks_for_its_name(cx: &mut TestAppContext) {
         },
     );
     browser.host.set_prompt_answer(Some(Some("Work".into())));
-    browser
-        .handle
-        .update(cx, |view, window, cx| {
-            view.handle(Msg::NewTileFolder(a.clone()), window, cx)
-        })
-        .expect("new folder");
+    browser.update(cx, |view, window, cx| {
+        view.handle(Msg::NewTileFolder(a.clone()), window, cx)
+    });
     cx.run_until_parked();
     let asked = browser
         .host
@@ -717,4 +724,114 @@ fn a_tile_away_from_home_offers_reset_and_replace(cx: &mut TestAppContext) {
         lines.contains(&"  Replace Pinned URL with Current [pin]".to_owned()),
         "{lines:#?}"
     );
+}
+
+#[gpui::test]
+fn a_gmail_tile_on_an_open_email_offers_reset_and_replace(cx: &mut TestAppContext) {
+    use ardia_state::model::TabPin;
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://mail.google.com/mail/u/0/#inbox");
+    browser.new_tab(cx, "https://b.com/");
+    browser.act(
+        cx,
+        ardia_state::Action::SetPin {
+            tab: a.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    browser.act(
+        cx,
+        ardia_state::Action::UpdatePage {
+            tab: a.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some("https://mail.google.com/mail/u/0/#inbox/FMfcgzQZTabcdef".into()),
+                ..ardia_state::PageUpdate::default()
+            },
+        },
+    );
+    let state = browser.state();
+    let lines = deep(&tab_or_selection(&state, &window_of(&browser, &state), &a));
+    assert!(
+        lines.contains(&"Reset Pinned Tab [arrow.uturn.backward]".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.contains(&"  Replace Pinned URL with Current [pin]".to_owned()),
+        "{lines:#?}"
+    );
+}
+
+#[gpui::test]
+fn a_keyed_menu_customizes_only_its_target_and_unmount_restores_native(cx: &mut TestAppContext) {
+    use crate::chrome_slots::{self, Composition, Contribution, SlotId};
+    use gpui::{InteractiveElement, IntoElement, Styled, div};
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser.host.set_menu_pick(Some(None));
+    let handle = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new("demo", SlotId::MenusTab, Composition::Replace, |_, _| {
+                div()
+                    .w(px(140.))
+                    .h(px(64.))
+                    .debug_selector(|| "plugin-tab-action".into())
+                    .into_any_element()
+            })
+            .for_key(tab.to_string()),
+            cx,
+        )
+    });
+    let open = |cx: &mut TestAppContext| {
+        browser.update(cx, |view, window, cx| {
+            view.handle(
+                Msg::Menu(Some((
+                    MenuTarget::Tab(tab.clone()),
+                    point(px(64.), px(96.)),
+                ))),
+                window,
+                cx,
+            );
+        });
+        browser.redraw(cx);
+        cx.run_until_parked();
+    };
+    open(cx);
+    assert!(browser.bounds(cx, "plugin-tab-action").is_some());
+    assert!(
+        !browser
+            .host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::ShowMenu(_)))
+    );
+    cx.update(|cx| handle.dispose(cx));
+    browser.redraw(cx);
+    cx.run_until_parked();
+    assert!(browser.bounds(cx, "plugin-tab-action").is_none());
+    assert!(
+        browser
+            .host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::ShowMenu(_)))
+    );
+}
+
+#[gpui::test]
+fn a_text_prompt_asked_while_the_browser_window_updates_opens_once_the_update_ends(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let prompt = crate::host::TextPrompt {
+        title: "Edit Pinned Page".into(),
+        value: "https://a.com/".into(),
+        confirm: "Save".into(),
+        ..Default::default()
+    };
+    let _reply = browser.update(cx, |_, window, cx| {
+        crate::alert::prompt_text(window, cx, &prompt)
+    });
+    cx.run_until_parked();
+    let shown = browser.update(cx, |_, window, _| window.has_active_prompt());
+    assert!(shown, "the prompt opens in the browser window");
 }

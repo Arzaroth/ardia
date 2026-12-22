@@ -16,11 +16,15 @@ use ardia_engine::{
 };
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
-use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, BrowserStore, TabId, WindowId};
 use serde_json::{Value, json};
+
+use crate::common::{fresh_state, pump};
+
+mod cli_containers_private;
+mod tab_clone;
 
 struct Running {
     engine: Arc<MockBrowserEngine>,
@@ -57,14 +61,6 @@ impl Pause {
     }
 }
 
-fn pump(app: &AppCoordinator) {
-    for _ in 0..12 {
-        if app.pump().rounds == 0 {
-            break;
-        }
-    }
-}
-
 fn running() -> Running {
     running_on(MockBrowserEngine::started())
 }
@@ -78,14 +74,7 @@ fn running_on(engine: MockBrowserEngine) -> Running {
 }
 
 fn running_with(engine: MockBrowserEngine, config: CoordinatorConfig) -> Running {
-    running_seeded(
-        engine,
-        config,
-        BrowserState::from_session(
-            SessionData::fresh(LoadOptions::default()),
-            1_795_000_000_000,
-        ),
-    )
+    running_seeded(engine, config, fresh_state())
 }
 
 fn running_seeded(
@@ -438,6 +427,49 @@ fn a_window_closes_through_the_socket_and_little_ardia_opens_and_moves() {
     assert_eq!(state.window(landed).map(|w| w.kind), Some(WindowKind::Main));
     assert_eq!(error(&replies[4]).0, "no_window");
     let _ = first;
+}
+
+#[test]
+fn missing_tab_services_signal_the_cli_fallback() {
+    let r = running();
+    let tab = r.open(&r.main_window(), "https://page.example").to_string();
+    let replies = r.talk(move |c| {
+        [
+            c.call(
+                "tabs.input",
+                json!({ "tab": tab, "action": "click", "x": 3, "y": 4 }),
+            ),
+            c.call("tabs.diagnostics", json!({ "tab": tab })),
+        ]
+    });
+    let missing = (
+        "failed".to_owned(),
+        "This Ardia's engine can't do that yet; update Ardia.".to_owned(),
+    );
+    assert_eq!(replies.each_ref().map(error), [missing.clone(), missing]);
+}
+
+#[test]
+fn a_failed_click_after_priming_does_not_signal_a_retry() {
+    let r = running();
+    r.engine.set_service_handler("ac_tab_input", |_, args| {
+        if args["prime"] == true {
+            Ok(json!({ "painted": true, "token": 9 }))
+        } else {
+            Err(EngineError::Cancelled)
+        }
+    });
+    let tab = r.open(&r.main_window(), "https://page.example").to_string();
+    let reply = r.talk(move |c| {
+        c.call(
+            "tabs.input",
+            json!({ "tab": tab, "action": "click", "x": 3, "y": 4 }),
+        )
+    });
+    assert_eq!(
+        error(&reply),
+        ("failed".into(), EngineError::Cancelled.to_string())
+    );
 }
 
 #[test]
@@ -2782,6 +2814,133 @@ fn a_request_that_runs_out_of_time_moves_nothing_even_when_its_reply_comes_late(
     staying.leave();
 }
 
+fn question_shows(r: &Running) -> bool {
+    r.app.held_confirmations() == 1
+}
+
+fn ask_then_hang_up(r: &Running, method: &str, params: Value) {
+    r.app.hold_confirmations();
+    let mut stream = UnixStream::connect(&r.path).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({ "id": 1, "method": method, "params": params })
+    )
+    .unwrap();
+    assert!(
+        wait_pumping(r, || question_shows(r), Duration::from_secs(10)),
+        "{method} asks first"
+    );
+    drop(stream);
+    assert!(
+        wait_pumping(r, || !question_shows(r), Duration::from_secs(10)),
+        "{method}'s question closes with the program that asked it"
+    );
+    r.app.answer_held_confirmations(true);
+    for _ in 0..5 {
+        pump(&r.app);
+        r.app.poll_parked();
+    }
+}
+
+fn work_profile(r: &Running) -> ardia_state::ProfileId {
+    let work = r
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("a profile");
+    pump(&r.app);
+    work
+}
+
+#[test]
+fn a_profile_delete_question_closes_with_the_program_that_asked_it() {
+    let r = running();
+    let work = work_profile(&r);
+    ask_then_hang_up(
+        &r,
+        "profiles.delete",
+        json!({ "profile": work.to_string() }),
+    );
+    assert!(
+        r.app.store().snapshot().profiles.contains_key(&work),
+        "a yes for a program that left deletes nothing"
+    );
+}
+
+const REMOVABLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn with_a_removable_extension() -> Running {
+    let engine = MockBrowserEngine::started();
+    engine.set_service_handler("ac_extensions_list", |_, _| {
+        Ok(json!({ "extensions": [
+            { "id": REMOVABLE, "name": "Alpha", "enabled": true, "mayModify": true }
+        ] }))
+    });
+    running_on(engine)
+}
+
+fn uninstalls(r: &Running) -> usize {
+    r.engine
+        .calls()
+        .into_iter()
+        .filter(|call| {
+            matches!(call, ardia_engine::mock::MockCall::Service { name, .. } if name.contains("uninstall"))
+        })
+        .count()
+}
+
+#[test]
+fn an_extension_uninstall_question_closes_with_the_program_that_asked_it() {
+    let r = with_a_removable_extension();
+    r.main_window();
+    ask_then_hang_up(&r, "extensions.uninstall", json!({ "id": REMOVABLE }));
+    assert_eq!(
+        uninstalls(&r),
+        0,
+        "a yes for a program that left removes nothing"
+    );
+}
+
+#[test]
+fn an_extension_uninstall_confirmed_after_its_deadline_removes_nothing() {
+    let r = with_a_removable_extension();
+    r.main_window();
+    r.app.hold_confirmations();
+    let staying = calling_and_staying(
+        r.path.clone(),
+        "extensions.uninstall",
+        json!({ "id": REMOVABLE }),
+    );
+    assert!(wait_pumping(
+        &r,
+        || question_shows(&r),
+        Duration::from_secs(10)
+    ));
+    r.advance(Duration::from_secs(600));
+    r.app.answer_held_confirmations(true);
+    let reply = staying.reply_while_pumping(&r);
+    assert_eq!(
+        error(&reply),
+        (
+            "failed".into(),
+            ardia_app::control_protocol::NO_ANSWER_IN_TIME.into()
+        ),
+        "{reply}"
+    );
+    assert_eq!(
+        uninstalls(&r),
+        0,
+        "a yes that comes after the socket gave up removes nothing"
+    );
+    staying.leave();
+}
+
 #[test]
 fn a_profile_delete_confirmed_after_its_deadline_deletes_nothing() {
     let r = running();
@@ -3643,7 +3802,8 @@ fn a_handoff_that_becomes_active_before_the_permission_callback_posts_no_notice(
     ));
     notes.active.store(true, Ordering::SeqCst);
     r.app.follow_platform_focus(Some(&r.main_window()));
-    for callback in notes.pending.lock().unwrap().drain(..) {
+    let answers = std::mem::take(&mut *notes.pending.lock().unwrap());
+    for callback in answers {
         callback(true);
     }
     linger(&r);
@@ -4304,6 +4464,9 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
                 "networkDelta": { "entries": [{ "seq": 2, "url": "https://u:p@api.example/fail?secret=1" }] },
                 "pageDelta": { "snapshotGen": 4, "frameId": "MAIN-1", "mainNavSeq": 2, "unchanged": false, "fullRequired": false },
                 "seenRef": args.get("ref").cloned().unwrap_or(Value::Null),
+                "seenPoints": args.get("points").cloned().unwrap_or(Value::Null),
+                "seenMode": args.get("mode").cloned().unwrap_or(Value::Null),
+                "seenDelayMs": args.get("delayMs").cloned().unwrap_or(Value::Null),
             }))
         });
 
@@ -4347,6 +4510,16 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
                 "tabs.act",
                 json!({ "tab": tab_id, "action": "navigate", "url": "" }),
             ),
+            c.call(
+                "tabs.act",
+                json!({
+                    "tab": tab_id,
+                    "action": "clickBatch",
+                    "points": [[10, 20], { "x": 30, "y": 40 }],
+                    "mode": "stroke",
+                    "delayMs": 15.0
+                }),
+            ),
         ]
     });
 
@@ -4386,6 +4559,17 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
         "https://api.example/fail"
     );
     assert_eq!(error(&replies[6]).0, "bad_request", "{}", replies[6]);
+    assert_eq!(
+        replies[7]["result"]["action"], "clickBatch",
+        "{}",
+        replies[7]
+    );
+    assert_eq!(
+        replies[7]["result"]["seenPoints"],
+        json!([[10, 20], { "x": 30, "y": 40 }])
+    );
+    assert_eq!(replies[7]["result"]["seenMode"], "stroke");
+    assert_eq!(replies[7]["result"]["seenDelayMs"], 15);
 
     let file_tab = r.open(&window, "file:///tmp/secret.html");
     for method in ["tabs.pageDelta", "tabs.networkDelta", "tabs.act"] {

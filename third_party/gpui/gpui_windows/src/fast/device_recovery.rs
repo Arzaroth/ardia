@@ -36,6 +36,10 @@ impl RecoveryState {
         self.pending_resize = None;
     }
 
+    pub(crate) fn clear_pending_resize(&mut self) {
+        self.pending_resize = None;
+    }
+
     /// Counts a failed rebuild; `false` once the window has used up its attempts.
     fn failed(&mut self) -> bool {
         self.failed_recoveries += 1;
@@ -95,6 +99,7 @@ pub(crate) fn recover(window: &WindowsWindowInner, devices: &DirectXDevices) -> 
     let mut renderer = window.state.renderer.borrow_mut();
     let Err(error) = renderer.handle_device_lost(devices) else {
         renderer.fast_recovery.recovered();
+        crate::fast::frame_schedule::watch_idle(devices, &window.executor);
         return true;
     };
     let device_lost = unsafe { devices.device.GetDeviceRemovedReason() }.err();

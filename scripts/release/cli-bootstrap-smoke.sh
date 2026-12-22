@@ -22,6 +22,7 @@ version="${2:?$usage}"
 fixtures="$(cd "${3:?$usage}" && pwd -P)"
 earlier="${4:+$(cd "$4" && pwd -P)}"
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
+. "$root/scripts/lib/launchservices.sh"
 case "$app" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
 case "$earlier" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
 read -r pinned file sha < <(python3 -I -c 'import json, sys; p = next(p for p in json.load(open(sys.argv[1]))["plugins"] if p["name"] == "cli"); a = p["artifacts"]["macos-arm64"]; print(p["version"], a["file"], a["sha256"])' "$root/apps/browser/official-plugins.json")
@@ -35,6 +36,7 @@ stop() {
 }
 cleanup() {
   stop
+  ardia_ls_forget "$app" ${earlier:+"$earlier"}
   chmod -R u+w "$work" 2>/dev/null || true
   rm -rf "$work"
 }

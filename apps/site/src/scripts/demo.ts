@@ -14,16 +14,12 @@ const DEFER_SCROLL_PX = 40;
 const DEFER_PRELOAD_MARGIN = "300px 0px";
 const SCROLL_IDLE_MS = 220;
 const HERO_WAIT_MS = 1200;
-const FALLBACK_TIMEOUT_MS = 25000;
 
 const root = document.querySelector<HTMLElement>("[data-demo]");
 const stage = root?.querySelector<HTMLElement>("[data-demo-stage]");
 const frame = stage?.querySelector<HTMLIFrameElement>(".demo-frame");
 const poster = root?.querySelector<HTMLElement>("[data-demo-poster]");
-const playButton = root?.querySelector<HTMLButtonElement>("[data-demo-play]");
-const video = root?.querySelector<HTMLVideoElement>("[data-demo-video]");
 const controls = document.querySelector<HTMLElement>("[data-demo-controls]");
-const videoToggle = controls?.querySelector<HTMLButtonElement>("[data-demo-video-toggle]");
 
 function minLogicalWidth(boxWidth: number) {
   const t = Math.min(1, Math.max(0, (boxWidth - PHONE_BOX_WIDTH) / (DESKTOP_BOX_WIDTH - PHONE_BOX_WIDTH)));
@@ -54,7 +50,7 @@ function restWhileFar(box: HTMLElement) {
   observer.observe(box);
 }
 
-function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc: string, onStart: () => void, onLoad: () => void) {
+function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc: string, onLoad: () => void) {
   let started = false;
   let inView = false;
   let visibleObserver: IntersectionObserver | null = null;
@@ -79,7 +75,6 @@ function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc
     started = true;
     cleanup();
     delete frameEl.dataset.src;
-    onStart();
     frameEl.addEventListener("load", onLoad, { once: true });
     frameEl.src = deferredSrc;
   };
@@ -158,61 +153,14 @@ function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc
   if (location.hash === "#demo") loadNow();
 }
 
-function wireVideo(rootEl: HTMLElement) {
-  let showingVideo = false;
-
-  const openVideo = () => {
-    if (!video) return;
-    if (!video.src && video.dataset.src) video.src = video.dataset.src;
-    showingVideo = true;
-    rootEl.dataset.video = "";
-    video.hidden = false;
-    if (videoToggle) videoToggle.textContent = "Back to live demo";
-    void video.play();
-  };
-
-  const closeVideo = () => {
-    if (!video) return;
-    showingVideo = false;
-    delete rootEl.dataset.video;
-    video.pause();
-    video.hidden = true;
-    if (videoToggle) videoToggle.textContent = "Watch walkthrough";
-  };
-
-  playButton?.addEventListener("click", openVideo);
-  videoToggle?.addEventListener("click", () => {
-    if (showingVideo) closeVideo();
-    else openVideo();
-  });
-}
-
 function start(rootEl: HTMLElement, box: HTMLElement, frameEl: HTMLIFrameElement) {
   fit(frameEl, box);
   new ResizeObserver(() => fit(frameEl, box)).observe(box);
   restWhileFar(box);
-  wireVideo(rootEl);
-
-  let fallbackTimer = 0;
-
-  const showFallback = () => {
-    if (rootEl.dataset.live === "") return;
-    clearTimeout(fallbackTimer);
-    rootEl.dataset.fallback = "";
-    if (playButton) playButton.hidden = false;
-  };
-
-  const armFallback = () => {
-    if (fallbackTimer || rootEl.dataset.live === "") return;
-    fallbackTimer = window.setTimeout(showFallback, FALLBACK_TIMEOUT_MS);
-  };
 
   const goLive = () => {
     if (rootEl.dataset.live === "") return;
-    clearTimeout(fallbackTimer);
-    delete rootEl.dataset.fallback;
     rootEl.dataset.live = "";
-    if (playButton) playButton.hidden = true;
     poster?.setAttribute("inert", "");
     if (controls) controls.hidden = false;
   };
@@ -221,15 +169,13 @@ function start(rootEl: HTMLElement, box: HTMLElement, frameEl: HTMLIFrameElement
     if (event.source !== frameEl.contentWindow || event.origin !== location.origin || !event.data || typeof event.data !== "object") return;
     if (event.data.type === "ardia-demo:ready") goLive();
     if (event.data.type === "ardia-demo:engaged") rootEl.setAttribute("data-engaged", "");
-    if (event.data.type === "ardia-demo:error") showFallback();
   });
 
   const sayHello = () => frameEl.contentWindow?.postMessage({ type: "ardia-demo:hello" }, location.origin);
   const deferredSrc = frameEl.dataset.src;
   if (deferredSrc && !frameEl.getAttribute("src")) {
-    deferFrame(rootEl, frameEl, deferredSrc, armFallback, sayHello);
+    deferFrame(rootEl, frameEl, deferredSrc, sayHello);
   } else {
-    armFallback();
     frameEl.addEventListener("load", sayHello, { once: true });
     sayHello();
   }

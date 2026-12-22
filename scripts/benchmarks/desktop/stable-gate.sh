@@ -52,6 +52,7 @@ case "$port" in '' | *[!0-9]*) code=64 die "--port takes a port number, got '$po
 if [ -z "${STABLE_GATE_LOCKED:-}" ]; then
   exec "$root/scripts/agent/locked" perflab --wait "${GATE_LOCK_WAIT:-3600}" -- env STABLE_GATE_LOCKED=1 "$0" "${args[@]}"
 fi
+trap '"$root/scripts/agent/unregister-builds" >/dev/null 2>&1 || true' EXIT
 info() {
   local value
   value="$(/usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null)" && printf '%s\n' "$value"
@@ -136,7 +137,6 @@ stop_on() {
     wait "$child" 2>/dev/null || true
   fi
   node "$here/bench-sweep.mjs" stop --under "$out" >&2 || echo "stable-gate: app instances under $out are still running (above)" >&2
-  "$root/scripts/agent/unregister-builds" >/dev/null 2>&1 || true
   echo "stable-gate: stopped by SIG$signal; the bench and its app instances are gone" >&2
   exit "$exit_code"
 }
@@ -170,7 +170,6 @@ for r in $(seq 1 "$rounds"); do
 done
 verdict="$(node "$here/gate-verdict.mjs" --control control --candidate candidate --launch-runs 6 --runs 2 --json "$out/verdict.json" "${round_dirs[@]}")"
 status=$?
-"$root/scripts/agent/unregister-builds" >/dev/null 2>&1 || true
 printf '%s\n' "$verdict"
 grep -q '^gate: ' <<<"$verdict" || code=15 die "gate-verdict.mjs printed no verdict (exit $status)"
 rm -f "$out/verdict.md"

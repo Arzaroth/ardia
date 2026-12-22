@@ -156,17 +156,7 @@ impl AppCoordinator {
                 return;
             };
             let note = ReplaceNote::of(field, count, all, ardia_state::store::now_ms());
-            {
-                let mut bridge = me.bridge.lock();
-                match note {
-                    Some(note) => {
-                        bridge.replace_notes.insert(tab.clone(), note);
-                    }
-                    None => {
-                        bridge.replace_notes.remove(&tab);
-                    }
-                }
-            }
+            me.bridge.lock().runtime_mut(&tab).replace_note = note;
             me.signal.emit(HostTopics::PAGE);
             if let (Some(engine), Some(engine_tab)) = (me.engine(), me.engine_tab(&tab))
                 && let Err(problem) = engine.find(engine_tab, &query, true)
@@ -177,7 +167,7 @@ impl AppCoordinator {
     }
 
     pub fn replace_note_of(&self, tab: &TabId) -> Option<ReplaceNote> {
-        self.bridge.lock().replace_notes.get(tab).cloned()
+        self.bridge.lock().runtime(tab).replace_note.clone()
     }
 }
 

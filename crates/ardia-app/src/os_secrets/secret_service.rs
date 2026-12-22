@@ -181,6 +181,7 @@ async fn forget(cache: &SharedService, service: &Arc<Service>) {
     }
 }
 
+#[cfg(test)]
 async fn connect() -> Result<Arc<Service>, Failure> {
     shared_service(&SHARED_SERVICE)
         .await
@@ -352,7 +353,7 @@ pub mod chromium {
             ("edge", "microsoft-edge", "Microsoft Edge"),
             ("vivaldi", "vivaldi", "Vivaldi"),
             ("opera", "opera", "Opera"),
-            ("helium", "helium", "Helium"),
+            ("helium", "chromium", "Chromium"),
         ];
         ENTRIES
             .iter()
@@ -856,6 +857,10 @@ mod tests {
         assert_eq!(
             chromium::safe_storage("edgeDev").unwrap().application,
             "microsoft-edge"
+        );
+        assert_eq!(
+            chromium::safe_storage("helium"),
+            chromium::safe_storage("chromium")
         );
         assert!(chromium::safe_storage("safari").is_none());
     }

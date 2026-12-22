@@ -317,18 +317,6 @@ impl RuntimeStats {
     pub fn commits(&self) -> u64 {
         self.commits.load(Ordering::Acquire)
     }
-
-    pub fn last_invalidation(&self) -> Duration {
-        Duration::from_nanos(self.last_invalidation_ns.load(Ordering::Acquire))
-    }
-
-    pub fn last_js_render(&self) -> Duration {
-        Duration::from_nanos(self.last_js_render_ns.load(Ordering::Acquire))
-    }
-
-    pub fn last_snapshot(&self) -> Duration {
-        Duration::from_nanos(self.last_snapshot_ns.load(Ordering::Acquire))
-    }
 }
 
 pub(crate) enum WorkerMsg {
@@ -980,9 +968,9 @@ fn scroll_delta(text: &str) -> Option<(f64, f64, serde_json::Map<String, JsonVal
 fn sum_scroll(earlier: &str, later: &str) -> Option<String> {
     let (earlier_dx, earlier_dy, earlier_fields) = scroll_delta(earlier)?;
     let (later_dx, later_dy, mut later_fields) = scroll_delta(later)?;
-    let unit = earlier_fields.get("unit").and_then(JsonValue::as_str)?;
-    if !matches!(unit, "pixels" | "lines")
-        || later_fields.get("unit").and_then(JsonValue::as_str) != Some(unit)
+    if !matches!(earlier_fields.get("unit")?.as_str()?, "pixels" | "lines")
+        || earlier_fields.get("modifiers") != later_fields.get("modifiers")
+        || earlier_fields.get("unit") != later_fields.get("unit")
     {
         return None;
     }
@@ -1727,6 +1715,18 @@ mod tests {
         assert_eq!((kept[2].1, delta(&kept[2].3)), (2, (3.0, 0.0)));
         assert_eq!(kept[3].3, r#"{"x":1}"#);
         assert_eq!((kept[4].1, kept[5].1), (1, 2));
+    }
+
+    #[test]
+    fn a_modifier_change_starts_a_new_scroll_batch() {
+        let delta = |control| {
+            serde_json::json!({
+                "dx": 0.0, "dy": 2.0, "unit": "lines", "modifiers": { "control": control }
+            })
+            .to_string()
+        };
+        assert!(sum_scroll(&delta(false), &delta(true)).is_none());
+        assert!(sum_scroll(&delta(true), &delta(true)).is_some());
     }
 
     #[test]

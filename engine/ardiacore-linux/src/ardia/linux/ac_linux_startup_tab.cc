@@ -61,6 +61,8 @@ std::optional<StartupTab> StartupTabFor(const base::DictValue& session, std::str
   if (const base::DictValue* settings = session.FindDict("settings")) {
     const base::Value* restore = settings->Find("restoreSession");
     if (restore && restore->is_bool() && !restore->GetBool()) return std::nullopt;
+    const base::Value* unloaded = settings->Find("restoreTabsUnloaded");
+    if (unloaded && unloaded->is_bool() && unloaded->GetBool()) return std::nullopt;
   }
   const base::DictValue* windows = session.FindDict("windows");
   const base::DictValue* tabs = session.FindDict("tabs");

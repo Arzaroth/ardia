@@ -388,8 +388,38 @@ pub struct ReportHub {
     local: Mutex<Option<crate::report_local::Exported>>,
     data_dir: Option<PathBuf>,
     draft_restored: AtomicBool,
-    last_saved_draft: Mutex<Option<String>>,
-    draft_saver: Mutex<Option<std::sync::mpsc::Sender<Option<String>>>>,
+    draft_saver: Mutex<DraftSaver>,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+struct DraftSaver {
+    last: Option<String>,
+    queue: Option<std::sync::mpsc::Sender<DraftWrite>>,
+}
+
+enum DraftWrite {
+    Save(Option<String>),
+    #[cfg(test)]
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+fn write_saved_draft(data: &ardia_state::persistence::DataDir, json: Option<String>) {
+    let written = match json {
+        Some(json) => data
+            .write_atomic(crate::report_draft::SAVED_DRAFT_DOC, json.as_bytes())
+            .map_err(|e| e.to_string()),
+        None => data
+            .path(crate::report_draft::SAVED_DRAFT_DOC)
+            .map_err(|e| e.to_string())
+            .and_then(|path| match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }),
+    };
+    if let Err(problem) = written {
+        log::debug!("report draft couldn't be saved: {problem}");
+    }
 }
 
 pub fn system_line() -> String {
@@ -427,9 +457,38 @@ impl ReportHub {
             local: Mutex::new(None),
             data_dir,
             draft_restored: AtomicBool::new(false),
-            last_saved_draft: Mutex::new(None),
-            draft_saver: Mutex::new(None),
+            draft_saver: Mutex::new(DraftSaver::default()),
+            workers: Mutex::new(Vec::new()),
         })
+    }
+
+    fn track_worker(&self, worker: std::thread::JoinHandle<()>) {
+        let mut workers = self.workers.lock();
+        workers.retain(|running| !running.is_finished());
+        workers.push(worker);
+    }
+
+    #[cfg(test)]
+    fn settle(&self) {
+        loop {
+            let running = std::mem::take(&mut *self.workers.lock());
+            if running.is_empty() {
+                break;
+            }
+            for worker in running {
+                worker.join().expect("a report worker finished");
+            }
+        }
+        let (done, flushed) = std::sync::mpsc::channel();
+        let queued = self
+            .draft_saver
+            .lock()
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.send(DraftWrite::Flush(done)).is_ok());
+        if queued {
+            flushed.recv().expect("the draft saver wrote its queue");
+        }
     }
 
     fn restore_draft_once(&self) -> Option<bool> {
@@ -444,7 +503,7 @@ impl ReportHub {
             )
             .ok()
             .flatten();
-        *self.last_saved_draft.lock() = bytes
+        self.draft_saver.lock().last = bytes
             .as_deref()
             .and_then(|b| std::str::from_utf8(b).ok())
             .map(str::to_owned);
@@ -471,6 +530,7 @@ impl ReportHub {
         if !self.draft_restored.load(Ordering::Acquire) {
             return;
         }
+        let mut saver = self.draft_saver.lock();
         let view = self.view();
         let identity_id = match &view.upload {
             UploadState::Failed {
@@ -489,53 +549,46 @@ impl ReportHub {
                 .as_deref()
                 .map(|id| crate::report_draft::SavedIdentity { id, install }),
         );
-        {
-            let mut last = self.last_saved_draft.lock();
-            if *last == json {
-                return;
-            }
-            last.clone_from(&json);
+        if saver.last == json {
+            return;
         }
-        let mut saver = self.draft_saver.lock();
-        if saver.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        if saver.queue.is_none() {
+            let (queue, writes) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new()
                 .name("ardia-report-draft".into())
                 .spawn(move || {
                     let data = ardia_state::persistence::DataDir::new(dir);
-                    while let Ok(mut latest) = rx.recv() {
-                        while let Ok(newer) = rx.try_recv() {
-                            latest = newer;
-                        }
-                        let written = match latest {
-                            Some(json) => data
-                                .write_atomic(crate::report_draft::SAVED_DRAFT_DOC, json.as_bytes())
-                                .map_err(|e| e.to_string()),
-                            None => data
-                                .path(crate::report_draft::SAVED_DRAFT_DOC)
-                                .map_err(|e| e.to_string())
-                                .and_then(|path| match std::fs::remove_file(path) {
-                                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                                        Err(e.to_string())
+                    while let Ok(first) = writes.recv() {
+                        let mut latest = None;
+                        for write in std::iter::once(first).chain(writes.try_iter()) {
+                            match write {
+                                DraftWrite::Save(json) => latest = Some(json),
+                                #[cfg(test)]
+                                DraftWrite::Flush(done) => {
+                                    if let Some(json) = latest.take() {
+                                        write_saved_draft(&data, json);
                                     }
-                                    _ => Ok(()),
-                                }),
-                        };
-                        if let Err(problem) = written {
-                            log::debug!("report draft couldn't be saved: {problem}");
+                                    let _ = done.send(());
+                                }
+                            }
+                        }
+                        if let Some(json) = latest {
+                            write_saved_draft(&data, json);
                         }
                     }
                 });
             match spawned {
-                Ok(_) => *saver = Some(tx),
+                Ok(_) => saver.queue = Some(queue),
                 Err(problem) => {
                     log::debug!("report draft saver couldn't start: {problem}");
                     return;
                 }
             }
         }
-        if let Some(tx) = saver.as_ref() {
-            let _ = tx.send(json);
+        if let Some(queue) = saver.queue.as_ref()
+            && queue.send(DraftWrite::Save(json.clone())).is_ok()
+        {
+            saver.last = json;
         }
     }
 
@@ -608,7 +661,8 @@ impl ReportHub {
             change(Arc::make_mut(&mut view));
         }
         self.save_draft();
-        for listener in self.notify.lock().clone() {
+        let listeners = self.notify.lock().clone();
+        for listener in listeners {
             listener();
         }
     }
@@ -682,7 +736,8 @@ impl ReportHub {
                         v.local_events = lines;
                     }
                 });
-            });
+            })
+            .map(|handle| self.track_worker(handle));
         if let Err(problem) = spawned {
             log::debug!("local events couldn't be read: {problem}");
         }
@@ -1061,7 +1116,8 @@ impl ReportHub {
                 let worker = Arc::clone(&hub);
                 let spawned = std::thread::Builder::new()
                     .name("ardia-report-trace".into())
-                    .spawn(move || worker.save_trace(raw, &dir, seconds));
+                    .spawn(move || worker.save_trace(raw, &dir, seconds))
+                    .map(|handle| hub.track_worker(handle));
                 if spawned.is_err() {
                     hub.set(|v| v.trace = TraceState::Failed);
                 }
@@ -1288,7 +1344,8 @@ impl ReportHub {
                         consent.as_ref(),
                     );
                 }
-            });
+            })
+            .map(|handle| self.track_worker(handle));
         if let Err(problem) = spawned {
             log::warn!("report couldn't send: {problem}");
             self.set(|v| v.upload = before_send);
@@ -1505,14 +1562,6 @@ mod tests {
         hub
     }
 
-    fn eventually(what: &str, check: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !check() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     #[test]
     fn recording_walks_the_old_state_machine() {
         let dir = tempfile::tempdir().expect("dir");
@@ -1642,23 +1691,23 @@ mod tests {
                 .and_then(|v| v.as_bool())
                 == Some(true)
         };
-        eventually("tracing to begin", tracing);
+        assert!(tracing(), "tracing began");
         let backend = MockBackend::new();
         hub.recording_started(false, backend);
         hub.recording_tick(5.0);
         assert_eq!(hub.view().trace, TraceState::Tracing);
         hub.recording_tick(f64::from(TRACE_MAX_SECONDS));
-        eventually("the trace to settle", || {
-            !matches!(hub.view().trace, TraceState::Tracing | TraceState::Saving)
-        });
+        hub.settle();
         assert_eq!(hub.view().trace, TraceState::Failed);
         assert!(!tracing());
         hub.command(ReportCommand::DiscardRecording);
         let _ = futures::executor::block_on(engine.begin_tracing());
         hub.plan_recording().expect("plan while busy");
-        eventually("a busy engine to fail the trace", || {
-            hub.view().trace == TraceState::Failed
-        });
+        assert_eq!(
+            hub.view().trace,
+            TraceState::Failed,
+            "a busy engine fails the trace"
+        );
     }
 
     #[test]
@@ -1725,12 +1774,7 @@ mod tests {
         ));
         hub.command(ReportCommand::SetWatch(true));
         hub.command(ReportCommand::Send);
-        let deadline = Instant::now() + SEND_WAIT;
-        while (hub.view().sent.is_none() || started.client.watch_status().is_none())
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        hub.settle();
         let sent = hub.view().sent.clone().expect("sent");
         assert!(sent.watch_until.is_some());
         let (report, _, turned_on) = started.client.watch_status().expect("the watch started");
@@ -2174,9 +2218,11 @@ mod tests {
         first.command(ReportCommand::SetKind(ReportKind::Idea));
         first.command(ReportCommand::SetTitle("Tabs vanish".into()));
         first.command(ReportCommand::SetDescription("After a restart.".into()));
-        eventually("the draft to be saved", || {
-            std::fs::read_to_string(&saved).is_ok_and(|t| t.contains("After a restart."))
-        });
+        first.settle();
+        assert!(
+            std::fs::read_to_string(&saved).is_ok_and(|t| t.contains("After a restart.")),
+            "the typed draft is saved"
+        );
         drop(first);
 
         let second = ReportHub::new(None, None, Some(dir.clone()), None);
@@ -2193,11 +2239,12 @@ mod tests {
             window: WindowId::new("w"),
             source: ReportSource::Menu,
         });
-        eventually("three sheet opens in the local copy", || {
-            started.client.persist_now(Duration::from_secs(1));
-            opened_events(&dir).len() == 3
-        });
+        assert!(
+            started.client.persist_now(SEND_WAIT),
+            "the sheet opens reached the local copy"
+        );
         let opened = opened_events(&dir);
+        assert_eq!(opened.len(), 3, "three sheet opens in the local copy");
         let shape = |e: &Value| {
             (
                 e["source"].as_str().unwrap_or_default().to_owned(),
@@ -2218,7 +2265,44 @@ mod tests {
         );
 
         second.command(ReportCommand::Finish);
-        eventually("the finished draft to be forgotten", || !saved.exists());
+        second.settle();
+        assert!(!saved.exists(), "the finished draft is forgotten");
+    }
+
+    #[test]
+    fn a_background_update_racing_finish_never_brings_the_draft_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let saved = dir.path().join(crate::report_draft::SAVED_DRAFT_DOC);
+        let hub = opened(dir.path(), None);
+        for round in 0..40 {
+            hub.command(ReportCommand::SetTitle(format!("Tabs vanish {round}")));
+            hub.settle();
+            assert!(saved.exists(), "round {round} saved the draft");
+            let start = Arc::new(std::sync::Barrier::new(5));
+            let racers: Vec<_> = (0..4)
+                .map(|n| {
+                    let hub = Arc::clone(&hub);
+                    let start = Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        for _ in 0..3 {
+                            hub.set(|v| v.local_events = Some(n));
+                        }
+                    })
+                })
+                .collect();
+            start.wait();
+            hub.command(ReportCommand::Finish);
+            for racer in racers {
+                racer.join().expect("racer");
+            }
+            hub.settle();
+            assert!(!saved.exists(), "round {round} forgot the finished draft");
+            hub.command(ReportCommand::Open {
+                window: WindowId::new("w"),
+                source: ReportSource::Menu,
+            });
+        }
     }
 
     #[test]

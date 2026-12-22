@@ -6,11 +6,12 @@ use crate::splits::{SplitSlot, SplitView};
 use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+mod whole_closes;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
 pub const MAX_CLOSED_GROUPS: usize = 20;
-pub const PURGED_AFTER_MS: Millis = 7 * 86_400_000;
+pub const PURGED_AFTER_MS: Millis = 7 * ardia_browsing_core::history::DAY_MS;
 pub const MAX_CLEANED: usize = 100;
 
 fn tab_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ClosedKind, D::Error> {
@@ -407,6 +408,8 @@ pub struct ClosedGroup {
         deserialize_with = "json::lenient"
     )]
     pub tab_ids: Option<Vec<String>>,
+    #[serde(skip)]
+    pub closed_tab_ids: Vec<TabId>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -522,8 +525,7 @@ impl ClosedLists {
 
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
-        let over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);
-        self.tabs.drain(..over);
+        whole_closes::trim(&mut self.tabs);
     }
 
     pub fn push_cleaned_batch(
@@ -902,10 +904,6 @@ pub fn recently_closed_to_clear(
             .map(|g| g.id.clone()),
     );
     gone
-}
-
-pub fn group_info(group: &TabGroup) -> ClosedGroupInfo {
-    group.info()
 }
 
 #[cfg(test)]

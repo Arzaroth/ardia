@@ -800,7 +800,7 @@
 +  SetReactNativeAppLibraryPresentForTesting(react_native_app_present);
 +  std::wstring result, invalid;
 +  ASSERT_TRUE(GetUserDataDirectoryImpl(command_line, kFakeInstallConstants,
-+                                       &result, &invalid));
++                                       &result, &invalid, nullptr));
 +  EXPECT_EQ(webui, result.ends_with(L"\\Ardia WebUI\\Chromium"));
 +  EXPECT_EQ(!webui, result.ends_with(kUserDataDirNameSuffix));
 +  EXPECT_EQ(std::wstring(), invalid);
@@ -814,7 +814,7 @@
 +    EXPECT_FALSE(IsWebUIShellCommandLine(command_line));
 +    std::wstring result, invalid;
 +    ASSERT_TRUE(GetUserDataDirectoryImpl(command_line, kFakeInstallConstants,
-+                                         &result, &invalid));
++                                         &result, &invalid, nullptr));
 +    EXPECT_TRUE(IsTemporaryUserDataDirectoryCreatedForHeadless());
 +    EXPECT_THAT(result, HasSubstr(L"\\Headless"));
 +    EXPECT_FALSE(result.ends_with(L"\\Ardia WebUI\\Chromium"));

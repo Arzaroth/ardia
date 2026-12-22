@@ -8,12 +8,11 @@ import Footer from "./Footer.astro";
 interface Props {
   title: string;
   heading: string;
-  kicker: string;
   description: string;
   lede: string;
   updated?: string;
 }
-const { title, heading, kicker, description, lede, updated = LEGAL.updated } = Astro.props;
+const { title, heading, description, lede, updated = LEGAL.updated } = Astro.props;
 ---
 
 <Base title={title} description={description}>
@@ -21,7 +20,6 @@ const { title, heading, kicker, description, lede, updated = LEGAL.updated } = A
   <main id="main">
     <section class="intro" aria-labelledby="legal-title">
       <div class="wrap">
-        <p class="label kicker">{kicker}</p>
         <h1 class="poster" id="legal-title">{heading}</h1>
         <p class="lede">{lede}</p>
         <p class="label fine">Last updated {updated}</p>

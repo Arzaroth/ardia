@@ -11,15 +11,18 @@
 # scripts/agent/pick-host finds (from AC_RUN_HOSTS, default PICK_HOSTS or mbp1 mini2 mini, this Mac left out; set it
 # empty to skip), exactly as --host does with the same --wait, and goes to CI when no Mac qualifies, the one picked is
 # unreachable, or its slots stay busy. With the opt-in push guard on, a gpui-checks.sh run skips the other Macs, whose
-# runs it can't record. For another Mac or CI the working tree (tracked changes and new files that
-# aren't ignored, secrets-like names and files over 5 MB left out) is committed as a snapshot. For CI it is pushed to
+# runs it can't record. With --local, on another Mac, or when it waits here because gh isn't signed in, the command runs
+# with GPUI_CHECKS_HERE=1, so a gpui-checks.sh in it checks in that slot instead of handing itself back to
+# scripts/agent/run. For another Mac or CI the working tree (tracked changes and new files that aren't ignored,
+# secrets-like names and files over 5 MB left out) is committed as a snapshot. For CI it is pushed to
 # agent-check/<nonce>, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
-# workflow is main's) runs the command from the repository root on a Blacksmith Mac. That run restores the Cargo cache
+# workflow is main's) runs the command from the repository root on GitHub's macos-26. That run restores the Cargo cache
 # the GPUI workflow saved on main for the same runner, never writes one, and deletes the branch when it ends. To reuse
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
-#   --local          never go to CI: wait for a slot up to --wait (default 500 with --local).
+#   --local          never go to CI or another Mac: wait for a slot here up to --wait (default 500 with --local), even
+#                    on battery or a short disk.
 #   --ci             go straight to CI.
-#   --runner ubuntu  run it on a Blacksmith Linux runner instead; this always goes to CI and can't take --local.
+#   --runner ubuntu  run it on GitHub's ubuntu-24.04 instead; this always goes to CI and can't take --local.
 #   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
 #                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
@@ -29,7 +32,8 @@
 #                    pushed straight to refs/agent-check/<nonce> in HOST:~/ardia (AC_RUN_REMOTE_REPO), checked out in a
 #                    scratch worktree under ~/.cache/ardia-agent-run, and run there detached (nohup) under
 #                    scripts/agent/locked cargo with --wait (default 500 with --host) and CARGO_TARGET_DIR at
-#                    ~/ardia/target/agent-run-<slot>. Its stdout and stderr stream back, and the worktree and ref are
+#                    ~/ardia/target/agent-run-<slot>, seeded from that Mac's warm origin/main snapshot when it is
+#                    still empty (scripts/agent/warm-main --seed). Its stdout and stderr stream back, and the worktree and ref are
 #                    removed when it ends; a run left behind by a dropped connection keeps going and is swept after a day.
 #                    Its gpui-checks.sh runs aren't recorded for the push guard.
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path
@@ -127,6 +131,7 @@ lane=()
 ((check == 1)) && lane=(--check)
 if [[ ( $mode == auto || $mode == local ) && -z "$blocked" ]]; then
   marks=$(mktemp -d "${TMPDIR:-/tmp}/agent-run.XXXXXX") || exit 1
+  [[ $mode == local ]] && export GPUI_CHECKS_HERE=1
   AC_LOCKED_STARTED="$marks/started" "$here/locked" cargo ${lane[@]+"${lane[@]}"} --wait "$wait" ${as:+--as "$as"} -- "$@"
   status=$?
   started=0
@@ -153,7 +158,7 @@ ci_or_wait_here() {
   say "$blocked, and gh isn't signed in here, so CI can't take it; waiting for a slot here instead"
   [[ -n "${index:-}" ]] && rm -f "$index"
   cd "$start_dir" || exit 75
-  exec "$here/locked" cargo ${lane[@]+"${lane[@]}"} --wait 500 ${as:+--as "$as"} -- "${original_args[@]}"
+  GPUI_CHECKS_HERE=1 exec "$here/locked" cargo ${lane[@]+"${lane[@]}"} --wait 500 ${as:+--as "$as"} -- "${original_args[@]}"
 }
 [[ $mode == host ]] || ((try_macs == 1)) || ci_or_wait_here
 top=$(git rev-parse --show-toplevel 2>/dev/null) || {
@@ -377,8 +382,8 @@ least_loaded_mac() {
   return 1
 }
 remote_start() {
-  printf 'run=%q repo=%q commit=%q nonce=%q artifact=%q wait=%q as=%q who=%q check=%q timeout=%q command_line=%q\n' \
-    "$remote_run" "$remote_repo" "$commit" "$nonce" "$artifact" "$wait" "$as" "$who" "$check" "$timeout" "$command_line"
+  printf 'run=%q repo=%q commit=%q nonce=%q artifact=%q wait=%q as=%q who=%q check=%q timeout=%q command_line=%q warm_seed=%q\n' \
+    "$remote_run" "$remote_repo" "$commit" "$nonce" "$artifact" "$wait" "$as" "$who" "$check" "$timeout" "$command_line" "${ARDIA_WARM_SEED:-1}"
   cat <<'REMOTE'
 {
   trap '' HUP PIPE INT TERM
@@ -403,12 +408,12 @@ remote_start() {
     echo checkout >"$run/status"
     exit 0
   fi
-  export run repo nonce artifact wait as who check command_line
+  export run repo nonce artifact wait as who check command_line warm_seed
   : >"$run/out"
   : >"$run/err"
   cat >"$run/job" <<'JOB'
 cd "$run/tree" || exit 1
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" GPUI_CHECKS_HERE=1
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" GPUI_CHECKS_HERE=1 ARDIA_WARM_SEED=0
 lane=()
 [ "$check" = 1 ] && lane=(--check)
 eval "set -- $command_line"
@@ -433,6 +438,8 @@ echo "$status" >"$run/status.part" && mv "$run/status.part" "$run/status"
 JOB
   cat >"$run/in-slot" <<'SLOT'
 export CARGO_TARGET_DIR="$repo/target/agent-run-${AC_LOCKED_CARGO_SLOT:-slot}"
+[ "$warm_seed" != 0 ] && [ -f scripts/lib/warm-seed.sh ] && . scripts/lib/warm-seed.sh && ARDIA_WARM_SEED=1 ardia_warm_prepare "$CARGO_TARGET_DIR"
+[ -x scripts/agent/build-folders ] && scripts/agent/build-folders --prune "$CARGO_TARGET_DIR"
 : >"$run/began"
 case $artifact in
   target/?*)

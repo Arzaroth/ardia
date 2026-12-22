@@ -235,7 +235,7 @@ pub(crate) struct WgpuRendererCore {
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
 /// device that owns `core`, so it cannot outlive it: there is no surface-only state.
-enum RendererState {
+pub(crate) enum RendererState {
     /// Frames can be drawn.
     Ready {
         surface: wgpu::Surface<'static>,
@@ -256,8 +256,8 @@ pub struct WgpuRenderer {
     /// Compositor GPU hint for adapter selection (unused on WASM).
     #[allow(dead_code)]
     pub(crate) compositor_gpu: Option<CompositorGpuHint>,
-    state: RendererState,
-    surface_config: wgpu::SurfaceConfiguration,
+    pub(crate) state: RendererState,
+    pub(crate) surface_config: wgpu::SurfaceConfiguration,
     pub(crate) atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
@@ -501,7 +501,7 @@ impl WgpuRenderer {
         // Adapter selection configures the surface with this same configuration when it
         // creates the context, so only configure it here when that did not happen.
         if !surface_configured {
-            surface.configure(&context.device, &surface_config);
+            crate::fast::surface_config::configure(&surface, &context.device, &surface_config)?;
         }
 
         let surface_format = surface_config.format;
@@ -1060,6 +1060,12 @@ impl WgpuRenderer {
         }
     }
 
+    pub fn set_window_shaped(&mut self, shaped: bool) {
+        if let Some(core) = self.core_mut() {
+            core.fast_frame.window_shaped = shaped;
+        }
+    }
+
     pub fn set_native_view_holes(&mut self, holes: Option<NativeViewHoles>) {
         if let Some(core) = self.core_mut() {
             core.fast_frame.native_view_holes = holes;
@@ -1095,6 +1101,10 @@ impl WgpuRenderer {
             width: DevicePixels(self.surface_config.width as i32),
             height: DevicePixels(self.surface_config.height as i32),
         }
+    }
+
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.surface_config.present_mode
     }
 
     pub fn sprite_atlas(&self) -> &Arc<WgpuAtlas> {
@@ -1156,6 +1166,7 @@ impl WgpuRenderer {
             self.device_errors
                 .observe_error(&mut self.observed_error_generation)
         }) {
+            crate::fast::frame::FrameState::invalidate_layer_caches(&mut core.fast_frame);
             self.failed_frame_count += 1;
             log::error!(
                 "GPU error during frame (failure {} of 10): {error}",
@@ -1392,7 +1403,7 @@ impl WgpuRendererCore {
         target_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
-    ) -> Result<wgpu::SubmissionIndex> {
+    ) -> Result<()> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
             "invalid render target size: {size:?}"
@@ -1433,11 +1444,9 @@ impl WgpuRendererCore {
         frame_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
-    ) -> Result<wgpu::SubmissionIndex> {
-        if let Some(submission) =
-            crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)?
-        {
-            return Ok(submission);
+    ) -> Result<()> {
+        if crate::fast::frame::record_frame(self, scene, frame_view, size, clear_color)? {
+            return Ok(());
         }
         let mut instance_offset = 0;
         let instance_bindings = self
@@ -1617,11 +1626,10 @@ impl WgpuRendererCore {
             }
         }
 
-        let submission = self
-            .resources()
+        self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
-        Ok(submission)
+        Ok(())
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -2191,6 +2199,7 @@ impl WgpuRenderer {
         if let Some(mode) = config.preferred_present_mode {
             self.surface_config.present_mode = mode;
         }
+        crate::fast::composition::clamp_present_mode(self, &surface);
 
         let mut core = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready {
@@ -2208,10 +2217,7 @@ impl WgpuRenderer {
         if alpha_mode_changed {
             core.rebuild_pipelines(self.surface_config.format, alpha_mode);
         }
-        surface.configure(&core.resources.device, &self.surface_config);
-        self.state = RendererState::Ready { surface, core };
-
-        Ok(())
+        crate::fast::surface_config::configure_moved(self, surface, core)
     }
 
     pub fn destroy(&mut self) {
@@ -2426,15 +2432,13 @@ impl WgpuHeadlessRenderer {
     }
 
     fn check_gpu_errors(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.context.device_lost(),
-            "GPU device was lost during headless rendering"
-        );
+        crate::fast::frame::check_headless_device(&self.context, &mut self.core.fast_frame)?;
         if let Some(error) = self
             .context
             .errors()
             .observe_error(&mut self.observed_error_generation)
         {
+            crate::fast::frame::FrameState::invalidate_layer_caches(&mut self.core.fast_frame);
             anyhow::bail!("GPU error during headless rendering: {error}");
         }
         Ok(())
@@ -2611,21 +2615,7 @@ pub struct NativeViewHoles {
 }
 
 pub fn native_view_logical_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
-    let scale = usable_scale(scale);
-    let edge = |value: f32| {
-        let logical = (value / scale).round();
-        logical
-            .is_finite()
-            .then(|| logical.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
-    };
-    let left = edge(bounds.origin.x.0)?;
-    let top = edge(bounds.origin.y.0)?;
-    let right = edge((bounds.origin.x + bounds.size.width).0)?;
-    let bottom = edge((bounds.origin.y + bounds.size.height).0)?;
-    Some(Bounds {
-        origin: gpui::point(left, top),
-        size: gpui::size(right.saturating_sub(left), bottom.saturating_sub(top)),
-    })
+    gpui::PaintNativeView::logical_rect(bounds, scale)
 }
 
 fn usable_scale(scale: f32) -> f32 {
@@ -2636,18 +2626,18 @@ fn usable_scale(scale: f32) -> f32 {
     }
 }
 
-fn placed_device_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<ScaledPixels>> {
-    let logical = native_view_logical_rect(bounds, scale)?;
-    let scale = usable_scale(scale);
-    let inward = |value: i32, round: fn(f32) -> f32| round(value as f32 * scale);
-    let left = inward(logical.origin.x, f32::ceil);
-    let top = inward(logical.origin.y, f32::ceil);
-    let right = inward(logical.origin.x + logical.size.width, f32::floor).max(left);
-    let bottom = inward(logical.origin.y + logical.size.height, f32::floor).max(top);
-    Some(Bounds {
-        origin: gpui::point(ScaledPixels(left), ScaledPixels(top)),
-        size: gpui::size(ScaledPixels(right - left), ScaledPixels(bottom - top)),
-    })
+fn inward_device_rect(r: Bounds<i32>, scale: f32) -> Bounds<ScaledPixels> {
+    let (sc, ox, oy) = (usable_scale(scale), r.origin.x, r.origin.y);
+    let (l, t) = ((ox as f32 * sc).ceil(), (oy as f32 * sc).ceil());
+    let (rw, rh) = (
+        ox.saturating_add(r.size.width),
+        oy.saturating_add(r.size.height),
+    );
+    let ri = (rw as f32 * sc).floor().max(l);
+    let b = (rh as f32 * sc).floor().max(t);
+    let o = gpui::point(ScaledPixels(l), ScaledPixels(t));
+    let s = gpui::size(ScaledPixels(ri - l), ScaledPixels(b - t));
+    Bounds::new(o, s)
 }
 
 pub(crate) fn native_view_erases(
@@ -2661,14 +2651,9 @@ pub(crate) fn native_view_erases(
                 .shown
                 .contains(&native_view.id)
                 .then(|| {
-                    let frame = placed_device_rect(native_view.bounds, holes.scale)?;
-                    let visible = placed_device_rect(
-                        native_view
-                            .bounds
-                            .intersect(&native_view.content_mask.bounds),
-                        holes.scale,
-                    )?;
-                    Some((frame, visible))
+                    let (f, v) = native_view.logical_placement(holes.scale)?;
+                    let sc = holes.scale;
+                    Some((inward_device_rect(f, sc), inward_device_rect(v, sc)))
                 })
                 .flatten();
             let (frame, visible) = placed.unwrap_or_default();

@@ -9,6 +9,7 @@ import {
   ACCEPTED_RISK_LISTS,
   annotationSkipMarkers,
   helpExempt,
+  jsRcShells,
   jsSkipMarkers,
   jsSleeps,
   listMarkers,
@@ -16,42 +17,19 @@ import {
   pythonSkipMarkers,
   pythonSleeps,
   resolveMarker,
+  shellInlineScripts,
+  shellMkdirLocks,
   shellSleeps,
   swiftSkipMarkers,
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 
-const LAYER_FOLDERS = [
-  ["components/ui/", "ui"],
-  ["components/", "components"],
-  ["state/", "state"],
-  ["platform/", "platform"],
-  ["lib/", "lib"],
-];
-const ENTRY_FILES = ["App", "main"];
-const MAY_IMPORT = {
-  app: ["app", "components", "ui", "state", "platform", "lib"],
-  components: ["components", "ui", "state", "lib"],
-  ui: ["ui", "lib"],
-  state: ["state", "platform", "lib"],
-  platform: ["platform", "lib"],
-  lib: ["lib"],
-};
-const MAY_CALL_NATIVE = ["platform", "ui"];
-const HANDS_PLATFORM_TO_SCRIPTS = new Set(["components/dev/devHarness.ts"]);
-
-const RULES = ["layout", "imports", "native-calls", "tokens", "scale", "get-state", "set-state", "store-reads", "store-shape", "native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "expiring-skip"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
-const GENERATED = new Set([
-  "packages/core/src/bangList.ts",
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js",
-]);
+const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
-const FROZEN_SPECS = new Set(["packages/core/src/suggest.reference.ts"]);
-const LAUNCH_CONFIG = [/^packages\/ardiacore\/ios\/ArdiaLaunchConfig\.\w+$/, /^apps\/browser\/src\/platform\/launchConfig\.ts$/];
+const LAUNCH_CONFIG = [/^packages\/ardiacore\/ios\/ArdiaLaunchConfig\.\w+$/];
 const MIGRATION_FILE = /(?:^|\/)(?:LegacyMigration\.swift|legacy\.ts|\w*[Mm]igrations?\.(?:ts|swift|mm|m))$/;
-const TOKEN_FILE = /(?:^|\/)(?:tokens|motion)\.ts$/;
 const ENGINE_ENV_READS = {
   "engine/ardiacore/src/ardia/core/ac_main_delegate.cc": [
     "std::string EnvironmentThatOpensTheProfile(base::Environment& env) {",
@@ -87,7 +65,7 @@ const ANDROID_SOURCE = /^packages\/[^/]+\/android\/.*\.(?:kt|java)$/;
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$|(?:^|\/)(?:test-native|fixtures|tests|Tests)\/|(?:^|\/)test-(?:loader|hooks)\.mjs$/;
 
 const TOOL_DIRECTIVE =
-  /^(?:\/\/+|\/\*+)\s*(?:@ts-(?:expect-error|ignore|nocheck|check)|eslint-(?:disable|enable|env)|swiftlint:|swift-format-ignore|swift-tools-version:|prettier-ignore|clang-format (?:on|off)|NOLINT|nogncheck|IWYU pragma|[#@]__PURE__|# sourceURL=|# sourceMappingURL=|<reference\s|@jsxImportSource\s|@vite-ignore|webpack\w+:|stylelint-(?:disable|enable)|ktlint-(?:disable|enable)|@formatter:(?:on|off)|noinspection\s|biome-ignore|(?:c8|v8|istanbul) ignore\b)|^\/\*\*\s*@(?:type|satisfies)\s*\{.*\}\s*\*\/$|^\/\*\s*globals?\s+[\w$,\s]+\*\/$/;
+  /^(?:\/\/+|\/\*+)\s*(?:@ts-(?:expect-error|ignore|nocheck|check)|eslint-(?:disable|enable|env)|swiftlint:|swift-format-ignore|swift-tools-version:|prettier-ignore|clang-format (?:on|off)|NOLINT|nogncheck|IWYU pragma|[#@]__PURE__|# sourceURL=|# sourceMappingURL=|<reference\s|@jsxImportSource\s|@vite-ignore|webpack\w+:|stylelint-(?:disable|enable)|ktlint-(?:disable|enable)|@formatter:(?:on|off)|noinspection\s|biome-ignore|TRUSTED(?:\([^)\n]*\))?:\s|pdd_spot:\s|(?:c8|v8|istanbul) ignore\b)|^\/\*\*\s*@(?:type|satisfies)\s*\{.*\}\s*\*\/$|^\/\*\s*globals?\s+[\w$,\s]+\*\/$/;
 const HASH_DIRECTIVE =
   /^#\s*(?:shellcheck\s|noqa\b|type:\s|pyright:|mypy:|pylint:|ruff:|fmt:\s*(?:on|off|skip)|isort:|nosec\b|pragma:?\s|yaml-language-server:|zizmor:|actionlint\b|syntax=|escape=|check=|requires\s+-|frozen_string_literal:|-\*-|vim?:|coding[:=]|rubocop:|cspell:|codespell:)/i;
 const MARKUP_DIRECTIVE = /^<!--\s*(?:prettier-ignore|htmlhint\s|eslint-|markdownlint-)/;
@@ -318,25 +296,6 @@ function withoutHoles(src, { start, end, holes }) {
   return text + src.slice(at, end);
 }
 
-const HEX_STRING = /^(["'`])([0-9a-f]{3,8})\1$/i;
-const HEX_BINDING = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(["'`])([0-9a-f]{3,8})\2/gi;
-
-function hexBindings(code) {
-  return new Map([...code.matchAll(HEX_BINDING)].map((match) => [match[1], match[3]]));
-}
-
-function withHexHoles(src, { start, end, holes }, bindings) {
-  let text = "";
-  let at = start;
-  for (const [holeStart, holeEnd] of holes) {
-    const inner = src.slice(holeStart + 2, holeEnd - 1).trim();
-    const hex = inner.match(HEX_STRING)?.[2] ?? bindings.get(inner);
-    text += src.slice(at, holeStart) + (hex ?? src.slice(holeStart, holeEnd).replace(/[^\n]/g, "_"));
-    at = holeEnd;
-  }
-  return text + src.slice(at, end);
-}
-
 function blank(src, ranges) {
   const sorted = ranges.filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0]);
   let out = "";
@@ -398,23 +357,9 @@ function languageOf(path, src = "") {
   return null;
 }
 
-function layerOf(rel) {
-  for (const [prefix, layer] of LAYER_FOLDERS) if (rel.startsWith(prefix) || rel === prefix.slice(0, -1)) return layer;
-  if (ENTRY_FILES.includes(rel.replace(/\.(?:tsx?|mjs|js)$/, ""))) return "app";
-  return null;
-}
-
 const count = (text, pattern) => (text.match(pattern) || []).length;
 
-const COLOR_LITERAL = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])|\b(?:rgba?|hsla?)\s*\(/gi;
-const NAMED_CLEAR = /^\s*transparent\s*$/i;
 const JS_RESTARTED_LOOP = /\bAnimated\s*\.\s*loop\s*\(\s*Animated\s*\.\s*(?:sequence|parallel|stagger)\s*\(/g;
-const MOTION_LITERAL = /\bEasing\s*\.\s*\w|\bduration\s*:\s*-?\.?\d|\bAnimated\s*\.\s*delay\s*\(\s*\d/g;
-const SCALE_PROPERTY =
-  /(?<![\w$.])(?:fontSize|letterSpacing|radius|[a-z]\w*Radius|padding(?:Horizontal|Vertical|Top|Bottom|Left|Right|Start|End)?|margin(?:Horizontal|Vertical|Top|Bottom|Left|Right|Start|End)?|gap|rowGap|columnGap|damping|stiffness|friction|tension|bounciness)\s*(?::|=\s*\{|=(?![=>]))/g;
-const NUMBER = String.raw`-?\s*(?:\d+(?:\.\d+)?|\.\d+)(?![\w.$])`;
-const LEADING_NUMBER = new RegExp(String.raw`^\(?\s*(${NUMBER})`);
-const NUMERIC_BRANCH = new RegExp(String.raw`[?:]\s*(${NUMBER})\s*(?=:|\)|$)`, "g");
 const ENV_READ =
   /\b(?:secure_)?getenv\s*\(|processInfo(?:\]\s*|\s*\.\s*)environment\b|ProcessInfo\s*\(\s*\)\s*\.\s*environment\b|\bprocess\s*\.\s*env\b|\bbase::Environment\b/g;
 const CEF_NAME = /(?<![A-Za-z])(?:[Cc]ef|CEF)(?![a-z])|(?<=[a-z0-9_])(?:Cef|CEF)(?![a-z])/g;
@@ -423,53 +368,8 @@ const LEGACY_PREFIX = /\bNN[A-Z][a-z]\w*/g;
 const APP_SIDE_OBJC_FILE = /^(?:AC[A-Z]|ArdiaCore[A-Z])\w*\.(?:h|m|mm|swift)$/;
 const APP_SIDE_OBJC_CLASS =
   /@(?:interface|implementation|protocol)\s+(?:AC[A-Z]|ArdiaCore[A-Z])\w*\b(?!\s*[(;])|(?<!@)\b(?:class|struct|enum|protocol|actor|typealias)\s+(?:AC[A-Z]|ArdiaCore[A-Z])\w*|@objc\(\s*(?:AC[A-Z]|ArdiaCore[A-Z])\w*\s*\)/g;
-const IMPORT_SPEC =
-  /\b(?:import|export)\b[^;"'`]*?\bfrom\s*(["'])([^"'\n]+)\1|\bimport\s*(?:\(\s*)?(["'])([^"'\n]+)\3|\brequire\s*\(\s*(["'])([^"'\n]+)\5/g;
-const NATIVE_PACKAGE = /^(?:@ardia\/(?:ardiacore|shell|shaders|import|sync)(?:\/.*)?|expo-modules-core)$/;
-const NATIVE_GLOBAL = /\bNativeModules\b(?!\s*[,}])|\brequireNative(?:Module|Component|ViewManager)\s*\(/g;
-const COMPONENT_FILE = /^[A-Z][A-Za-z0-9]*(?:\.(?:web|native|macos|ios|windows|linux|win|mac|desktop))?\.tsx$/;
 const MODULE_FILE = /^[a-z][A-Za-z0-9]*(?:\.(?:web|native|macos|ios|windows|linux|win|mac|desktop))?\.(?:ts|mjs)$/;
 const TEST_NAME = /^[A-Za-z][A-Za-z0-9]*\.test\.mjs$/;
-
-function valueAt(code, at) {
-  let depth = 0;
-  let end = at;
-  for (; end < code.length; end++) {
-    const c = code[end];
-    if (c === "(" || c === "[" || c === "{") depth++;
-    else if (c === ")" || c === "]" || c === "}") {
-      if (depth === 0) break;
-      depth--;
-    } else if (depth === 0 && (c === "," || c === ";" || c === "\n")) break;
-  }
-  return code.slice(at, end).trim();
-}
-
-const nonZero = (literal) => Number(literal.replace(/\s+/g, "")) !== 0;
-
-function scaleLiterals(code) {
-  let found = 0;
-  for (const match of code.matchAll(SCALE_PROPERTY)) {
-    const value = valueAt(code, match.index + match[0].length);
-    const leading = value.match(LEADING_NUMBER);
-    const branches = [...value.matchAll(NUMERIC_BRANCH)].map((branch) => branch[1]);
-    if ((leading && nonZero(leading[1])) || branches.some(nonZero)) found++;
-  }
-  return found;
-}
-
-function unshapedStores(code) {
-  let found = 0;
-  for (const match of code.matchAll(/(?<![.\w$])create\s*(<|\()/g)) {
-    let at = match.index + match[0].length;
-    if (match[1] === "<") {
-      for (let depth = 1; at < code.length && depth; at++) depth += code[at] === "<" ? 1 : code[at] === ">" ? -1 : 0;
-      if (!code.startsWith("()(", at)) found++;
-      else if (/^\(\)\(\s*\(\s*set\b/.test(code.slice(at, at + 40))) found++;
-    } else found++;
-  }
-  return found;
-}
 
 function envReads(path, src, code) {
   const exempt = ENGINE_ENV_READS[path] ?? [];
@@ -555,6 +455,12 @@ function skipMarkers(path, src, lang, parts) {
   return markers.map((marker) => resolveMarker(src, marker));
 }
 
+function mkdirLocksIn(part, depth = 0) {
+  let found = shellMkdirLocks(part.code);
+  if (depth < 4) for (const script of shellInlineScripts(part)) found += mkdirLocksIn(scanFile(script, "shell", { embedded: true }).parts[0], depth + 1);
+  return found;
+}
+
 function houseRules(path, src, lang, parts, add, markers) {
   if (CHECKER_FILES.has(path)) return;
   if (!NO_SLEEP_RULE.test(path)) {
@@ -566,6 +472,10 @@ function houseRules(path, src, lang, parts, add, markers) {
     }
     add("bare-sleep", path, sleeps);
   }
+  if (TEST_FILE.test(path)) {
+    for (const part of parts) if (part.lang === "js") add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
+  }
+  for (const part of parts) if (part.lang === "shell") add("mkdir-lock", path, mkdirLocksIn(part));
   const found = skipMarkers(path, src, lang, parts);
   add("expiring-skip", path, found.filter((marker) => !marker.date).length);
   markers?.push(...found.filter((marker) => marker.date || marker.never || marker.invalid).map((marker) => ({ ...marker, path })));
@@ -595,11 +505,17 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   const isTest = TEST_FILE.test(path);
   const isDeclaration = path.endsWith(".d.ts");
   const inApp = path.startsWith(APP_SRC);
-  const rel = inApp ? path.slice(APP_SRC.length) : path;
   const base = posix.basename(path);
   const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
-  const { strings, stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
+  const { stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
   add("comments", path, stray.length);
+  if (lang === "docker") {
+    const stages = new Set(["scratch"]);
+    for (const [, image, alias] of src.matchAll(/^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim)) {
+      if (!stages.has(image.toLowerCase()) && !/@sha256:[a-f0-9]{64}$/.test(image)) add("docker-digest", path, 1);
+      if (alias) stages.add(alias.toLowerCase());
+    }
+  }
   houseRules(path, src, lang, parts, add, markers);
   if (ANDROID_SOURCE.test(path) && !HOUSE_TEST_FILE.test(path) && lineCount(src) > SIZE_CAP.native) add("size", path, 1);
   if (!structural) return;
@@ -610,7 +526,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   }
 
   const lines = lineCount(src);
-  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path)) && !FROZEN_SPECS.has(path);
+  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path));
   const isNative = /\.(?:swift|h|m|mm|cc|mojom|js)$/.test(path) && !ONE_INJECTED_SCRIPT.has(path);
   if ((isJs && lines > SIZE_CAP.js) || (isNative && lines > SIZE_CAP.native)) add("size", path, 1);
   if (isJs) add("native-loops", path, count(code, JS_RESTARTED_LOOP));
@@ -624,41 +540,84 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
 
   if (!inApp || !/\.(?:tsx?|mjs)$/.test(path)) return;
 
-  if (!(COMPONENT_FILE.test(base) || MODULE_FILE.test(base) || rel === "main.tsx")) add("file-names", path, 1);
+  if (!MODULE_FILE.test(base)) add("file-names", path, 1);
+}
 
-  if (!TOKEN_FILE.test(path)) {
-    const bindings = hexBindings(codeAndStrings);
-    const colors = strings.reduce((sum, s) => sum + count(withHexHoles(src, s, bindings), COLOR_LITERAL) + (NAMED_CLEAR.test(src.slice(s.start, s.end)) ? 1 : 0), 0);
-    add("tokens", path, colors + count(code, MOTION_LITERAL));
-    if (rel.startsWith("components/") || rel === "App.tsx") add("scale", path, scaleLiterals(code));
-  }
+const AGENT_DOC_FILES = ["AGENTS.md", "**/AGENTS.md", ".agents/guides/*.md"];
+const DOC_REPO_PATH = /(?:^|[\s(=])((?:crates|scripts|apps|packages|engine|spec|infra|extras|assets|tools|\.agents|\.github|\.claude\/skills|third_party\/gpui)\/[^\s`'"(),:;]+)/g;
+const DOC_FENCE_OPEN = /^\s*(`{3,}|~{3,})(.*)$/;
+const DOC_GLOB_OR_PLACEHOLDER = /[*?<>{}$]|\.\.\.|\[[^\]/]+\]/;
+const UNTRACKED_DOC_PATHS = new Set(["scripts/.notary.env"]);
 
-  if (rel.startsWith("components/")) {
-    add("get-state", path, count(code, /\bgetState\s*\(/g));
-    add("set-state", path, count(code, /\.setState\s*\(/g));
-    add("store-reads", path, count(code, /\buseBrowser\s*\(/g));
-  }
-  if (/\bimport\s*\{[^}]*\bcreate\b[^}]*\}\s*from\s*["']zustand["']/.test(codeAndStrings)) add("store-shape", path, unshapedStores(code));
-
-  const layer = layerOf(rel);
-  let nativeCalls = count(code, NATIVE_GLOBAL);
-  let badImports = 0;
-  for (const match of codeAndStrings.matchAll(IMPORT_SPEC)) {
-    const spec = match[2] ?? match[4] ?? match[6];
-    if (NATIVE_PACKAGE.test(spec)) {
-      nativeCalls++;
+function docRepoPaths(src) {
+  const found = [];
+  let fence = null;
+  const lines = src.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (fence) {
+      const trimmed = line.trim();
+      if (trimmed.length >= fence.len && [...trimmed].every((ch) => ch === fence.char)) fence = null;
       continue;
     }
-    if (!layer || !spec.startsWith(".")) continue;
-    const target = posix.normalize(posix.join(posix.dirname(rel), spec));
-    if (target.startsWith("..")) continue;
-    const targetLayer = layerOf(target);
-    const handsPlatformToScripts = targetLayer === "platform" && HANDS_PLATFORM_TO_SCRIPTS.has(rel);
-    if (!targetLayer || !(MAY_IMPORT[layer].includes(targetLayer) || handsPlatformToScripts)) badImports++;
+    const open = line.match(DOC_FENCE_OPEN);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = { char: open[1][0], len: open[1].length };
+      continue;
+    }
+    for (const span of line.matchAll(/`([^`\n]+)`/g)) {
+      for (const match of span[1].matchAll(DOC_REPO_PATH)) {
+        const candidate = match[1].replace(/#.*$/, "").replace(/:\d+.*$/, "").replace(/[.,)]+$/, "").replace(/\/$/, "");
+        if (DOC_GLOB_OR_PLACEHOLDER.test(candidate)) continue;
+        found.push({ line: index + 1, path: candidate });
+      }
+    }
   }
-  if (!MAY_CALL_NATIVE.includes(layer)) add("native-calls", path, nativeCalls);
-  if (!layer) add("layout", path, 1);
-  else add("imports", path, badImports);
+  return found;
+}
+
+function gitTrackedIndex(repoRoot) {
+  const listed = spawnSync("git", ["-C", repoRoot, "ls-files", "-z"], { maxBuffer: 1 << 30 });
+  if (listed.status !== 0) return { files: new Set(), dirs: new Set() };
+  const deletedResult = spawnSync("git", ["-C", repoRoot, "ls-files", "-d", "-z"], { maxBuffer: 1 << 30 });
+  const deleted = new Set(deletedResult.status === 0 ? deletedResult.stdout.toString().split("\0").filter(Boolean) : []);
+  const files = new Set();
+  const dirs = new Set();
+  for (const file of listed.stdout.toString().split("\0")) {
+    if (!file || deleted.has(file)) continue;
+    files.add(file);
+    let parent = posix.dirname(file);
+    while (parent !== "." && !dirs.has(parent)) {
+      dirs.add(parent);
+      parent = posix.dirname(parent);
+    }
+  }
+  return { files, dirs };
+}
+
+function deadAgentDocPaths(repoRoot, docs) {
+  const { files, dirs } = gitTrackedIndex(repoRoot);
+  const existsInRepo = (candidate) => files.has(candidate) || dirs.has(candidate) || existsSync(repoRoot + candidate);
+  const dead = [];
+  for (const [docPath, src] of docs) {
+    const dir = posix.dirname(docPath);
+    for (const { line, path } of docRepoPaths(src)) {
+      if (UNTRACKED_DOC_PATHS.has(path)) continue;
+      const existsAtRoot = existsInRepo(path);
+      const existsRelative = dir !== "." && !docPath.startsWith(".agents/") && existsInRepo(posix.join(dir, path));
+      if (!existsAtRoot && !existsRelative) dead.push(`${docPath}:${line} -> ${path}`);
+    }
+  }
+  return dead;
+}
+
+function agentDocFiles() {
+  const tracked = git(["ls-files", "-z", "--", ...AGENT_DOC_FILES]).toString().split("\0").filter(Boolean);
+  const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--", ...AGENT_DOC_FILES]).toString().split("\0").filter(Boolean);
+  return [...new Set([...tracked, ...untracked])]
+    .sort()
+    .filter((path) => existsSync(REPO + path) && lstatSync(REPO + path).isFile())
+    .map((path) => [path, readFileSync(REPO + path, "utf8")]);
 }
 
 function git(args, input) {
@@ -858,85 +817,42 @@ if (ARGS.includes("--expired")) {
     });
     return found;
   };
+  test("PDD Kit's Verus trust reasons and proof test markers are tool-read directives", () => {
+    assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED: the build applies it\nimpl Clone for A {}\n// TRUSTED(From<u8>): widening\nimpl From<u8> for A {}\n/// pdd_spot: one plus one is two.\nfn spot() {}\n"), {});
+    assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED\n// trusted: lower case\n/// pdd_spotted\nfn f() {}\n"), { comments: 3 });
+  });
   test("a Swift package manifest's tools version line is a compiler directive", () => {
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\nimport PackageDescription\n"), {});
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\n// a note\nimport PackageDescription\n"), { comments: 1 });
   });
 
+  for (const path of [
+    "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift",
+  ]) {
+    test(`ResearchProxy listener binds IPv4 loopback without acceptLocalOnly in ${path}`, () => {
+      const { code } = scanFile(repoFile(path), "swift");
+      assert.doesNotMatch(code, /\.\s*acceptLocalOnly\b/);
+      assert.match(
+        code,
+        /\b(\w+)\.requiredLocalEndpoint = \.hostPort\(host: \.ipv4\(\.loopback\), port: \.any\)\s+let \w+ = try NWListener\(using: \1\)/,
+      );
+    });
+  }
+
   test("a closing JSX tag doesn't hide a comment after it", () => {
-    assert.deepEqual(violationsOf("apps/browser/src/components/hello/Hello.tsx", "<Text>Hello</Text>; // comment\n"), { comments: 1 });
-  });
-  test("a closing JSX tag doesn't hide a colour after it", () => {
-    assert.deepEqual(violationsOf("apps/browser/src/components/hello/Hello.tsx", '<Text>Hello</Text>; const color = "#ff0000";\n'), { tokens: 1 });
-  });
-  test("a transparent colour name counts as a colour literal, the word in copy doesn't", () => {
-    assert.deepEqual(violationsOf("apps/browser/src/components/hello/Hello.tsx", 'const fill = selected ? theme.card : "transparent";\n'), { tokens: 1 });
-    assert.deepEqual(violationsOf("apps/browser/src/components/hello/Hello.tsx", 'const copy = "A transparent toolbar";\n'), {});
-  });
-  test("scale literals count outside token files, layout geometry and computed values don't", () => {
-    const scale = (path, body) => violationsOf(path, `${body}\n`).scale ?? 0;
-    const component = "apps/browser/src/components/hello/Hello.tsx";
-    assert.equal(scale(component, "<View style={{ padding: 9, gap: space.m, borderRadius: 0 }} />"), 1);
-    assert.equal(scale(component, "<View style={{ width: 30, height: 30, top: 4, left: -2, flex: 1 }} />"), 0);
-    assert.equal(scale(component, "<Text style={{ fontSize: 12.5, letterSpacing: 0.4, lineHeight: 17 }} />"), 2);
-    assert.equal(scale(component, "<Surface cornerRadius={12} shadowRadius={size / 2} />"), 1);
-    assert.equal(scale(component, "<View style={{ borderRadius: 10 * g.s, marginTop: -3.5, paddingHorizontal: PAD * 2 }} />"), 2);
-    assert.equal(scale(component, "<View style={{ marginTop: active ? 4 : 0, gap: wide ? space.l : space.m }} />"), 1);
-    assert.equal(scale(component, "function Plate({ radius = 7, box = 30 }: { radius?: number; box?: number }) {}"), 1);
-    assert.equal(scale(component, "const LIFT = spring({ response: 0.2, damping: 0.5 });"), 1);
-    assert.equal(scale(component, "Animated.spring(v, { toValue: 1, friction: 9, tension: 60 });"), 2);
-    assert.equal(scale(component, "if (gap === 0 || radius !== 4) return;"), 0);
-    assert.equal(scale("apps/browser/src/components/hello/tokens.ts", "export const HELLO = { padding: 9, radius: 7 };"), 0);
-    assert.equal(scale("apps/browser/src/App.tsx", "<View style={{ paddingTop: 6 }} />"), 1);
-    assert.equal(scale("apps/browser/src/lib/hello.ts", "export const ROW = { radius: 7 };"), 0);
-  });
-  test("an import of a layer's own folder maps to that layer", () => {
-    assert.deepEqual(violationsOf("apps/browser/src/components/ui/Button.tsx", 'import { Box } from ".";\n'), {});
-    assert.deepEqual(violationsOf("apps/browser/src/platform/launchConfig.ts", 'import { keys } from "../lib";\n'), {});
-  });
-  test("a store is created curried, with no set/get creator", () => {
-    const store = (body) => violationsOf("apps/browser/src/state/hello/store.ts", `import { create } from "zustand";\n${body}\n`);
-    assert.deepEqual(store("export const useA = create<{ a: number }>()(() => ({ a: 1 }));"), {});
-    assert.deepEqual(store("export const useA = create<Record<string, number>>()(() => ({}));"), {});
-    assert.deepEqual(store("export const useA = create<{ a: number }>(() => ({ a: 1 }));"), { "store-shape": 1 });
-    assert.deepEqual(store("export const useA = create<{ a: number }>()((set) => ({ a: 1 }));"), { "store-shape": 1 });
-    assert.deepEqual(store("export const useA = create((set) => ({ a: 1 }));"), { "store-shape": 1 });
+    assert.deepEqual(violationsOf("packages/phone/src/Hello.tsx", "<Text>Hello</Text>; // comment\n"), { comments: 1 });
   });
   test("a loop around a sequence, parallel or stagger counts; a loop of one timing doesn't", () => {
-    const loop = (body) => violationsOf("apps/browser/src/components/hello/Pulse.tsx", `import { Animated } from "react-native";\n${body}\n`);
+    const loop = (body) => violationsOf("packages/phone/src/Pulse.tsx", `import { Animated } from "react-native";\n${body}\n`);
     assert.deepEqual(loop("Animated.loop(Animated.sequence([a, b])).start();"), { "native-loops": 1 });
     assert.deepEqual(loop("Animated.loop(\n  Animated.parallel([a, b]),\n).start();"), { "native-loops": 1 });
     assert.deepEqual(loop("Animated.loop(Animated.stagger(9, [a, b]));"), { "native-loops": 1 });
     assert.deepEqual(loop("Animated.loop(a).start();"), {});
     assert.deepEqual(loop("Animated.sequence([a, b]).start();"), {});
   });
-  test("an interpolation after # in a string isn't a colour", () => {
-    assert.deepEqual(violationsOf("apps/browser/src/state/hello/ids.ts", "export const id = (repo: string, n: number) => `${repo}#${n}`;\n"), {});
-    assert.deepEqual(violationsOf("apps/browser/src/state/hello/ids.ts", 'export const plum = "#C07A98";\n'), { tokens: 1 });
-    assert.deepEqual(violationsOf("apps/browser/src/state/hello/ids.ts", "export const anchor = (id: string) => `#${id}`;\n"), {});
-  });
-  test("a hex string interpolated after # is still a colour", () => {
-    assert.deepEqual(violationsOf("apps/browser/src/state/hello/colors.ts", 'export const white = `#${"fff"}`;\n'), { tokens: 1 });
-    assert.deepEqual(violationsOf("apps/browser/src/state/hello/colors.ts", 'const hex = "fff";\nexport const color = `#${hex}`;\n'), { tokens: 1 });
-  });
   test("a forward declaration of the engine's ArdiaCore classes isn't an app-side class", () => {
     assert.deepEqual(violationsOf("packages/hello/ios/HelloWindow.h", "@class ArdiaCoreTab;\n"), {});
     assert.deepEqual(violationsOf("packages/hello/ios/HelloWindow.h", "@interface ArdiaCoreHello : NSObject\n@end\n"), { naming: 1 });
-  });
-  test("components neither write a store nor subscribe to the workspace store directly", () => {
-    const component = (body) => violationsOf("apps/browser/src/components/hello/Hello.tsx", `${body}\n`);
-    assert.deepEqual(component("useSidebarUi.setState({ hover: null });"), { "set-state": 1 });
-    assert.deepEqual(component("const tab = useBrowser((s) => s.tabs[id]);"), { "store-reads": 1 });
-    assert.deepEqual(component("const tab = useTab(id, (t) => t?.title);"), {});
-  });
-  test("components reach platform/ only through state, except the dev harness", () => {
-    const imports = (path, spec) => violationsOf(path, `import { webviews } from "${spec}";\n`);
-    assert.deepEqual(imports("apps/browser/src/components/find/FindBar.tsx", "../../platform/webviews"), { imports: 1 });
-    assert.deepEqual(imports("apps/browser/src/components/settings/panes/Passwords.tsx", "../../../platform/importModule"), { imports: 1 });
-    assert.deepEqual(imports("apps/browser/src/components/find/FindBar.tsx", "../../state/tabs/webviewHandles"), {});
-    assert.deepEqual(imports("apps/browser/src/components/dev/devHarness.ts", "../../platform/webviews"), {});
-    assert.deepEqual(imports("apps/browser/src/components/dev/DevPanel.tsx", "../../platform/webviews"), { imports: 1 });
-    assert.deepEqual(imports("apps/browser/src/state/tabs/webviewHandles.ts", "../../platform/webviews"), {});
   });
   test("only the engine's named environment reads are exempt", () => {
     const delegate = "engine/ardiacore/src/ardia/core/ac_main_delegate.cc";
@@ -952,6 +868,49 @@ if (ARGS.includes("--expired")) {
     const found = violationsOf(path, src);
     return { comments: found.comments ?? 0, sleeps: found["bare-sleep"] ?? 0, skips: found["expiring-skip"] ?? 0 };
   };
+  test("a test's bash spawn with a bare env literal must pass --norc", () => {
+    const rc = (src, path = "scripts/ci/hello.test.mjs") => violationsOf(path, src)["bash-rc"] ?? 0;
+    assert.equal(rc(`spawnSync("bash", ["-ec", 'f() { (:); }\\n' + step], { env: { A: "1" }, encoding: "utf8" });\n`), 1);
+    assert.equal(rc('spawnSync("/bin/bash", ["-c", s], {\n  encoding: "utf8",\n  env: { HOME: dir, PATH: p },\n});\n'), 1);
+    assert.equal(rc('spawnSync("bash", ["--norc", "-ec", step], { env: { A: "1" } });\n'), 0);
+    assert.equal(rc('spawnSync("bash", ["-c", s], { env: { ...process.env, A: "1" } });\n'), 0);
+    assert.equal(rc('spawnSync("bash", ["-c", s], { env, encoding: "utf8" });\n'), 0);
+    assert.equal(rc('spawnSync("sh", ["-c", s], { env: { A: "1" } });\n'), 0);
+    assert.equal(rc('spawnSync("bash", ["-c", s], { env: { A: "1" } });\n', "scripts/ci/hello.mjs"), 0);
+  });
+  test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
+    const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
+    assert.equal(locks('until mkdir "$lock" 2>/dev/null; do\n  sleep 0.1\ndone\n'), 1);
+    assert.equal(locks('while ! mkdir "$lock"; do (( SECONDS < 9 )) || exit 1; done\n'), 1);
+    assert.equal(locks('if ! mkdir "$lock" 2>/dev/null; then\n  exit 1\nfi\n'), 1);
+    assert.equal(locks('if [[ -n "$a" ]]; then :; elif mkdir "$lock"; then :; fi\n'), 1);
+    assert.equal(locks('if ! mkdir -p "$out"; then exit 1; fi\n'), 0);
+    assert.equal(locks('mkdir "$dir"\nmkdir -p "$out" || exit 1\n'), 0);
+    assert.equal(locks('lockf -s -k -t 60 "$out/.swap.lockf" mv "$a" "$b"\n'), 0);
+  });
+  test("a bare mkdir lock counts inside a bash -c or sh -c script and as a silenced mkdir that branches (#12208)", () => {
+    const locks = (src, path = "scripts/hello.sh") => violationsOf(path, `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
+    assert.equal(locks(`script='\n  if mkdir "$1" 2>/dev/null; then exit 0; fi\n  exit 1\n'\nflock -w 10 "$x" bash -c "$script" _ "$lock"\n`), 1);
+    assert.equal(locks(`  local script\n  script='until mkdir "$1"; do :; done'\n  lockf -s -t 10 "$x" bash -c "$script"\n`), 1);
+    assert.equal(locks(`sh -c 'while ! mkdir "$0"; do :; done' "$lock"\n`), 1);
+    assert.equal(locks(`/bin/bash -euc "if mkdir \\"\\$1\\"; then :; fi" _ "$lock"\n`), 1);
+    assert.equal(locks(`bash -c "\${inner}"\ninner="if mkdir x; then :; fi"\n`), 1);
+    assert.equal(locks('mkdir "$lock" 2>/dev/null && printf "%s\\n" "$$" > "$lock/pid"\n'), 1);
+    assert.equal(locks('mkdir "$lock" 2>/dev/null || exit 1\n'), 1);
+    assert.equal(locks('mkdir "$dir" 2>/dev/null || true\nmkdir "$dir" 2>/dev/null || :\n'), 0);
+    assert.equal(locks('mkdir "$target" && : >"$target/marker" || return 1\nmkdir "$staged" || fail "no"\n'), 0);
+    assert.equal(locks(`script='mkdir -p "$1" && touch "$1/a"'\nbash -c "$script" _ "$out"\n`), 0);
+    assert.equal(locks(`printf '%s' 'if mkdir x; then :; fi'\nnote='if mkdir y; then :; fi'\n`), 0);
+    assert.equal(locks("jobs:\n  a:\n    steps:\n      - run: |\n          bash -c 'if mkdir \"$L\"; then :; fi'\n", ".github/workflows/hello.yml"), 1);
+  });
+  test("bash spawned over a socket stdin with no SHLVL sources ~/.bashrc unless --norc", (t) => {
+    const home = mkdtempSync(`${tmpdir()}/bash-rc-`);
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    writeFileSync(`${home}/.bashrc`, "echo sourced >&2\n");
+    const run = (args) => spawnSync("bash", [...args, "-c", "true"], { env: { HOME: home, PATH: process.env.PATH }, encoding: "utf8" }).stderr;
+    assert.equal(run([]), "sourced\n");
+    assert.equal(run(["--norc"]), "");
+  });
   test("a shell # starts a comment only at a word start, outside quotes, heredocs and expansions", () => {
     const src = [
       "#!/bin/bash",
@@ -1066,6 +1025,12 @@ if (ARGS.includes("--expired")) {
     assert.equal(house(".github/workflows/hello.yml", 'jobs:\n  a:\n    steps:\n      - run: "echo preparing\\nsleep 1"\n').sleeps, 1);
     const jobs = ["jobs:", "  a:", "    defaults:", "      run:", "        shell: pwsh", "    steps:", "      - run: Start-Sleep 1", "  b:", "    steps:", "      - run: Start-Sleep 1", ""].join("\n");
     assert.equal(house(".github/workflows/hello.yml", jobs).sleeps, 1);
+  });
+  test("each external Dockerfile base image needs a SHA-256 digest", () => {
+    const check = (src) => violationsOf("apps/hello/Dockerfile", src);
+    assert.deepEqual(check("FROM node:24-alpine AS builder\nFROM node:24-alpine AS runner"), { "docker-digest": 2 });
+    assert.deepEqual(check("from --platform=linux/arm64 node:26@sha256:abc"), { "docker-digest": 1 });
+    assert.deepEqual(check("FROM node@sha256:" + "a".repeat(64) + " AS builder\nFROM builder\nFROM scratch"), {});
   });
   test("TOML, GN, Ruby and Dockerfile comments count outside strings", () => {
     assert.equal(house("packages/hello/Cargo.toml", 'name = "a#b" # c\nlit = \'#d\'\n').comments, 1);
@@ -1353,6 +1318,92 @@ if (ARGS.includes("--expired")) {
       if (scratch) rmSync(scratch.base, { recursive: true, force: true });
       rmSync(posix.dirname(config), { recursive: true, force: true });
     }
+  });
+  test("agent doc dead-path check catches missing repo paths and skips globs, placeholders and fences", () => {
+    const sample = [
+      "Real: `apps/browser/src/conventions.test.mjs`, `crates/ardia-app/src/cli/mod.rs:14`, `spec/dia-parity.md#top`.",
+      "Skip: `apps/browser/scripts/*-test.mjs`, `scripts/foo?.mjs`, `scripts/[ab].mjs`, `scripts/<name>.sh`, `engine/chromium/.../ac.cc`, `packages/{core,sync}`, `scripts/.notary.env`.",
+      "Dead: `apps/browser/src/deleted.ts` and `packages/shell`.",
+      "```sh",
+      "cat `apps/browser/src/inside-fence.ts`",
+      "```",
+      "````md",
+      "```sh",
+      "echo ok",
+      "```",
+      "Still inside four-backtick fence: `apps/browser/src/still-inside-fence.ts`",
+      "```` trailing text does not close",
+      "Also inside: `apps/browser/src/after-non-closing-fence.ts`",
+      "````  ",
+      "~~~md",
+      "```",
+      "Inside tilde fence: `apps/browser/src/inside-tilde-fence.ts`",
+      "~~~",
+      "```apps/browser/src/conventions.test.mjs```",
+      "After closed fence and inline triple-backtick: `apps/browser/src/after-closed-fence.ts`",
+    ].join("\n");
+    assert.deepEqual(deadAgentDocPaths(REPO, [[".agents/guides/sample.md", sample]]), [
+      ".agents/guides/sample.md:3 -> apps/browser/src/deleted.ts",
+      ".agents/guides/sample.md:3 -> packages/shell",
+      ".agents/guides/sample.md:20 -> apps/browser/src/after-closed-fence.ts",
+    ]);
+    const rootsSample = [
+      "Real: `.claude/skills/release/SKILL.md`, `third_party/gpui/gpui/Cargo.toml`, `infra/shared.ts`, `extras/raycast-ardia/src/scripts.test.ts`, `assets/brand`, `tools/lint-rules/pending.txt`.",
+      "Ignored external/local: `.claude/settings.local.json`, `third_party/llvm-build/Release+Asserts`.",
+      "Dead: `.claude/skills/missing/SKILL.md`, `third_party/gpui/missing.rs`, `infra/missing.yml`, `extras/missing`, `assets/missing.png`, `tools/missing.rs`.",
+    ].join("\n");
+    assert.deepEqual(deadAgentDocPaths(REPO, [[".agents/guides/roots.md", rootsSample]]), [
+      ".agents/guides/roots.md:3 -> .claude/skills/missing/SKILL.md",
+      ".agents/guides/roots.md:3 -> third_party/gpui/missing.rs",
+      ".agents/guides/roots.md:3 -> infra/missing.yml",
+      ".agents/guides/roots.md:3 -> extras/missing",
+      ".agents/guides/roots.md:3 -> assets/missing.png",
+      ".agents/guides/roots.md:3 -> tools/missing.rs",
+    ]);
+    assert.deepEqual(deadAgentDocPaths(REPO, [["apps/iphone/AGENTS.md", "Run `scripts/asc.mjs` or `scripts/missing.mjs`."]]), [
+      "apps/iphone/AGENTS.md:1 -> scripts/missing.mjs",
+    ]);
+    const sparse = mkdtempSync(posix.join(tmpdir(), "conventions-sparse-"));
+    try {
+      const gitIn = (...args) => spawnSync("git", ["-C", sparse, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(gitIn("init", "-q").status, 0);
+      mkdirSync(posix.join(sparse, "apps/site/public/release-videos"), { recursive: true });
+      writeFileSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"), "x");
+      writeFileSync(posix.join(sparse, "apps/site/public/release-videos/deleted.mp4"), "y");
+      assert.equal(gitIn("add", "-A").status, 0);
+      assert.equal(gitIn("commit", "-q", "-m", "init").status, 0);
+      assert.equal(gitIn("update-index", "--skip-worktree", "apps/site/public/release-videos/kept.mp4").status, 0);
+      rmSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"));
+      rmSync(posix.join(sparse, "apps/site/public/release-videos/deleted.mp4"));
+      assert.deepEqual(
+        deadAgentDocPaths(`${sparse}/`, [[".agents/guides/media.md", "Kept: `apps/site/public/release-videos/kept.mp4`, dir `apps/site/public/release-videos`. Deleted: `apps/site/public/release-videos/deleted.mp4`."]]),
+        [".agents/guides/media.md:1 -> apps/site/public/release-videos/deleted.mp4"],
+      );
+    } finally {
+      rmSync(sparse, { recursive: true, force: true });
+    }
+  });
+  test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
+    const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
+    const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);
+    assert.ok(sentence, "spec/cli.md names the flags the CLI answers on Linux");
+    const documented = [...sentence[1].matchAll(/`ardia (-[^`]+)`/g)].map((match) => match[1]).sort();
+    const launcher = readFileSync(REPO + "scripts/linux/ardia-launch", "utf8");
+    const arm = launcher.match(/^\s*((?:-[-a-z]+ \| )*-[-a-z]+)\) return 0 ;;$/m);
+    assert.ok(arm, "scripts/linux/ardia-launch has one case arm that hands flags to the CLI");
+    const handed = arm[1].split(" | ").filter((flag) => flag !== "--skill").sort();
+    assert.deepEqual(handed, documented);
+  });
+  test("every service image starts from the same pinned Node, so a security update can't miss one", () => {
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "*Dockerfile"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
+    const nodes = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/^FROM\s+(?:--\S+\s+)?(\S*\bnode:\S+)/gim)].map((match) => ({ path, image: match[1] })));
+    assert.ok(nodes.length > 5);
+    const [first] = nodes;
+    assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
+  });
+  test("agent docs reference existing repository paths", () => {
+    const dead = deadAgentDocPaths(REPO, agentDocFiles());
+    assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
   });
   test("conventions hold, except what the baseline lists", (t) => {
     const baseline = JSON.parse(readFileSync(REPO + BASELINE_PATH, "utf8"));

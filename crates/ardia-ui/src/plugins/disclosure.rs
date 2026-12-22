@@ -1,14 +1,15 @@
+use crate::primitives::tokens::typography::TextRole;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::*,
+    AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
 };
 
 use crate::look::Palette;
 use crate::primitives::controls::Toggle;
 use crate::primitives::list::{Row, group};
+use crate::primitives::tokens::space;
 use crate::primitives::tokens::type_size;
 use crate::scale::px;
 
@@ -54,6 +55,21 @@ impl Blast {
             Blast::WebViewOrigins => "WebView Origins",
             Blast::SecretsClipboard => "Secrets & Clipboard",
             Blast::PageScripts => "Extensions & Page Scripts",
+        }
+    }
+
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Blast::Subprocesses => "terminal",
+            Blast::Filesystem => "folder",
+            Blast::Network => "network",
+            Blast::BrowserTabs => "macwindow",
+            Blast::Engine => "cpu",
+            Blast::Cdp => "wrench.and.screwdriver",
+            Blast::ChromeOverrides => "rectangle.3.group",
+            Blast::WebViewOrigins => "globe",
+            Blast::SecretsClipboard => "key",
+            Blast::PageScripts => "puzzlepiece.extension",
         }
     }
 
@@ -165,7 +181,7 @@ impl AccessToggle {
             }
             AccessToggle::WindowRoot => "Lets it lay out the entire window (window.root).",
             AccessToggle::TabViewport => {
-                "Lets it embed live tabs; embedded tabs stay awake while on screen."
+                "Lets it show cached previews and live tabs. Live tabs stay awake while visible."
             }
             AccessToggle::WebViewOrigins => "Lets it show pages from the sites listed above.",
             AccessToggle::Extensions => "Lets it install its bundled Chrome extensions.",
@@ -393,18 +409,17 @@ pub fn card(disclosure: &AccessDisclosure, p: &Palette, on_toggle: OnToggle) -> 
         .debug_selector(move || selector)
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .mt(px(12.))
+        .gap(px(space::M))
+        .mt(px(space::L))
         .child(
             div()
-                .px(px(6.))
+                .px(px(space::S))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(space::XXS))
                 .child(
-                    div()
-                        .text_size(px(type_size::body()))
-                        .font_weight(FontWeight::SEMIBOLD)
+                    TextRole::Label
+                        .apply(div())
                         .text_color(p.text)
                         .child(heading),
                 )

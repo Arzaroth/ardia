@@ -1,3 +1,12 @@
+pub mod dump_folder;
+mod dump_scan;
+mod layout;
+pub mod minidump;
+mod sending;
+
+pub use dump_scan::{report_new_dumps, trust_dumps_from_now_on};
+pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
+pub use sending::report_new;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -40,6 +49,8 @@ pub const THIRD_PARTY_IMAGE: &str = "third party";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
+    pub file_name: String,
+    pub pid: Option<u64>,
     pub time: f64,
     pub file_time: f64,
     pub process: String,
@@ -64,6 +75,7 @@ pub struct Report {
     pub fatal_at: Option<String>,
     pub posted_from: Option<String>,
     pub posted_frames: Vec<NativeFrame>,
+    pub stalled_frames: Option<Vec<NativeFrame>>,
     pub layout_writes: LayoutWrites,
 }
 
@@ -84,11 +96,15 @@ macro_rules! pattern {
 
 pattern!(
     our_images,
-    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
+    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|chrome(?:[_ ]elf)?\.dll$|libardia[_ ]app\.so$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
 );
 pattern!(
     system_path,
     r"^/(?:System/(?:Library|iOSSupport|DriverKit|Cryptexes)/|System/Volumes/Preboot/Cryptexes/|usr/lib/|usr/lib64/|usr/libexec/|Library/Apple/|lib/|lib64/)"
+);
+pattern!(
+    linux_system_library,
+    r"^(?:linux-(?:vdso|gate)|ld-linux[a-z0-9_-]*|lib(?:c|m|dl|rt|pthread|util|resolv|gcc_s|stdc\+\+|glib-2|gobject-2|gio-2|gmodule-2|gtk-[34]|gdk-3|gdk_pixbuf-2|cairo|pango[a-z0-9-]*|harfbuzz|fontconfig|freetype|dbus-1|atk[a-z0-9-]*|atspi|nss3|nssutil3|nspr4|smime3|softokn3|freebl3|X[A-Za-z0-9-]*|xcb[a-z0-9-]*|xkbcommon[a-z0-9-]*|wayland-[a-z]+|drm[a-z_]*|gbm|GL[A-Za-z0-9]*|EGL[A-Za-z0-9_]*|vulkan[a-z0-9_]*|gallium[a-z0-9.-]*|nvidia-[a-z0-9-]+|asound|pulse[a-z-]*|pipewire-[0-9.]+|udev|systemd|cups|expat|z|ffi))[.-][a-zA-Z0-9.+-]*$"
 );
 pattern!(
     stripped_export,
@@ -127,8 +143,6 @@ pattern!(
 
 const FATAL_PREFIX: &str = "ardia-fatal ";
 const TASK_TRACE_PREFIX: &str = "ardia-task-trace";
-const LAYOUT_WRITES_PREFIX: &str = "ardia-layout-writes ";
-const MAX_LAYOUT_WRITE_DIGITS: usize = 6;
 
 fn percent_decoded(encoded: &str) -> Option<String> {
     let bytes = encoded.as_bytes();
@@ -205,56 +219,6 @@ pub fn engine_fatal_note(body: &Value) -> EngineFatalNote {
     }
     note.posted_frames.truncate(MAX_POSTED_FRAMES);
     note
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LayoutWrites {
-    pub traffic: Option<i64>,
-    pub glass: Option<i64>,
-    pub effect: Option<i64>,
-    pub page: Option<i64>,
-}
-
-fn layout_write_count(digits: &str) -> Option<i64> {
-    if digits.is_empty()
-        || digits.len() > MAX_LAYOUT_WRITE_DIGITS
-        || !digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    digits.parse().ok()
-}
-
-pub fn layout_writes_note(body: &Value) -> LayoutWrites {
-    let mut writes = LayoutWrites::default();
-    let Some(asi) = body["asi"].as_object() else {
-        return writes;
-    };
-    let lines = asi
-        .values()
-        .filter_map(Value::as_array)
-        .flatten()
-        .filter_map(Value::as_str)
-        .flat_map(|message| message.split(['\n', '\r']))
-        .filter_map(|line| line.strip_prefix(LAYOUT_WRITES_PREFIX));
-    for line in lines {
-        for pair in line.split_whitespace() {
-            let Some((key, digits)) = pair.split_once('=') else {
-                continue;
-            };
-            let Some(count) = layout_write_count(digits) else {
-                continue;
-            };
-            match key {
-                "traffic" => writes.traffic = Some(count),
-                "glass" => writes.glass = Some(count),
-                "effect" => writes.effect = Some(count),
-                "page" => writes.page = Some(count),
-                _ => {}
-            }
-        }
-    }
-    writes
 }
 
 fn frame_file(name: &str) -> String {
@@ -377,6 +341,18 @@ pub fn exceptions(report: &Report) -> Exceptions {
     };
     let crash = (mach_type, value, native_frames(&report.frames));
     let images = native_images(&report.images);
+    let stalled = report
+        .stalled_frames
+        .as_ref()
+        .filter(|frames| !frames.is_empty())
+        .map(|frames| {
+            (
+                "StalledCompositor".to_owned(),
+                "Compositor thread when the GPU process crashed because it stopped running tasks"
+                    .to_owned(),
+                native_frames(frames),
+            )
+        });
     let posted = (!report.posted_frames.is_empty()).then(|| {
         (
             "PostedTask".to_owned(),
@@ -390,7 +366,10 @@ pub fn exceptions(report: &Report) -> Exceptions {
             signal,
             subtype,
             images,
-            entries: std::iter::once(crash).chain(posted).collect(),
+            entries: std::iter::once(crash)
+                .chain(posted)
+                .chain(stalled)
+                .collect(),
         };
     }
     let kind = name.clone().unwrap_or_else(|| "NSException".into());
@@ -404,7 +383,11 @@ pub fn exceptions(report: &Report) -> Exceptions {
         signal,
         subtype,
         images,
-        entries: [thrown, crash].into_iter().chain(posted).collect(),
+        entries: [thrown, crash]
+            .into_iter()
+            .chain(posted)
+            .chain(stalled)
+            .collect(),
     }
 }
 
@@ -556,6 +539,10 @@ pub fn crash_details(report: &Report) -> Map<String, Value> {
             json!(source_place(report.posted_from.as_deref())),
         ),
         (
+            "crash_gpu_compositor_hang".to_owned(),
+            json!(report.stalled_frames.is_some()),
+        ),
+        (
             "crash_layout_writes_traffic".to_owned(),
             json!(report.layout_writes.traffic),
         ),
@@ -570,6 +557,34 @@ pub fn crash_details(report: &Report) -> Map<String, Value> {
         (
             "crash_layout_writes_page".to_owned(),
             json!(report.layout_writes.page),
+        ),
+        (
+            "crash_layout_writes_appearance".to_owned(),
+            json!(report.layout_writes.appearance),
+        ),
+        (
+            "crash_layout_writes_appearance_changes".to_owned(),
+            json!(report.layout_writes.appearance_changes),
+        ),
+        (
+            "crash_layout_writes_callbacks".to_owned(),
+            json!(report.layout_writes.callbacks),
+        ),
+        (
+            "crash_layout_writes_reentrant".to_owned(),
+            json!(report.layout_writes.reentrant),
+        ),
+        (
+            "crash_layout_exception".to_owned(),
+            json!(report.layout_writes.exception_kind),
+        ),
+        (
+            "crash_layout_last_writer".to_owned(),
+            json!(report.layout_writes.last_writer),
+        ),
+        (
+            "crash_layout_dirty_view".to_owned(),
+            json!(report.layout_writes.dirty_view),
         ),
     ])
 }
@@ -657,6 +672,14 @@ fn faulting_index(body: &Value) -> Option<usize> {
         .as_array()?
         .iter()
         .position(|t| t["triggered"].as_bool() == Some(true))
+}
+
+fn named_thread_frames(body: &Value, name: &str, images: &[(String, bool)]) -> Vec<NativeFrame> {
+    body["threads"]
+        .as_array()
+        .and_then(|threads| threads.iter().find(|t| t["name"].as_str() == Some(name)))
+        .map(|t| simplified(t.get("frames"), images))
+        .unwrap_or_default()
 }
 
 fn crashed_thread(body: &Value) -> (Option<String>, Option<String>) {
@@ -888,19 +911,24 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     } else {
         EngineFatalNote::default()
     };
+    let exception_frames = simplified(body.get("lastExceptionBacktrace"), &images);
     let layout_writes = if browser {
-        layout_writes_note(&body)
+        layout::from_report(&body, &exception_frames)
     } else {
         LayoutWrites::default()
     };
+    let stalled_frames = (process == "gpu" && thread.as_deref() == Some("VizCompositorWatchdog"))
+        .then(|| named_thread_frames(&body, "VizCompositorThread", &images));
     let launched = report_time(body.get("procLaunch"));
     let captured = report_time(body.get("captureTime"));
     Some(Report {
+        file_name: String::new(),
+        pid: body["pid"].as_u64(),
         time: report_time_exact(body.get("captureTime")).unwrap_or(modified_ms),
         file_time: modified_ms,
         process: process.to_owned(),
         frames,
-        exception_frames: simplified(body.get("lastExceptionBacktrace"), &images),
+        exception_frames,
         images: bundled_images(&used, proc_path),
         exception_name: thrown_exception_name(&body),
         exception_subtype: exception["subtype"]
@@ -928,6 +956,7 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
         fatal_at: note.fatal_at,
         posted_from: note.posted_from,
         posted_frames: note.posted_frames,
+        stalled_frames,
         layout_writes,
     })
 }
@@ -965,7 +994,9 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
             if modified <= since {
                 return None;
             }
-            parse(&std::fs::read(entry.path()).ok()?, owner, modified)
+            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)?;
+            report.file_name = name;
+            Some(report)
         })
         .collect();
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
@@ -1076,46 +1107,6 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     );
     raw.insert("crash_images".into(), json!(found.images));
     (props, raw)
-}
-
-pub fn report_new(
-    client: &Client,
-    owner: &Owner,
-    dir: &Path,
-    consent: Option<&Consent>,
-    context: &dyn Fn(&Report) -> Map<String, Value>,
-) -> usize {
-    let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    let reports = read_since(dir, since, owner);
-    let now = now_ms();
-    let mut latest = since;
-    let mut sent = 0;
-    for report in &reports {
-        latest = latest.max(report.file_time);
-        let (mut props, raw) = properties(report, now);
-        props.extend(context(report));
-        if client.capture(
-            "$exception",
-            &props,
-            consent,
-            CaptureOptions {
-                urgent: true,
-                persist: true,
-                raw: Some(raw),
-                ..CaptureOptions::default()
-            },
-        ) {
-            sent += 1;
-        }
-    }
-    let floor = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    if latest > floor {
-        client.save_fields(Map::from_iter([(
-            "crashCursor".to_owned(),
-            json!(latest as i64),
-        )]));
-    }
-    sent
 }
 
 #[cfg(test)]
@@ -1363,15 +1354,23 @@ mod tests {
 
     #[test]
     fn a_browser_crash_sends_how_often_each_part_moved_views_in_the_crashing_pass() {
-        let report =
-            browser_crash_with_note("ardia-layout-writes traffic=3 glass=40 effect=0 page=1");
+        let report = browser_crash_with_note(
+            "ardia-layout-writes traffic=3 glass=40 effect=0 page=1 appearance=2 appearance_changes=5 callbacks=4 reentrant=1 exc=layout_loop dirty=titlebar",
+        );
         assert_eq!(
             report.layout_writes,
             LayoutWrites {
                 traffic: Some(3),
                 glass: Some(40),
                 effect: Some(0),
-                page: Some(1)
+                page: Some(1),
+                appearance: Some(2),
+                appearance_changes: Some(5),
+                callbacks: Some(4),
+                reentrant: Some(1),
+                exception_kind: Some("layout_loop"),
+                dirty_view: Some("titlebar"),
+                last_writer: None,
             }
         );
         let (props, _) = properties(&report, 0);
@@ -1380,6 +1379,88 @@ mod tests {
         assert_eq!(props["crash_layout_writes_glass"], 40);
         assert_eq!(props["crash_layout_writes_effect"], 0);
         assert_eq!(props["crash_layout_writes_page"], 1);
+        assert_eq!(props["crash_layout_writes_appearance"], 2);
+        assert_eq!(props["crash_layout_writes_appearance_changes"], 5);
+        assert_eq!(props["crash_layout_writes_callbacks"], 4);
+        assert_eq!(props["crash_layout_writes_reentrant"], 1);
+        assert_eq!(props["crash_layout_exception"], "layout_loop");
+        assert_eq!(props["crash_layout_dirty_view"], "titlebar");
+    }
+
+    #[test]
+    fn appkit_layout_loop_exception_in_asi_is_classified_even_without_a_layout_note() {
+        let header =
+            json!({"app_version": "0.3.0", "build_version": "42", "bundleID": "dev.ardia"});
+        let body = json!({
+            "procPath": "/Applications/Ardia.app/Contents/MacOS/Ardia",
+            "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
+            "faultingThread": 0,
+            "threads": [{"queue": "com.apple.main-thread", "name": "CrBrowserMain", "frames": []}],
+            "asi": {
+                "CoreFoundation": [
+                    "*** Terminating app due to uncaught exception 'NSGenericException', reason: 'The window has been marked as needing another Layout Window pass, but it has already had more Layout Window passes than there are views in the window.'"
+                ]
+            }
+        });
+        let report =
+            parse(format!("{header}\n{body}").as_bytes(), &owner(), 1.0).expect("a report");
+        assert_eq!(report.layout_writes.exception_kind, Some("layout_loop"));
+        assert_eq!(report.layout_writes.dirty_view, None);
+    }
+
+    #[test]
+    fn appkit_layout_throw_survives_missing_application_specific_information() {
+        let header = json!({"bundleID": "dev.ardia"});
+        let body = json!({
+            "procPath": "/Applications/Ardia.app/Contents/MacOS/Ardia",
+            "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
+            "usedImages": [{"name":"AppKit","path":"/System/Library/Frameworks/AppKit.framework/AppKit"}],
+            "lastExceptionBacktrace": [
+                {"imageIndex":0, "symbol":"-[NSWindow(NSDisplayCycle) _postWindowNeedsLayout]"},
+                {"imageIndex":0, "symbol":"-[NSWindow(NSConstraintBasedLayoutInternal) _layoutViewTree]"}
+            ]
+        });
+        let report = parse(format!("{header}\n{body}").as_bytes(), &owner(), 1.).unwrap();
+        let (props, _) = properties(&report, 2);
+        let props = crate::sanitize::clean_properties(&props);
+        assert_eq!(props["crash_layout_exception"], "layout_loop");
+        assert_eq!(props["crash_layout_dirty_view"], Value::Null);
+    }
+
+    #[test]
+    fn only_a_matching_browser_exception_gets_the_saved_layout_note() {
+        let mut report = browser_crash_with_note("");
+        report.pid = Some(42);
+        report.exception_frames.push(frame("AppKit", 1));
+        let consent = Consent::from_epoch("current").unwrap();
+        let note = json!({
+            "pid": 42, "at": 1, "epoch": "current",
+            "line": "ardia-layout-writes page=2 callbacks=4 exc=layout_loop dirty=page_container writer=page"
+        });
+        for (field, value) in [
+            ("pid", json!(43)),
+            ("at", json!(6000)),
+            ("epoch", json!("previous")),
+        ] {
+            let mut stale = note.clone();
+            stale[field] = value;
+            assert!(!layout::restore_layout_exception(
+                &mut report,
+                &stale,
+                &consent
+            ));
+        }
+        assert!(layout::restore_layout_exception(
+            &mut report,
+            &note,
+            &consent
+        ));
+        let (props, _) = properties(&report, 2);
+        let props = crate::sanitize::clean_properties(&props);
+        assert_eq!(props["crash_layout_exception"], "layout_loop");
+        assert_eq!(props["crash_layout_writes_page"], 2);
+        assert_eq!(props["crash_layout_dirty_view"], "page_container");
+        assert_eq!(props["crash_layout_last_writer"], "page");
     }
 
     #[test]
@@ -1392,8 +1473,25 @@ mod tests {
             "crash_layout_writes_glass",
             "crash_layout_writes_effect",
             "crash_layout_writes_page",
+            "crash_layout_writes_appearance",
+            "crash_layout_writes_appearance_changes",
+            "crash_layout_writes_callbacks",
+            "crash_layout_writes_reentrant",
+            "crash_layout_exception",
+            "crash_layout_dirty_view",
+            "crash_layout_last_writer",
         ] {
             assert_eq!(details[key], Value::Null, "{key}");
+        }
+    }
+
+    #[test]
+    fn layout_notes_preserve_glass_content_and_hosting_categories() {
+        for dirty in ["glass_content_holder", "glass_hosting"] {
+            let report = browser_crash_with_note(&format!(
+                "ardia-layout-writes exc=layout_loop dirty={dirty}"
+            ));
+            assert_eq!(report.layout_writes.dirty_view, Some(dirty));
         }
     }
 
@@ -1407,6 +1505,12 @@ mod tests {
             counts(&["ardia-layout-writes traffic=3 glass=40 effect=0 page=1 url=7 window=9"]),
             [Some(3), Some(40), Some(0), Some(1)]
         );
+        let untrusted = layout_note_of(&[
+            "ardia-layout-writes exc=https://secret.example dirty=PrivateUserWindow writer=PrivateWriter",
+        ]);
+        assert_eq!(untrusted.exception_kind, None);
+        assert_eq!(untrusted.dirty_view, None);
+        assert_eq!(untrusted.last_writer, None);
         assert_eq!(
             counts(&["ardia-layout-writes traffic=-3 glass=4.5 effect=1e3 page=0x10"]),
             [None; 4]
@@ -1475,6 +1579,37 @@ mod tests {
             Some(whole),
             "uptime keeps reading whole seconds, as the old app did"
         );
+    }
+
+    #[test]
+    fn a_gpu_compositor_hang_report_sends_the_compositor_threads_frames() {
+        let gpu = |crashed: &str| {
+            let header = json!({"bundleID": "dev.ardia.helper.renderer"});
+            let body = json!({
+                "procPath": "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Helpers/Ardia Helper (GPU).app/Contents/MacOS/Ardia Helper (GPU)",
+                "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
+                "faultingThread": 2,
+                "threads": [
+                    {"queue": "com.apple.main-thread", "name": "CrGpuMain", "frames": [{"imageIndex": 0, "imageOffset": 16}]},
+                    {"name": "VizCompositorThread", "frames": [{"imageIndex": 0, "imageOffset": 4096}]},
+                    {"name": crashed, "frames": [{"imageIndex": 0, "imageOffset": 32}]}
+                ],
+                "usedImages": [{"name": "Chromium Framework", "path": "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework", "uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}]
+            });
+            parse(format!("{header}\n{body}").as_bytes(), &owner(), 1.0).expect("parsed")
+        };
+        let hung = gpu("VizCompositorWatchdog");
+        assert_eq!(crash_details(&hung)["crash_gpu_compositor_hang"], true);
+        let found = exceptions(&hung);
+        let stalled = found.entries.last().expect("an entry");
+        assert_eq!(stalled.0, "StalledCompositor");
+        assert_eq!(stalled.2[0]["image_offset"], "0x1000");
+        let elsewhere = gpu("GpuWatchdog");
+        assert_eq!(
+            crash_details(&elsewhere)["crash_gpu_compositor_hang"],
+            false
+        );
+        assert_eq!(exceptions(&elsewhere).entries.len(), 1);
     }
 
     #[test]

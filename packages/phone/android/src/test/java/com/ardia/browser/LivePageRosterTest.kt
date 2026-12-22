@@ -78,6 +78,19 @@ class LivePageRosterTest {
     }
 
     @Test
+    fun primingMakesAPageLiveWithoutReplacingTheMostRecentPage() {
+        val (roster, pages) = roster(limit = 2, count = 3)
+        roster.activate("t0")
+        roster.activate("t1")
+        roster.prime("t2")
+        assertEquals(listOf("t2", "t1"), roster.liveIds)
+        assertEquals("t1", roster.mostRecent)
+        roster.activate("t2")
+        assertEquals("t2", roster.mostRecent)
+        assertEquals(1, pages[2].madeLive)
+    }
+
+    @Test
     fun activatingPastTheLimitDropsTheLeastRecentPage() {
         val (roster, pages) = roster(limit = 2, count = 3)
         roster.activate("t0")

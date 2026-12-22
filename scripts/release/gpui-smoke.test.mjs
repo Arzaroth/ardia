@@ -6,6 +6,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
+
 const portOf = (server) =>
   new Promise((resolve, reject) => {
     let stderr = "";
@@ -67,7 +69,7 @@ function publishedFeed(name, builds) {
   return `file://${feed}`;
 }
 
-const plan = (dist, version, feed) => spawnSync("bash", [smoke, dist, version], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: feed, GPUI_SMOKE_PLAN: "1" }, timeout: 120_000 });
+const plan = (dist, version, feed, scope = "all") => spawnSync("bash", [smoke, dist, version], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: feed, GPUI_SMOKE_SCOPE: scope, GPUI_SMOKE_PLAN: "1" }, timeout: 120_000 });
 const planLines = (out) => out.split("\n").filter((line) => line.startsWith("PLAN  "));
 const rnStable = { version: "0.2.50", build: 141, channel: "stable", kind: "react-native" };
 const gpuiNightly = { version: "0.2.51-nightly.5", build: 149, channel: "nightly", kind: "gpui" };
@@ -367,6 +369,7 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
   mkdirSync(tools, { recursive: true });
   spawnSync("git", ["init", "-q", repo]);
   copyFileSync(join(root, "scripts/lib/releases.sh"), join(repo, "scripts/lib/releases.sh"));
+  copyFileSync(join(root, "scripts/lib/launchservices.sh"), join(repo, "scripts/lib/launchservices.sh"));
   mkdirSync(join(repo, "scripts/release"), { recursive: true });
   copyFileSync(join(root, "scripts/release/shipped-engine.py"), join(repo, "scripts/release/shipped-engine.py"));
   for (const file of ["gpui-smoke.sh", "ed25519.swift", "appcast.py"]) copyFileSync(join(root, ".claude/skills/release/scripts", file), join(tools, file));
@@ -379,13 +382,16 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
   const result = spawnSync("bash", [join(tools, "gpui-smoke.sh"), release("0.2.52", "gpui", { channel: "stable", build: "160" }), "0.2.52"], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: feed, GPUI_SMOKE_PLAN: "", UPDATE_TEST_INSTALLED_NAME: "" }, timeout: 120_000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /^PLAN/m);
-  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+  const calls = readFileSync(log, "utf8").trim().split("\n");
+  assert.deepEqual(calls.slice(0, 3).sort(), [
+    "delta-test.sh 0.2.51 dist-0.2.52-gpui-stable 0.2.52 tmp=smoke name=",
     "update-test.sh 0.2.51 0.2.52 appcast.xml 0.2.52 tmp=smoke name=Ardia.app",
     "update-test.sh 0.2.51 0.2.52 appcast.xml 0.2.52 tmp=smoke name=Netnyahoo.app",
-    "delta-test.sh 0.2.51 dist-0.2.52-gpui-stable 0.2.52 tmp=smoke name=",
-    "update-test.sh 0.2.50 0.2.52 appcast.xml 0.2.52 tmp=smoke name=Ardia.app",
-    "carryover.sh 0.2.51 0.2.52 --gpui-update tmp=smoke name=",
+  ]);
+  assert.equal(calls[3], "update-test.sh 0.2.50 0.2.52 appcast.xml 0.2.52 tmp=smoke name=Ardia.app");
+  assert.deepEqual(calls.slice(4).sort(), [
     "carryover.sh 0.2.50 0.2.52 --gpui tmp=smoke name=",
+    "carryover.sh 0.2.51 0.2.52 --gpui-update tmp=smoke name=",
     "signed-carryover.sh 0.2.50 0.2.52 tmp=smoke name=",
   ]);
 });
@@ -402,4 +408,23 @@ test("the React Native stable is found however many GPUI stables came after it",
     "PLAN  carryover.sh 0.2.50(react-native) 0.2.58(gpui) --gpui",
     "PLAN  signed-carryover.sh 0.2.50(react-native) 0.2.58(gpui)",
   ]);
+});
+
+test("the early signed copy and final update together cover every stable and nightly smoke", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const feed = publishedFeed("split", [gpuiNightly, { version: "0.2.51", build: 152, channel: "stable", kind: "gpui" }, rnStable]);
+  for (const [channel, version] of [["stable", "0.2.60"], ["nightly", "0.2.60-nightly.1"]]) {
+    const dist = release(version, "gpui", { channel, build: "170" });
+    const early = mkdtempSync(join(dir, "early-"));
+    copyFileSync(join(dist, "Ardia-" + version + ".zip"), join(early, "notarize.zip"));
+    const full = plan(dist, version, feed);
+    const carry = plan(early, version, feed, "carryover");
+    const updates = plan(dist, version, feed, "updates");
+    for (const result of [full, carry, updates]) assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(carry.stdout, /signed-carryover\.sh/);
+    assert.doesNotMatch(carry.stdout, /update-test\.sh|delta-test\.sh/);
+    assert.match(updates.stdout, /delta-test\.sh/);
+    assert.doesNotMatch(updates.stdout, /carryover\.sh/);
+    assert.deepEqual([...planLines(updates.stdout), ...planLines(carry.stdout)], planLines(full.stdout));
+  }
 });

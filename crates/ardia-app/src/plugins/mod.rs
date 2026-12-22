@@ -1,12 +1,5 @@
 pub mod after_update;
-#[cfg(unix)]
-pub mod beneath;
-#[cfg(windows)]
-#[path = "beneath_windows.rs"]
-pub mod beneath;
-#[cfg(not(any(unix, windows)))]
-#[path = "beneath_unsupported.rs"]
-pub mod beneath;
+pub use ardia_fs::beneath;
 pub mod defaults;
 pub mod folders;
 pub mod legacy_install;

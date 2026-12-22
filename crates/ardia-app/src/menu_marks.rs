@@ -30,6 +30,7 @@ const PRIVATE_WINDOW_OFF: &[&str] = &[
     "previousProfile",
     "setBookmarksBar",
     "toggleBookmarksBar",
+    "toggleAdaptiveDarkModeForSite",
 ];
 
 const SPLIT_PANE_MOVES: &[(&str, PaneDirection)] = &[
@@ -325,6 +326,14 @@ pub fn menu_marks(
         if tab.pin.as_ref().is_some_and(|pin| pin.is_row()) {
             marks.retitle("togglePin:tile", "Move to Top Apps");
         }
+    }
+    if page(Command::ToggleAdaptiveDarkModeForSite).is_some_and(|p| {
+        ardia_state::adaptive_dark::site_of(&p.url).is_some()
+            && ardia_state::adaptive_dark::chosen_for(state, &p.url)
+    }) {
+        marks
+            .checked
+            .insert(Command::ToggleAdaptiveDarkModeForSite.id().into());
     }
     if let Some(page) = page(Command::BookmarkPage)
         && !page.url.is_empty()

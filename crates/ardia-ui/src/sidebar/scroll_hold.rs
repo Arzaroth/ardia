@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,9 +15,12 @@ struct Held {
     settling: bool,
 }
 
+crate::window::forget::window_state! {
+    static SCROLLED_AT: HashMap<String, Instant>;
+    static HELD: HashMap<String, Held>;
+}
+
 thread_local! {
-    static SCROLLED_AT: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
-    static HELD: RefCell<HashMap<String, Held>> = RefCell::new(HashMap::new());
     static REPLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -127,25 +129,6 @@ pub fn held_hover(
     }
 }
 
-pub(crate) fn forget_window(window: &str) {
-    SCROLLED_AT.with(|map| crate::window::forget::drop_window_keys(&mut map.borrow_mut(), window));
-    HELD.with(|map| crate::window::forget::drop_window_keys(&mut map.borrow_mut(), window));
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
-        (
-            "scroll_hold::SCROLLED_AT",
-            SCROLLED_AT.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
-        ),
-        (
-            "scroll_hold::HELD",
-            HELD.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
-        ),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,7 +145,7 @@ mod tests {
             Duration::from_millis(50)
         );
         assert_eq!(settle_left(window, t0 + ROWS_SETTLE), Duration::ZERO);
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
         assert_eq!(settle_left(window, t0), Duration::ZERO);
     }
 }

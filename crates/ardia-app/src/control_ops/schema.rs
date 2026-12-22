@@ -272,6 +272,14 @@ pub fn obj(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false })
 }
 
+pub fn empty() -> Value {
+    obj(json!({}), &[])
+}
+
+pub fn optional_profile() -> Value {
+    obj(json!({ "profile": profile() }), &[])
+}
+
 pub fn id(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
@@ -332,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn problems_read_like_the_old_socket() {
+    fn validation_errors_name_the_invalid_field_and_constraint() {
         let split = obj(
             json!({ "split": id("A split id"), "sizes": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0, "maximum": 1_000_000 }, "minItems": 2, "maxItems": 4 } }),
             &["split", "sizes"],
