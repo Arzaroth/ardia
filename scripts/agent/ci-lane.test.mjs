@@ -106,5 +106,7 @@ test("a release's own runs pass, and a hold without an end or a reason is refuse
   writeLane(gitIn(here), { mode: "release", reason: "nightly 2", until: new Date(START + 60_000).toISOString() });
   assert.equal(await cli(["wait"], { cwd: here, env: { ARDIA_CI_LANE: "release" }, now: () => START, sleep: () => assert.fail("waited") }), 0);
   t.mock.method(console, "error", () => {});
-  for (const args of [["release"], ["release", "--minutes", "30"], ["release", "--minutes", "0", "--reason", "x"], ["release", "--minutes", "241", "--reason", "x"], ["release", "--reason", "x"], ["pause"], []]) assert.equal(await cli(args, { cwd: here }), 2, args.join(" "));
+  const before = readLane(gitIn(here));
+  for (const args of [["release"], ["release", "--minutes", "30"], ["release", "--minutes", "0", "--reason", "x"], ["release", "--minutes", "241", "--reason", "x"], ["release", "--reason", "x"], ["release", "--minutes", "30", "--reason", " "], ["release", "--minutes", "30", "--reason", "\u00e9\u4e2d"], ["pause"], []]) assert.equal(await cli(args, { cwd: here }), 2, args.join(" "));
+  assert.deepEqual(readLane(gitIn(here)), before, "a refused hold leaves the current one alone");
 });

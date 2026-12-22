@@ -24,6 +24,8 @@ export function gitIn(cwd) {
   };
 }
 
+const readable = (reason) => (typeof reason === "string" ? reason.replace(/[^\x20-\x7e]/g, " ").trim().slice(0, 120) : "");
+
 export function readLane(git) {
   const listed = git(["ls-remote", "--exit-code", "origin", BRANCH]);
   if (listed.status === 2) return { mode: "normal" };
@@ -32,7 +34,7 @@ export function readLane(git) {
   const shown = git(["show", `${listed.stdout.split(/\s/)[0]}:lane.json`]);
   try {
     const { mode, reason, until } = JSON.parse(shown.stdout);
-    const why = typeof reason === "string" ? reason.replace(/[^\x20-\x7e]/g, " ").trim().slice(0, 120) : "";
+    const why = readable(reason);
     if (mode === "release" && why && Number.isFinite(Date.parse(until))) return { mode, reason: why, until };
     return { mode: "normal" };
   } catch {
@@ -77,7 +79,8 @@ function parseRelease(args) {
     options[name] = args[i + 1];
   }
   const minutes = Number(options.minutes);
-  return options.reason && Number.isInteger(minutes) && minutes >= 1 && minutes <= LONGEST_MINUTES ? { minutes, reason: options.reason } : null;
+  const reason = readable(options.reason);
+  return reason && Number.isInteger(minutes) && minutes >= 1 && minutes <= LONGEST_MINUTES ? { minutes, reason } : null;
 }
 
 export async function cli([command, ...rest], { cwd = process.cwd(), env = process.env, now = Date.now, log = console.log, ...clock } = {}) {
