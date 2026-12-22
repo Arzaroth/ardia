@@ -175,6 +175,7 @@ for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab
 
 DAILY_COUNT = {"event", "uuid", "distinct_id", "$lib", "$lib_version", "$app_name", "$app_version", "$os", "os_major", "arch", "channel", "$environment",
                "$process_person_profile", "$geoip_disable", "first", "daily", "weekly", "monthly", "service.name", "service.version", "deployment.environment"}
+RECORD = {"timeUnixNano", "severityNumber", "severityText", "body", "attributes"}
 FAULTS = (signal.SIGSEGV, signal.SIGTRAP, signal.SIGILL)
 PUT = """
 import json, os, sys
@@ -240,9 +241,25 @@ def crash_page(port, token):
         time.sleep(2)
 
 
+def private(token=None):
+    named = (("the home folder", options.home), ("the user name", options.account), ("the page's address or title", token), ("the machine's name", socket.gethostname()))
+    return [(what, re.compile(re.escape(secret) if len(secret) > 5 else rf"(?<![0-9A-Za-z]){re.escape(secret)}(?![0-9A-Za-z])", re.IGNORECASE)) for what, secret in named if secret]
+
+
+def without(secrets, value):
+    if isinstance(value, dict):
+        return {key: without(secrets, inner) for key, inner in value.items()}
+    if isinstance(value, list):
+        return [without(secrets, inner) for inner in value]
+    if isinstance(value, str):
+        for what, secret in secrets:
+            value = secret.sub(f"<{what}>", value)
+    return value
+
+
 class Names:
     def __init__(self):
-        self.asked = set()
+        self.asked, self.lock = set(), threading.Lock()
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.socket.bind(("127.0.0.53", 53))
         threading.Thread(target=self.serve, daemon=True).start()
@@ -254,18 +271,20 @@ class Names:
             while at < len(query) and query[at]:
                 labels.append(query[at + 1:at + 1 + query[at]].decode("ascii", "replace"))
                 at += 1 + query[at]
-            self.asked.add(".".join(labels).lower())
+            with self.lock:
+                self.asked.add(".".join(labels).lower())
             self.socket.sendto(query[:2] + b"\x81\x83" + query[4:6] + bytes(6) + query[12:at + 5], sender)
 
     def take(self):
-        asked, self.asked = sorted(self.asked), set()
-        return asked
+        with self.lock:
+            asked, self.asked = self.asked, set()
+        return without(private(), sorted(asked))
 
 
 class Receiver:
     def __init__(self):
         self.token = "crashpage" + secrets.token_hex(8)
-        self.events, self.bodies, self.described, self.asked, self.shown, self.unread = [], [], set(), 0, 0, 0
+        self.events, self.records, self.bodies, self.described, self.asked, self.shown, self.unread = [], [], [], set(), 0, 0, 0
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -283,8 +302,8 @@ class Receiver:
                 self.answer(f"<title>title{outer.token}</title><img src='/{outer.token}/shown'>".encode(), "text/html")
 
             def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 try:
+                    body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                     if self.path != "/otel/v1/logs":
                         raise ValueError("another path")
                     outer.take(body)
@@ -313,6 +332,7 @@ class Receiver:
         if not events:
             raise ValueError("no events")
         self.events += events
+        self.records += [(scope.get("scope"), record) for resource in resources for scope in resource["scopeLogs"] for record in scope["logRecords"]]
 
     def named(self, name):
         return [event for event in list(self.events) if event.get("event") == name]
@@ -507,7 +527,7 @@ class Lab:
         self.check(crashed == options.version or (process != "browser" and not crashed), f"crashed version {crashed}, expected {options.version}")
         self.check(len(frames) >= 3, f"only {len(frames)} frames")
         self.check(any(BUILD_ID.fullmatch(str(image.get("uuid"))) for image in images), "no Linux build ID in crash_images")
-        known = {image.get("name") for image in images if BUILD_ID.fullmatch(str(image.get("uuid")))}
+        known = {image["name"] for image in images if image.get("name") and BUILD_ID.fullmatch(str(image.get("uuid")))}
         self.check(any(f.get("module") in known and OFFSET.fullmatch(str(f.get("image_offset"))) for f in frames), "no frame points into an image with a build ID")
         fields = {key: report.get(key) for key in ("crash_process", "crash_signal", "crash_subtype", "crashed_version", "crashed_engine_version", "crash_uptime_s")}
         return {**fields, "crash_images": images, "frames": [{key: f.get(key) for key in ("module", "image_offset", "in_app")} for f in frames], "bytes": len(json.dumps(report))}
@@ -515,18 +535,8 @@ class Lab:
     def privacy(self):
         self.check(not self.receiver.unread, f"{self.receiver.unread} requests couldn't be read or went to another path")
         sent = b"\n".join(self.receiver.bodies)
-        for what, secret in self.secrets():
+        for what, secret in private(self.receiver.token):
             self.check(not secret.search(sent.decode("utf8", "replace")), f"{what} was sent")
-
-    def secrets(self):
-        named = (("the home folder", options.home), ("the user name", options.account), ("the page's address or title", self.receiver.token), ("the machine's name", socket.gethostname()))
-        return [(what, re.compile(re.escape(secret) if len(secret) > 5 else rf"(?<![0-9A-Za-z]){re.escape(secret)}(?![0-9A-Za-z])")) for what, secret in named]
-
-    def without_secrets(self, result):
-        text = json.dumps(result)
-        for what, secret in self.secrets():
-            text = secret.sub(f"<{what}>", text)
-        return json.loads(text)
 
     def close(self):
         for child in reversed(self.children):
@@ -580,7 +590,9 @@ def case_off(lab):
     daily = lab.receiver.named("daily_active")
     more = sorted((lab.receiver.described.union(*daily)) - DAILY_COUNT)
     lab.check(not more, f"the daily count carried more than it may: {', '.join(more)}")
-    lab.check(all(event.get("distinct_id") == event.get("uuid") for event in daily), "the daily count carried an ID that isn't its own")
+    lab.check(all(scope == {"name": "ardia.analytics"} and set(record) <= RECORD and record.get("body") == {"stringValue": "daily_active"} for scope, record in lab.receiver.records),
+              "the daily count carried something beside its fields")
+    lab.check(all(event.get("uuid") and event.get("distinct_id") == event.get("uuid") for event in daily), "the daily count carried no ID, or one that isn't its own")
     lab.check(not any(install.encode() in body for install in lab.installs for body in lab.receiver.bodies), "the install ID was sent with sharing off")
 
 
@@ -620,7 +632,9 @@ def run(name, number):
         if lab:
             lab.close()
     result["seconds"] = round(time.monotonic() - began)
-    return lab.without_secrets(result) if lab else result
+    for part in ("problems", "report"):
+        result[part] = without(private(lab.receiver.token if lab else None), result[part])
+    return result
 
 
 wanted = [name for name in options.cases.split(",") if name]

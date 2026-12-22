@@ -39,8 +39,9 @@ state = json.load(open(data + "/telemetry.json"))
 broken = bug == "breaks-after-a-quit" and glob.glob(dumps + "/*-quit.dmp")
 def send(event, **more):
     if state["sharing"] or bug == "sends-when-off" or event == "daily_active":
-        attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items()]
-        body = {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"attributes": attributes}]}]}]}
+        attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items() if v]
+        text = "SIGSEGV at 0x1234" if bug == "writes-beside-the-daily-count" and event == "daily_active" else event
+        body = {"resourceLogs": [{"scopeLogs": [{"scope": {"name": "ardia.analytics"}, "logRecords": [{"body": {"stringValue": text}, "attributes": attributes}]}]}]}
         urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], json.dumps(body).encode()))
 os.makedirs(data + "/Telemetry/local", exist_ok=True)
 with open(data + "/Telemetry/local/today.jsonl", "a") as log:
@@ -80,7 +81,7 @@ server.listen()
 threading.Thread(target=control, args=(server,), daemon=True).start()
 send("app_launched")
 if bug != "forgets-the-daily-count":
-    once = str(uuid.uuid4())
+    once = "" if bug == "gives-the-daily-count-no-id" else str(uuid.uuid4())
     about = {"crash_signal": "SIGSEGV"} if bug == "tells-of-the-crash-in-the-daily-count" else {}
     send("daily_active", uuid=once, distinct_id=state["installId"] if bug == "names-the-install-in-the-daily-count" else str(uuid.uuid4()) if bug == "gives-the-daily-count-another-id" else once, **about)
 if bug == "sends-something-unreadable":
@@ -94,6 +95,11 @@ if bug == "asks-in-another-way":
         urllib.request.urlopen(urllib.request.Request(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"], method="HEAD"))
     except OSError:
         pass
+if bug == "says-a-wrong-length":
+    address = os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].split("/")
+    with socket.create_connection(tuple(address[2].split(":")), 5) as raw:
+        raw.sendall(b"POST /otel/v1/logs HTTP/1.1\r\nHost: x\r\nContent-Length: many\r\nConnection: close\r\n\r\n")
+        raw.recv(100)
 if bug == "asks-for-something-else":
     urllib.request.urlopen(os.environ["ARDIA_TEST_TELEMETRY_ENDPOINT"].replace("/otel/v1/logs", "/hello")).read()
 try:
@@ -107,20 +113,20 @@ for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"
     if os.path.getmtime(dump) * 1000 <= state["crashCursor"] and bug != "ignores-cursor":
         continue
     process, name = os.path.basename(dump).split("-")[:2]
-    frames = [{"module": "libardia app.so", "image_offset": f"0x{n}000", "in_app": True} for n in (1, 2, 3)]
+    frames = [{"image_offset": "0x1"}, {}, {}] if bug == "names-no-image" else [{"module": "libardia app.so", "image_offset": f"0x{n}000", "in_app": True} for n in (1, 2, 3)]
     version = "0.0.1" if bug == "wrong-version" else "9.9.9"
     where = data if bug == "leaks-path" else ""
     again = {"uuid": str(uuid.uuid4())} if bug == "repeats-the-same-report" else {}
     for _ in range(2 if bug in ("sends-twice", "repeats-the-same-report") else 1):
         send("$exception", source="native_crash", crash_process=process, crash_signal=name, crashed_version=version, note=where,
-             crash_images=json.dumps([{"name": "libardia app.so", "uuid": "ab" * 20}]), **again, **{"$exception_list": "not json" if bug == "sends-broken-frames" else json.dumps([{"stacktrace": {"frames": frames}}])})
+             crash_images=json.dumps([{"uuid": "ab" * 20} if bug == "names-no-image" else {"name": "libardia app.so", "uuid": "ab" * 20}]), **again, **{"$exception_list": "not json" if bug == "sends-broken-frames" else json.dumps([{"stacktrace": {"frames": frames}}])})
 state["crashCursor"] = int(time.time() * 1000) + 1
 if state["sharing"] and bug != "forgets":
     json.dump(state, open(data + "/telemetry.json", "w"))
 pause()
 `;
 
-function runFake(t, bug, cases) {
+function runFake(t, bug, cases, machine = null) {
   const dir = mkdtempSync(join(tmpdir(), "ardia-crash-fake-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const app = join(dir, "build/lib/ardia");
@@ -136,7 +142,8 @@ function runFake(t, bug, cases) {
   writeFileSync(join(dir, "bin/curl"), `#!/usr/bin/env bash\nwhile [ $# -gt 1 ]; do if [ "$1" = -o ]; then to=$2; fi; shift; done\ncp "${dir}/$(basename "$1")" "$to"\n`);
   chmodSync(join(dir, "bin/curl"), 0o755);
   const out = join(dir, "out");
-  const args = ["-n", "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
+  const renamed = machine ? ["unshare", "--uts", "bash", "-c", 'hostname "$1"; shift; exec "$@"', "renamed", machine] : [];
+  const args = ["-n", ...renamed, "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
   return new Promise((resolve) => {
     const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
     let text = "";
@@ -173,6 +180,15 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
   });
 
+  for (const machine of ["FAIL", "case"]) {
+    test(`a machine named ${machine} doesn't change the verdict`, async (t) => {
+      const { status, text, results } = await runFake(t, "forgets", "on", machine);
+      assert.equal(status, 1, text);
+      assert.match(text, /^FAIL +on /m);
+      assert.equal(results[0].state, "FAIL");
+    });
+  }
+
   test("an app that plants a link where its next folder goes gets nothing of root's", async (t) => {
     const target = join("/var/tmp", `ardia-planted-${process.pid}`);
     assert.equal(spawnSync("sudo", ["-n", "mkdir", "-m", "755", target]).status, 0);
@@ -200,7 +216,11 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     ["forgets-the-daily-count", "off", /the anonymous daily count never arrived/],
     ["names-the-install-in-the-daily-count", "off", /the install ID was sent with sharing off/],
     ["tells-of-the-crash-in-the-daily-count", "off", /carried more than it may: crash_signal/],
-    ["gives-the-daily-count-another-id", "off", /an ID that isn't its own/],
+    ["writes-beside-the-daily-count", "off", /carried something beside its fields/],
+    ["gives-the-daily-count-no-id", "off", /carried no ID/],
+    ["says-a-wrong-length", "off", /requests couldn't be read/],
+    ["names-no-image", "on", /no frame points into an image/],
+    ["gives-the-daily-count-another-id", "off", /or one that isn't its own/],
     ["sends-something-unreadable", "off", /[12] requests couldn't be read/],
     ["uploads-elsewhere", "off", /requests couldn't be read or went to another path/],
     ["sends-an-empty-envelope", "off", /requests couldn't be read/],
