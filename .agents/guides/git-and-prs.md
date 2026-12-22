@@ -7,6 +7,7 @@
 - **Turn on** for one clone (all its worktrees): `scripts/agent/guard-launch --enable` (sets `git config ardia.agentGuards true` and installs the hook). For every clone: `git config --global ardia.agentGuards true`, and `worktree-setup` installs the hook.
 - **Turn off**: `scripts/agent/guard-launch --disable` (unsets this clone's `ardia.agentGuards` and removes the hook only if the guard wrote it). Until then an installed hook keeps guarding `main`, whatever the setting says.
 - The hook runs `origin/main`'s copy of the guard, so old worktrees follow today's rule.
+- `scripts/agent/guard-kill` blocks killing processes by name or pattern. It needs the opt-in above and a `PreToolUse` `Bash` hook running `"$CLAUDE_PROJECT_DIR"/scripts/agent/guard-launch guard-kill` in `.claude/settings.local.json` or `~/.claude/settings.json`, or the equivalent in your harness.
 
 ## Worktrees and Dependencies
 
@@ -66,7 +67,7 @@ Never serialize the video before the push or CI before the video: the video gate
   - Bound commands that spawn helpers (`cargo test`, `swift test`, `xcodebuild test`) with `scripts/agent/deadline --timeout <s> -- <cmd>`.
   - Run detached on remote builders (`nohup ... > log 2>&1 < /dev/null &`) so SSH disconnect never orphans `lockf`.
   - Stop a seemingly dead background job by task ID before starting a replacement — it may just be queued on a lock and will later edit the tree underneath you. Never put tree edits (`patch`, `cp`, `sed`) inside a job queued behind a lock.
-  - Record and kill only your own PIDs (never `pkill`, `killall` or `kill $(pgrep …)`: patterns have hit other agents' and the owner's apps).
+  - Record and kill only your own PIDs (never `pkill`, `killall` or `kill $(pgrep …)`: patterns have hit other agents' and the owner's apps; the opt-in `scripts/agent/guard-kill` blocks them).
 - **Another Mac before CI**: `scripts/agent/run --host mini2 -- <command>` runs the working tree's snapshot on that Mac over SSH (pushed straight to its `~/ardia`, a scratch worktree, `locked cargo`, detached with `nohup`), streams the output back and copies `--artifact` back with `rsync`, with no GitHub calls or Actions minutes. In auto mode a macOS run that can't take a slot here tries the least loaded other Mac from `scripts/agent/pick-host` before CI (`AC_RUN_HOSTS=` skips it). Those runs aren't recorded for the opt-in push guard, so with the guard on, `gpui-checks.sh` runs skip them.
 
 ## Issues, Vouching, PR Media, and Landing

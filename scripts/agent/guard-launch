@@ -1,13 +1,16 @@
 #!/bin/sh
-# Runs origin/main's copy of the push guard, so a session in an old worktree still runs today's rule: no push updates
-# main from anything but a local main branch. A clone that never opts in gets no pre-push hook.
+# Runs origin/main's copy of a guard, so a session in an old worktree still runs today's rules: guard-git keeps a push
+# from updating main from anything but a local main branch, and guard-kill stops killing processes by name or pattern.
+# A clone that never opts in gets no pre-push hook.
 #
 #   scripts/agent/guard-launch --enable            opt this clone in (git config ardia.agentGuards true) and install
 #                                                  the pre-push hook
 #   scripts/agent/guard-launch --disable           opt this clone out and remove the pre-push hook if it is ours
 #   scripts/agent/guard-launch --install           install the pre-push hook when opted in (scripts/agent/worktree-setup
 #                                                  runs it)
-#   scripts/agent/guard-launch guard-git --pre-push <remote> <url>    what the hook runs
+#   scripts/agent/guard-launch guard-git --pre-push <remote> <url>    what the pre-push hook runs
+#   scripts/agent/guard-launch guard-kill          for a PreToolUse Bash hook in .claude/settings.local.json or
+#                                                  ~/.claude/settings.json
 #
 # Opted in means ARDIA_AGENT_GUARDS=1 or `git config --bool ardia.agentGuards` is true (this clone's config, or --global
 # for every clone). A hook that is already installed guards main either way.
@@ -17,7 +20,7 @@
 # A pre-push hook that isn't ours, or a core.hooksPath, is left alone.
 case "${1:-}" in
   -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-  "") echo "guard-launch: name guard-git, --install, --enable or --disable" >&2; exit 64 ;;
+  "") echo "guard-launch: name a guard (guard-git, guard-kill), --install, --enable or --disable" >&2; exit 64 ;;
   --enable | --disable | --install) ;;
   -*) echo "guard-launch: no option '$1'" >&2; exit 64 ;;
   */* | .*) echo "guard-launch: no guard '$1'" >&2; exit 64 ;;

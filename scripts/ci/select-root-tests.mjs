@@ -58,6 +58,7 @@ const HEAVY_SECONDS = {
   "packages/ardiacore/tests/fullscreen-own-capture-wiring.test.mjs": 4,
   "scripts/benchmarks/desktop/bench-sweep.test.mjs": 4,
   "scripts/agent/ci-status.test.mjs": 4,
+  "scripts/agent/guard-kill.test.mjs": 4,
 };
 
 const FULL_RUN_FILES = new Set([

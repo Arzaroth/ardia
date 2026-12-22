@@ -177,13 +177,11 @@ test("the launcher runs origin/main's guard, and falls back to the checkout's ow
   assert.equal(launch(tree, ["guard-git", "--pre-push", "origin"]).status, 0);
 });
 
-test("a harness hook that still runs a retired guard lets every command through", () => {
+test("a harness hook that still runs guard-git before each command lets every command through", () => {
   const { tree } = rustFixture();
-  for (const args of [["guard-git"], ["guard-kill"]]) {
-    const result = launch(tree, args);
-    assert.equal(result.status, 0, args.join(" "));
-    assert.equal(result.stdout + result.stderr, "", args.join(" "));
-  }
+  const result = launch(tree, ["guard-git"]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout + result.stderr, "");
 });
 
 test("--install writes the hook only in a clone that opted in, here, for the worktree or globally", () => {
