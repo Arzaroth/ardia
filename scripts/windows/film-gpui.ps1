@@ -21,6 +21,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 public static class FilmInput {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
@@ -45,6 +46,12 @@ public static class FilmInput {
       if (owner == pid && IsWindowVisible(h) && area > most) { most = area; found = h; best = r; } return true; }, IntPtr.Zero);
     rect = best; return found;
   }
+  [StructLayout(LayoutKind.Sequential)] public struct GUI { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public RECT rc; }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GUI info);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder text, int max);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder text, int max);
+  static string Name(IntPtr h) { var c = new StringBuilder(200); var t = new StringBuilder(200); GetClassNameW(h, c, 200); GetWindowTextW(h, t, 200); return h == IntPtr.Zero ? "none" : c + " \"" + t + "\""; }
+  public static string Focus() { var info = new GUI(); info.size = Marshal.SizeOf(typeof(GUI)); GetGUIThreadInfo(0, ref info); return "front " + Name(GetForegroundWindow()) + ", active " + Name(info.active) + ", keyboard " + Name(info.focus) + ", menu mode " + ((info.flags & 4) != 0); }
   public static void Front(IntPtr hwnd) { SetForegroundWindow(hwnd); }
   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }
   static void Vk(ushort vk, bool up) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u }; Send(i); }
@@ -166,6 +173,8 @@ try {
       "open" { $reply = Ask "new_tab" @{ url = $rest }; if ($reply.error) { throw $reply.error.message } }
       "key" { [FilmInput]::Chord((Keys $rest)); Rest 150 }
       "type" { [FilmInput]::Text($rest); Rest 150 }
+      "focus" { Say "$rest  ->  $([FilmInput]::Focus())" }
+      "editor" { Start-Process notepad.exe; Rest 3000; [FilmInput]::Front($window); Rest 1500 }
       "hold" { $chord, $seconds = $rest -split "\s+", 2; [FilmInput]::Hold((Keys $chord), [int]([double]$seconds * 1000)); Rest 150 }
       "click" { $at, $button = $rest -split "\s+", 2; $x, $y = $at -split ","; [FilmInput]::Click([int]$x, [int]$y, $button); Rest 150 }
       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }

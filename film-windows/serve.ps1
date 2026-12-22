@@ -1,7 +1,7 @@
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:8799/")
 $listener.Prefixes.Add("http://localhost:8799/")
-8801..8850 | ForEach-Object { $listener.Prefixes.Add("http://127.0.0.1:$_/") }
+8801..8860 | ForEach-Object { $listener.Prefixes.Add("http://127.0.0.1:$_/") }
 $listener.Start()
 while ($true) {
   $context = $listener.GetContext()
