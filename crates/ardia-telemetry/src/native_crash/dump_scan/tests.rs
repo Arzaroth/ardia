@@ -242,18 +242,14 @@ fn a_folder_that_cannot_be_listed_never_lets_another_folder_pass_its_dumps() {
 
 #[test]
 fn an_event_keeps_its_id_when_its_dump_is_read_again() {
-    let dump = |name: &str| Progress {
-        written_ms: 1_000,
-        name: name.to_owned(),
-    };
     let folder = Path::new("/profile/Crashpad");
-    let id = event_id("epoch", folder, &dump("a.dmp"));
-    assert_eq!(id, event_id("epoch", folder, &dump("a.dmp")));
+    let id = event_id("epoch", folder, 1_000, "a.dmp");
+    assert_eq!(id, event_id("epoch", folder, 1_000, "a.dmp"));
     assert!(uuid::Uuid::parse_str(&id).is_ok());
     for other in [
-        event_id("later", folder, &dump("a.dmp")),
-        event_id("epoch", Path::new("/other"), &dump("a.dmp")),
-        event_id("epoch", folder, &dump("b.dmp")),
+        event_id("later", folder, 1_000, "a.dmp"),
+        event_id("epoch", Path::new("/other"), 1_000, "a.dmp"),
+        event_id("epoch", folder, 1_000, "b.dmp"),
     ] {
         assert_ne!(id, other);
     }
@@ -272,6 +268,11 @@ fn a_crash_a_full_queue_refused_is_sent_by_the_next_scan_and_none_twice() {
         fill_all_but(2);
         let first = report();
         assert!((1..4).contains(&first), "{first}");
+        let disk = std::fs::read_to_string(client.data_dir().join("telemetry.json"));
+        assert!(
+            !disk.expect("saved").contains(PROGRESS_FIELD),
+            "progress reached the disk before the queued crash did"
+        );
         let mut ids = sent();
         assert_eq!(report(), 4 - first);
         ids.extend(sent());
@@ -279,6 +280,32 @@ fn a_crash_a_full_queue_refused_is_sent_by_the_next_scan_and_none_twice() {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 4, "a crash was sent twice");
+        assert_eq!(report(), 0);
+    });
+}
+
+#[test]
+fn dumps_from_before_the_engine_kept_them_apart_are_never_read() {
+    let dir = tempfile::tempdir().expect("dir");
+    let dump = |name: &str| {
+        let folder = dir.path().join("reports");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join(name), Crash::windows().bytes()).expect("dump");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    crate::client::tests::with_a_stopped_worker(|client, _, _| {
+        let consent = crate::consent_now();
+        let report = || report_new_dumps(client, dir.path(), consent.as_ref(), &|_| Map::new());
+        dump("older-engine.dmp");
+        trust_dumps_from_now_on(client, true);
+        assert_eq!(report(), 0);
+        std::thread::sleep(Duration::from_millis(5));
+        dump("own.dmp");
+        trust_dumps_from_now_on(client, true);
+        assert_eq!(report(), 1);
+        trust_dumps_from_now_on(client, false);
+        dump("older-engine-again.dmp");
+        trust_dumps_from_now_on(client, true);
         assert_eq!(report(), 0);
     });
 }

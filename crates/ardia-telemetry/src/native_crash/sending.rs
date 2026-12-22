@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 
 use crate::consent::still_valid;
 
+use super::dump_scan::event_id;
 use super::{
     CaptureOptions, Client, Consent, Owner, Report, layout, now_ms, properties, read_since,
 };
@@ -18,9 +19,18 @@ pub fn report_new(
     let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
     let mut reports = read_since(dir, since, owner);
     layout::restore(client, &mut reports, consent);
+    let epoch = consent.map(Consent::epoch).unwrap_or_default();
     let outgoing: Vec<Outgoing> = reports
         .iter()
-        .map(|report| Outgoing { report, uuid: None })
+        .map(|report| Outgoing {
+            report,
+            uuid: Some(event_id(
+                epoch,
+                dir,
+                report.file_time as i64,
+                &report.file_name,
+            )),
+        })
         .collect();
     let sent = send(client, &outgoing, consent, context);
     let (settled, refused) = reports.split_at(sent.settled);
@@ -30,7 +40,7 @@ pub fn report_new(
         .map_or(latest, |report| latest.min(report.file_time - 1.0));
     let floor = client.saved_number("crashCursor").unwrap_or(0) as f64;
     if latest > floor {
-        client.save_fields(Map::from_iter([(
+        client.save_after_queued_events(Map::from_iter([(
             "crashCursor".to_owned(),
             json!(latest as i64),
         )]));
@@ -81,3 +91,7 @@ pub(super) fn send(
     }
     sent
 }
+
+#[cfg(test)]
+#[path = "sending/tests.rs"]
+mod tests;

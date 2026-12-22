@@ -221,9 +221,8 @@ fn folder_key(database: &Path) -> String {
     )
 }
 
-fn event_id(epoch: &str, database: &Path, dump: &Progress) -> String {
-    let Progress { written_ms, name } = dump;
-    let text = format!("{epoch}/{}/{written_ms}/{name}", database.display());
+pub(super) fn event_id(epoch: &str, folder: &Path, written_ms: i64, name: &str) -> String {
+    let text = format!("{epoch}/{}/{written_ms}/{name}", folder.display());
     let [high, low] = HASH_SEEDS.map(|seed| u128::from(hashed(seed, &text)));
     uuid::Builder::from_random_bytes((high << 64 | low).to_be_bytes())
         .into_uuid()
@@ -254,7 +253,7 @@ fn progress_in(client: &Client, database: &Path) -> (Progress, Tries) {
 
 fn save_progress(client: &Client, database: &Path, progress: &Progress, tries: &Tries) {
     let folders = with_progress(saved_folders(client), database, progress, tries);
-    client.save_fields(Map::from_iter([(
+    client.save_after_queued_events(Map::from_iter([(
         PROGRESS_FIELD.to_owned(),
         json!(Value::Object(folders).to_string()),
     )]));
@@ -286,13 +285,25 @@ fn with_progress(
 
 const UNKNOWN_VERSION: &str = "unknown";
 
+const TRUSTED_FIELD: &str = "crashDumpsTrustedSince";
+
+pub fn trust_dumps_from_now_on(client: &Client, trusted: bool) {
+    let since = match (trusted, client.saved_number(TRUSTED_FIELD)) {
+        (true, None) => json!(super::now_ms()),
+        (false, Some(_)) => Value::Null,
+        _ => return,
+    };
+    client.save_fields(Map::from_iter([(TRUSTED_FIELD.to_owned(), since)]));
+}
+
 pub fn report_new_dumps(
     client: &Client,
     database: &Path,
     consent: Option<&Consent>,
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
-    let cutoff = client.saved_number("crashCursor").unwrap_or(0);
+    let since = |field: &str| client.saved_number(field).unwrap_or(0);
+    let cutoff = since("crashCursor").max(since(TRUSTED_FIELD));
     let (before, tries) = progress_in(client, database);
     let scan = read_after(database, cutoff, &before, &tries, &DISK);
     let running = client.info().app_version;
@@ -303,7 +314,7 @@ pub fn report_new_dumps(
         .iter()
         .map(|(at, report)| Outgoing {
             report,
-            uuid: Some(event_id(epoch, database, at)),
+            uuid: Some(event_id(epoch, database, at.written_ms, &at.name)),
         })
         .collect();
     let sent = super::sending::send(client, &outgoing, consent, &|report| {

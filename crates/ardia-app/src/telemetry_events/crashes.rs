@@ -78,7 +78,11 @@ pub fn report_native_crashes() {
     let consent = crate::counted::token();
     let os = OsKind::current();
     if !os.is_mac() {
-        if let Some(database) = own_database(os) {
+        let database = own_database(os);
+        if os.is_windows() {
+            native_crash::trust_dumps_from_now_on(&client, database.is_some());
+        }
+        if let Some(database) = database {
             native_crash::report_new_dumps(&client, &database, consent.as_ref(), &crash_context);
         }
         return;
