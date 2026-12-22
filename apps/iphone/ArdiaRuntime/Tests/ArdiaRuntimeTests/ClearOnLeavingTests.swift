@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import ArdiaShell
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
@@ -183,6 +184,16 @@ struct ClearOnLeavingTests {
     let names = try FileManager.default.contentsOfDirectory(atPath: scratch.root.path(percentEncoded: false))
     #expect(names == ["report.pdf"])
     #expect(web.snapshots.image(for: "tab-0") == nil)
+  }
+
+  @Test("The app's own clear deletes the folder that holds visited sites' icons")
+  func siteIcons() async throws {
+    let folder = try #require(FaviconFiles.standardFolder())
+    #expect(folder.lastPathComponent == "SiteIcons")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("icon".utf8).write(to: folder.appending(path: "visited"))
+    _ = await LiveServices.forgetStoredBrowsing()
+    #expect(!FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
   }
 
   @Test("Night Shade forgets which sites were visited and keeps the choices made for them")

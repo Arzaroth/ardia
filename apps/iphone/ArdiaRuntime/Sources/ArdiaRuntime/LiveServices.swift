@@ -324,13 +324,13 @@ public final class LiveServices {
     let pages = await (services?.web ?? .shared).forgetSession()
     guard !Task.isCancelled, isCurrent() else { return false }
     services?.nightShade.forgetTones()
-    FaviconLoader.forget()
+    let icons = await FaviconLoader.shared.forget()
     await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     guard !Task.isCancelled, isCurrent() else { return false }
     let widgets = await services?.forgetWidgetTabs() ?? true
     guard !Task.isCancelled, isCurrent() else { return false }
     let indexed = await services?.forgetIndexedTabs() ?? true
-    return pages && widgets && indexed
+    return pages && icons && widgets && indexed
   }
 
   private func forgetWidgetTabs() async -> Bool {

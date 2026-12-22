@@ -442,7 +442,7 @@ public final class LiveSettings: SettingsServices {
     if !types.isEmpty {
       await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: since ?? .distantPast)
     }
-    if choice.cache { FaviconLoader.forget() }
+    if choice.cache { ok = await FaviconLoader.shared.forget() && ok }
     return ok
   }
 }
