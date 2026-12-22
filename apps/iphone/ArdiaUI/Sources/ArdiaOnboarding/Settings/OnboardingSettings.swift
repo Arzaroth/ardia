@@ -4,6 +4,7 @@ import Observation
 public protocol OnboardingSettings: AnyObject, Observable {
   var offersDefaultBrowser: Bool { get }
   var offersSync: Bool { get }
+  var offersSearchEngine: Bool { get }
   var isSyncConnected: Bool { get }
   var startedFromSettings: Bool { get }
   var archiveInterval: ArchiveInterval { get }
@@ -25,9 +26,10 @@ public protocol OnboardingSettings: AnyObject, Observable {
 
 extension OnboardingSettings {
   public var offer: OnboardingOffer {
-    OnboardingOffer(defaultBrowser: offersDefaultBrowser, sync: offersSync)
+    OnboardingOffer(defaultBrowser: offersDefaultBrowser, sync: offersSync, searchEngine: offersSearchEngine)
   }
 
+  public var offersSearchEngine: Bool { true }
   public var selectedPreset: SpacePreset { .plum }
   public var prefersGlass: Bool { true }
   public var appearanceScheme: String { "system" }

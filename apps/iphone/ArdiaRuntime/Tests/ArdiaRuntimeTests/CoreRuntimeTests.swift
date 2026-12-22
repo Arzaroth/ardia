@@ -204,14 +204,19 @@ struct CoreRuntimeTests {
 
     sync("kagi")
     #expect(client.omnibox.currentEngine().id == "kagi")
+    #expect(runtime.syncedEngineName == "Kagi")
     sync("mine", custom: [CustomEngine(id: "mine", name: "Mine", keyword: "m", url: "https://mine.example/?q=%s")])
     #expect(client.omnibox.currentEngine().id == "mine")
+    #expect(runtime.syncedEngineName == "Mine")
     sync("unknown")
     #expect(client.omnibox.currentEngine().id == "duckduckgo")
+    #expect(runtime.syncedEngineName == nil)
 
     sync("kagi")
+    #expect(client.settings.get(key: .searchEngine) == .text("duckduckgo"))
     runtime.setSyncView(nil)
     #expect(client.omnibox.currentEngine().id == "duckduckgo")
+    #expect(runtime.syncedEngineName == nil)
     await runtime.close()
   }
 

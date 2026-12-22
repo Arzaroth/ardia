@@ -23,6 +23,7 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   }
 
   public var isSyncConnected: Bool { sync.isEnabled }
+  public var offersSearchEngine: Bool { runtime.syncedEngineName == nil }
 
   public var archiveInterval: ArdiaOnboarding.ArchiveInterval {
     _ = revision
@@ -75,7 +76,7 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   public func setSearchEngine(_ id: String) {
     setByName("browsing.searchEngine", to: .text(id))
     if let client = runtime.client {
-      runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
+      runtime.configureOmnibox(client)
     }
   }
 

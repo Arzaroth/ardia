@@ -34,6 +34,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     var syncCycle: (@Sendable () async -> Void)?
     var remoteSuggestions = true
     var syncView: SyncView?
+    var syncedEngineName: String?
     var problem: ArdiaShell.StorageCode?
     var legacySettled = false
     var legacyShares: (system: URL, ledger: URL)?
@@ -135,7 +136,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
       state.withLock { $0.legacySettled = true }
     }
     await clearLeftFromLastSession(client)
-    configureOmnibox(client, customEngines: [])
+    configureOmnibox(client)
     guard install(client) else {
       try? await client.close()
       return CoreOpenReport(phase: .closed, legacy: legacy, openDuration: openDuration)
@@ -344,19 +345,24 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   func setSyncView(_ view: SyncView?) {
     state.withLock { $0.syncView = view }
-    if let client, let search = view?.search {
-      configureOmnibox(client, customEngines: search.customEngines)
-    }
+    if let client { configureOmnibox(client) }
   }
 
-  func configureOmnibox(_ client: CoreClient, customEngines: [CustomEngine]) {
-    var engine = "google"
-    if case .text(let id) = client.settings.get(key: .searchEngine) { engine = id }
+  var syncedEngineName: String? { state.withLock { $0.syncedEngineName } }
+
+  func configureOmnibox(_ client: CoreClient) {
+    let search = syncView?.search
+    var phoneEngine = "google"
+    if case .text(let id) = client.settings.get(key: .searchEngine) { phoneEngine = id }
     if case .bool(let on) = client.settings.get(key: .searchSuggestions) { setRemoteSuggestions(on) }
-    let config = SearchConfig(engineId: engine, customEngines: customEngines, websiteFirst: false, switchToOpenTab: true)
-    if (try? client.omnibox.configure(config: config)) == nil {
-      try? client.omnibox.configure(config: SearchConfig(engineId: "google", customEngines: customEngines, websiteFirst: false, switchToOpenTab: true))
+    let use = { (id: String) -> Bool in
+      let config = SearchConfig(engineId: id, customEngines: search?.customEngines ?? [], websiteFirst: false, switchToOpenTab: true)
+      return (try? client.omnibox.configure(config: config)) != nil
     }
+    let isSynced = search.map { use($0.engineId) } ?? false
+    if !isSynced, !use(phoneEngine) { _ = use("google") }
+    let name = isSynced ? client.omnibox.currentEngine().name : nil
+    state.withLock { $0.syncedEngineName = name }
   }
 
   public func validateExternalUrl(_ text: String, source: ArdiaShell.UrlSource) throws(ArdiaShell.CoreError) -> ArdiaShell.ValidatedUrl {
