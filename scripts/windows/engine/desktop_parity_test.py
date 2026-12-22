@@ -165,7 +165,7 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertIn('BuildHostInfo(', body(self.win_host, r'base::DictValue Host::Info\(\)'))
         create = body(self.win_host, r'void Host::CreateTab\(')
         self.assertIn('Text(args, "container")', create)
-        self.assertIn('InPartition(existing, container)', create)
+        self.assertIn('ClaimPage(existing, container)', create)
         in_profile = body(self.win_host, r'void Host::CreateTabInProfile\(')
         self.assertIn('core_.OpenNewTab(\n      browser, key, url, container,', in_profile)
 

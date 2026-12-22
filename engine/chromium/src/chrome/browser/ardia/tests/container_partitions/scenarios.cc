@@ -45,11 +45,11 @@ void EveryFirstPageStartsInItsContainer() {
            "its first page runs in the container's partition, not the "
            "profile's, got '" +
                PartitionOf(profile, contents.get()) + "'");
-    Expect(ardia::IsInRequestedPartition(&profile, "work", contents.get()),
+    Expect(ardia::ClaimPageForContainer(&profile, "work", contents.get()),
            scenario, "the engine sees it in the container it asked for");
-    Expect(!ardia::IsInRequestedPartition(&profile, "", contents.get()),
+    Expect(!ardia::ClaimPageForContainer(&profile, "", contents.get()),
            scenario, "the engine never takes it for a default-storage tab");
-    Expect(!ardia::IsInRequestedPartition(&profile, "personal", contents.get()),
+    Expect(!ardia::ClaimPageForContainer(&profile, "personal", contents.get()),
            scenario, "the engine never takes it for another container's tab");
     Expect(content::SiteInstance::ShouldAssignSiteForURL(
                contents->GetSiteInstance()->created_for()),
@@ -256,6 +256,219 @@ void ADroppedCacheReplyFailsAProfileWideClear() {
          "a clear with no containers to reach reports success");
 }
 
+fake::ContainerNote& NoteOf(std::string_view container) {
+  return fake::ContainerNotes()[ardia::ContainerPartitionDomain(container)];
+}
+
+bool IsNoted(std::string_view container) {
+  return fake::HasValidNote(ardia::ContainerPartitionDomain(container));
+}
+
+void StartWithoutNotes() {
+  fake::ContainerNotes().clear();
+  fake::ContainerFoldersOnDisk().clear();
+}
+
+std::optional<bool> Delete(Profile& profile, std::string_view container) {
+  std::optional<bool> deleted;
+  ardia::DeleteContainerPartition(&profile, container,
+                                  [&deleted](bool ok) { deleted = ok; });
+  profile.RunQueuedFolderDeletes();
+  return deleted;
+}
+
+void OnlyAFullyClearedLoadedContainerIsNoted() {
+  const std::string scenario = "noting a deleted container";
+  StartWithoutNotes();
+  Profile profile;
+  const auto page = ardia::NewContainerContents(&profile, "work", GURL("https://a.test/"));
+  bool noted_early = false;
+  ardia::DeleteContainerPartition(
+      &profile, "work", [&noted_early](bool) { noted_early = !IsNoted("work"); });
+  Expect(!IsNoted("work"), scenario, "nothing is noted before all is cleared");
+  profile.RunQueuedFolderDeletes();
+  Expect(IsNoted("work") && !noted_early, scenario,
+         "it is noted once all is cleared, before the answer");
+  StartWithoutNotes();
+  Profile unloaded;
+  fake::ContainerFoldersOnDisk() = {ardia::ContainerPartitionDomain("work")};
+  Expect(Delete(unloaded, "work") == true && !IsNoted("work"), scenario,
+         "a container that wasn't loaded gets no note");
+  StartWithoutNotes();
+  Profile offline;
+  const auto open = ardia::NewContainerContents(&offline, "work", GURL("https://a.test/"));
+  fake::NetworkServiceDropsReplies() = true;
+  Expect(Delete(offline, "work") == false && !IsNoted("work"), scenario,
+         "a clearing that failed leaves no note");
+  fake::NetworkServiceDropsReplies() = false;
+  StartWithoutNotes();
+  Profile closed;
+  const auto last = ardia::NewContainerContents(&closed, "work", GURL("https://a.test/"));
+  int answers = 0;
+  ardia::DeleteContainerPartition(&closed, "work", [&answers](bool) { ++answers; });
+  closed.Close();
+  closed.RunQueuedFolderDeletes();
+  Expect(answers == 1 && !IsNoted("work"), scenario,
+         "a profile that closed first leaves no note and still answers");
+}
+
+void EveryEntryForALivingContainerIsAUse() {
+  const GURL url("https://a.test/");
+  ardia::ContainerClearRequest cookies;
+  cookies.mask = content::StoragePartition::REMOVE_DATA_MASK_COOKIES;
+  const std::pair<const char*, std::function<void(Profile&, content::WebContents*)>> kEntries[] = {
+      {"opening a page", [&](Profile& profile, content::WebContents*) {
+         ardia::NewContainerContents(&profile, "work", url);
+       }},
+      {"restoring a page", [&](Profile& profile, content::WebContents*) {
+         ardia::ContainerSiteInstance(&profile, "work", url);
+       }},
+      {"claiming a page", [&](Profile& profile, content::WebContents* page) {
+         Expect(ardia::ClaimPageForContainer(&profile, "work", page), "claiming a page", "the page is given");
+       }},
+      {"clearing it", [&](Profile& profile, content::WebContents*) {
+         ardia::ClearContainer(&profile, "work", cookies, [](bool) {});
+       }},
+      {"clearing the profile", [&](Profile& profile, content::WebContents*) {
+         ardia::ClearContainerPartitions(&profile, content::BrowsingDataRemover::DATA_TYPE_COOKIES, base::Time(), "", [] {});
+       }},
+  };
+  for (const auto& [name, enter] : kEntries) {
+    StartWithoutNotes();
+    Profile profile;
+    const auto page = ardia::NewContainerContents(&profile, "work", url);
+    Delete(profile, "work");
+    Expect(IsNoted("work"), name, "the deleted container is noted");
+    enter(profile, page.get());
+    Expect(!IsNoted("work"), name, "the note is gone afterwards");
+  }
+  for (const auto& [name, enter] : kEntries) {
+    if (std::string(name) == "clearing the profile") {
+      continue;
+    }
+    StartWithoutNotes();
+    Profile profile;
+    const auto page = ardia::NewContainerContents(&profile, "work", url);
+    ardia::DeleteContainerPartition(&profile, "work", [](bool) {});
+    enter(profile, page.get());
+    profile.RunQueuedFolderDeletes();
+    Expect(!IsNoted("work"), name, "a use during the deletion prevents the note");
+  }
+}
+
+void ClosingOrMovingPagesOutIsNoUse() {
+  const std::string scenario = "closing pages and moving them out";
+  const GURL url("https://a.test/");
+  StartWithoutNotes();
+  Profile profile;
+  auto page = ardia::NewContainerContents(&profile, "work", url);
+  auto slow = ardia::NewContainerContents(&profile, "work", url);
+  const int uses = NoteOf("work").uses;
+  const auto touch = [&](content::WebContents* contents) {
+    Expect(!ardia::ClaimPageForContainer(&profile, "", contents), scenario,
+           "a container's page is never given to the regular profile");
+    Expect(!ardia::ClaimPageForContainer(&profile, "home", contents), scenario,
+           "nor to another container");
+    profile.GetStoragePartition(contents->GetSiteInstance());
+  };
+  ardia::DeleteContainerPartition(&profile, "work", [](bool) {});
+  touch(page.get());
+  page.reset();
+  touch(slow.get());
+  profile.RunQueuedFolderDeletes();
+  Expect(IsNoted("work"), scenario, "the deleted container is noted");
+  touch(slow.get());
+  slow.reset();
+  auto regular = content::WebContents::Create(
+      content::WebContents::CreateParams(&profile, content::SiteInstance::CreateForFixedStoragePartition(
+          &profile, url, content::StoragePartitionConfig::CreateDefault(&profile)).get()));
+  Expect(ardia::ClaimPageForContainer(&profile, "", regular.get()), scenario,
+         "the regular profile gets its own page");
+  Expect(IsNoted("work") && NoteOf("work").uses == uses, scenario,
+         "none of it counts as a use");
+}
+
+void AContainerWhoseNoteStaysValidIsRefused() {
+  const std::string scenario = "a note and a mark that can't be changed";
+  const GURL url("https://a.test/");
+  StartWithoutNotes();
+  {
+    Profile before;
+    const auto page = ardia::NewContainerContents(&before, "work", url);
+    Delete(before, "work");
+  }
+  NoteOf("work").note_stays = true;
+  NoteOf("work").mark_fails = true;
+  Profile profile;
+  const content::StoragePartition* regular = profile.GetStoragePartition(
+      content::StoragePartitionConfig::CreateDefault(&profile));
+  Expect(!ardia::NewContainerContents(&profile, "work", url), scenario, "no page opens");
+  Expect(!ardia::ContainerSiteInstance(&profile, "work", url), scenario, "no page is restored");
+  std::optional<bool> cleared;
+  ardia::ContainerClearRequest everything;
+  everything.mask = content::StoragePartition::REMOVE_DATA_MASK_COOKIES;
+  ardia::ClearContainer(&profile, "work", everything, [&cleared](bool ok) { cleared = ok; });
+  Expect(cleared == false, scenario, "clearing it reports a failure");
+  Expect(!IsLoaded(profile, "work"), scenario, "its storage is never loaded");
+  const content::StoragePartitionConfig config = *ardia::ContainerPartitionConfig(&profile, "work");
+  const auto elsewhere = content::WebContents::Create(content::WebContents::CreateParams(
+      &profile, content::SiteInstance::CreateForFixedStoragePartition(&profile, url, config).get()));
+  Expect(profile.GetStoragePartition(config, false)->unsaved, scenario,
+         "a page Chromium opens by itself stays out of the noted folder");
+  Expect(!ardia::ClaimPageForContainer(&profile, "work", elsewhere.get()), scenario, "and is never handed over");
+  Expect(!regular->cleared && !regular->unsaved, scenario, "the regular profile's storage is untouched");
+}
+
+void ClearDataSkipsNotedContainersThatArentLoaded() {
+  const std::string scenario = "clearing a profile with a deleted container";
+  StartWithoutNotes();
+  {
+    Profile before;
+    const auto page = ardia::NewContainerContents(&before, "work", GURL("https://a.test/"));
+    ardia::NewContainerContents(&before, "home", GURL("https://a.test/"));
+    Delete(before, "work");
+  }
+  Profile profile;
+  bool cleared = false;
+  ardia::ClearContainerPartitionsWithOutcome(
+      &profile, content::BrowsingDataRemover::DATA_TYPE_COOKIES, base::Time(), "",
+      [&cleared](bool ok) { cleared = ok; });
+  Expect(cleared, scenario, "the clear succeeds");
+  Expect(!IsLoaded(profile, "work") && IsNoted("work"), scenario, "the deleted container stays unloaded and noted");
+  Expect(IsLoaded(profile, "home"), scenario, "the living container is cleared");
+}
+
+void AnOldNoteThatStaysLeavesOnlyTheDataToClear() {
+  for (const bool loaded : {true, false}) {
+    const std::string scenario = std::string("deleting again a ") + (loaded ? "loaded" : "unloaded") + " container whose old note stays";
+    StartWithoutNotes();
+    NoteOf("work") = {.noted = true, .note_stays = true};
+    Profile profile;
+    if (loaded) {
+      ardia::NewContainerContents(&profile, "work", GURL("https://a.test/"));
+    } else {
+      fake::ContainerFoldersOnDisk() = {ardia::ContainerPartitionDomain("work")};
+    }
+    Expect(Delete(profile, "work") == true, scenario, "it answers");
+    Expect(!IsNoted("work"), scenario, "the old note isn't trusted");
+    Expect(fake::ContainerFoldersOnDisk().contains(ardia::ContainerPartitionDomain("work")), scenario, "the folder stays");
+    const content::StoragePartition* storage =
+        profile.GetStoragePartition(*ardia::ContainerPartitionConfig(&profile, "work"), false);
+    Expect(storage && (storage->cleared | content::StoragePartition::REMOVE_DATA_MASK_SHADER_CACHE) == ~0u, scenario, "all of its data is cleared");
+  }
+}
+
+void ALinkInPlaceOfAFolderIsLeftAlone() {
+  const std::string scenario = "deleting a container whose folder is a link";
+  StartWithoutNotes();
+  NoteOf("work").folder_is_link = true;
+  fake::ContainerFoldersOnDisk() = {ardia::ContainerPartitionDomain("work")};
+  Profile profile;
+  Expect(Delete(profile, "work") == false, scenario, "it reports that it wasn't deleted");
+  Expect(!IsLoaded(profile, "work") && !IsNoted("work"), scenario, "it is neither loaded nor noted");
+  Expect(fake::ContainerFoldersOnDisk().contains(ardia::ContainerPartitionDomain("work")), scenario, "the link stays");
+}
+
 }
 
 int main() {
@@ -268,6 +481,13 @@ int main() {
   ADroppedCacheReplyFailsTheDeletionButStillFinishesIt();
   ADroppedCacheReplyFailsAContainerClear();
   ADroppedCacheReplyFailsAProfileWideClear();
+  OnlyAFullyClearedLoadedContainerIsNoted();
+  EveryEntryForALivingContainerIsAUse();
+  ClosingOrMovingPagesOutIsNoUse();
+  AContainerWhoseNoteStaysValidIsRefused();
+  ClearDataSkipsNotedContainersThatArentLoaded();
+  AnOldNoteThatStaysLeavesOnlyTheDataToClear();
+  ALinkInPlaceOfAFolderIsLeftAlone();
   if (failures) {
     std::printf("%d container partition scenario(s) failed\n", failures);
     return EXIT_FAILURE;
