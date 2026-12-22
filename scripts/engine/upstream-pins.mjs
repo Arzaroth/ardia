@@ -335,7 +335,7 @@ function partsIn(report, state) {
 export function renderIssueBody(report) {
   return [
     ISSUE_MARKER,
-    "Upstream has moved past the engine's pins. The weekly Upstream pins workflow keeps this issue up to date and closes it once nothing is behind.",
+    "Upstream has moved past the engine's pins. The daily Upstream pins workflow keeps this issue up to date and closes it once nothing is behind.",
     "",
     "Behind:",
     ...partsIn(report, "behind"),
