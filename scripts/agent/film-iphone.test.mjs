@@ -78,6 +78,60 @@ test("the workflow takes what the script sends and refuses anything else", (t) =
   for (const changed of [{ NONCE: "a b" }, { AFTER: "main" }, { BEFORE: "$(id)" }, { STEPS: "" }, { STEPS: "a;b" }, { STEPS: "A".repeat(16001) }]) assert.equal(answer(changed), 1, JSON.stringify(changed).slice(0, 80));
 });
 
+test("the workflow builds only commits of this repository, and checks before the paid Mac starts", (t) => {
+  const workflow = readFileSync(join(root, ".github/workflows/film-iphone.yml"), "utf8");
+  assert.match(workflow, /\n  film:\n(    .*\n)*?    needs: commits\n/);
+  const check = workflow.match(/- name: Commits\n        run: \|\n((?: {10}.*\n)+)/)[1];
+  const bin = scratch(t);
+  const tool = (name, body) => {
+    writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  const [branch, onMain, parent, fork] = ["a", "b", "c", "d"].map((digit) => digit.repeat(40));
+  tool("git", `printf '%s\\trefs/heads/mine\\n' ${branch}`);
+  tool("gh", `case "$2" in */compare/main...${onMain}|*/compare/${branch}...${parent}) echo behind ;; */compare/main...${branch}) echo ahead ;; *) echo diverged ;; esac`);
+  const answer = (after, before) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", check], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: "ardia-browser/ardia", AFTER: after, BEFORE: before } }).status;
+  assert.equal(answer(branch, onMain), 0);
+  assert.equal(answer(branch, parent), 0);
+  assert.equal(answer(onMain, onMain), 0);
+  assert.equal(answer(fork, onMain), 1);
+  assert.equal(answer(branch, fork), 1);
+  assert.equal(answer(parent, onMain), 1);
+  tool("gh", "exit 1");
+  assert.equal(answer(branch, onMain), 1);
+  tool("git", "exit 1");
+  assert.notEqual(answer(branch, branch), 0);
+});
+
+test("a commit that isn't on a branch of this repository is refused before a run starts", (t) => {
+  const dir = scratch(t);
+  const git = (cwd, ...command) => {
+    const ran = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...command], { cwd, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return ran.stdout.trim();
+  };
+  const [origin, clone] = [join(dir, "origin"), join(dir, "clone")];
+  git(dir, "init", "-q", "--bare", "-b", "main", origin);
+  git(dir, "clone", "-q", origin, clone);
+  const commit = () => {
+    git(clone, "commit", "-q", "--allow-empty", "--no-verify", "-m", "x");
+    return git(clone, "rev-parse", "HEAD");
+  };
+  git(clone, "checkout", "-q", "-b", "main");
+  const main = commit();
+  git(clone, "push", "-q", "--no-verify", "origin", "main");
+  git(clone, "checkout", "-q", "-b", "mine");
+  const [older, head] = [commit(), commit()];
+  git(clone, "push", "-q", "--no-verify", "origin", "mine");
+  const unpushed = commit();
+  const asks = `print([film.in_this_repository(*asked) for asked in (("${main}",), ("${head}",), ("${older}",), ("${older}", "${head}"), ("${unpushed}",))])`;
+  assert.equal(python(`import pathlib\nfilm.ROOT = pathlib.Path(${JSON.stringify(clone)})\n${asks}`), "[True, True, False, True, False]");
+});
+
+test("a run is red when it couldn't film or the after side failed, not when the before side did", () => {
+  assert.equal(python(`print([film.verdict({"before": before, "after": after, "failed": failed}) for before, after, failed in (([], [], None), (["x"], [], None), ([], ["x"], None), ([], [], "x"))])`), "[0, 0, 1, 1]");
+});
+
 test("a failed step is reported, and so are steps that never finished", () => {
   assert.equal(python(`print(film.problems_in("FILM-STEP tap Tabs\\nFILM-PROBLEM tap Tabs: not on screen"))`), "['tap Tabs: not on screen']");
   assert.equal(python(`print(film.problems_in("FILM-STEP launch\\nFILM-DONE"))`), "[]");

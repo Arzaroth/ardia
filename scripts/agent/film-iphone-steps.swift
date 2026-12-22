@@ -35,9 +35,9 @@ final class FilmSteps: XCTestCase {
     case "wait": Thread.sleep(forTimeInterval: Double(value) ?? 1)
     case "shot":
       do { try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: "\(shots)-\(value).png")) } catch { return "\(error)" }
-    case "absent": return find(value, seconds: 1) == nil ? nil : "it is on screen"
+    case "absent": return find(value, seconds: 1, usable: false) == nil ? nil : "it is on screen"
     default:
-      guard let element = find(value, seconds: 8) else {
+      guard let element = find(value, seconds: 8, usable: verb == "tap") else {
         let seen = app.descendants(matching: .any).allElementsBoundByIndex.prefix(400).map(\.label).filter { !$0.isEmpty }
         return "not on screen, only \(Array(NSOrderedSet(array: seen)).prefix(30))"
       }
@@ -63,8 +63,8 @@ final class FilmSteps: XCTestCase {
 
   static let operable: Set<XCUIElement.ElementType> = [.button, .cell, .link, .menuItem, .searchField, .segmentedControl, .switch, .tab, .textField]
 
-  func find(_ label: String, seconds: TimeInterval) -> XCUIElement? {
-    let matches = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ AND isEnabled == true", label))
+  func find(_ label: String, seconds: TimeInterval, usable: Bool) -> XCUIElement? {
+    let matches = app.descendants(matching: .any).matching(NSPredicate(format: usable ? "label BEGINSWITH %@ AND isEnabled == true" : "label BEGINSWITH %@", label))
     let deadline = Date(timeIntervalSinceNow: seconds)
     repeat {
       let shown = matches.allElementsBoundByIndex.prefix(20).filter(\.isHittable)

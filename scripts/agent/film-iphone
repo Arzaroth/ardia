@@ -17,9 +17,10 @@ side, before in red on the left, after in green on the right. Stretches where no
 
   scripts/agent/film-iphone --scenario FILE --out VIDEO.mp4 [--after REF] [--before REF] [--dry-run]
 
-Both sides are commits that are on GitHub, so push first. --after defaults to HEAD and --before to its merge base with
-origin/main. Each side starts from a fresh install with onboarding finished. Takes 10 to 20 minutes on a paid runner;
-start one at a time. Needs ffmpeg here to stitch.
+Both sides' build scripts run on that Mac, so each must be the head of a branch in this repository or in main's history:
+push first, and read a fork's change before you push it to a branch here. --after defaults to HEAD and --before to its
+merge base with origin/main. Each side starts from a fresh install with onboarding finished. Takes 10 to 20 minutes on a
+paid runner; start one at a time. Needs ffmpeg here to stitch.
 
 A scenario is a text file with one step per line:
   setting KEY    turn on a setting by its stored name before filming, such as privacy.clearDataOnExit
@@ -121,6 +122,10 @@ def problems_in(log):
     if not problems and "FILM-DONE" not in log:
         problems.append("the steps never finished:\n" + "\n".join(log.splitlines()[-20:]))
     return problems
+
+
+def verdict(result):
+    return 1 if result["failed"] or result["after"] else 0
 
 
 def run(command, log=None, **options):
@@ -236,7 +241,7 @@ def on_runner(options):
         result["failed"] = str(error)
     (OUT / "result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2))
-    return 0
+    return verdict(result)
 
 
 def length_of(path):
@@ -265,8 +270,13 @@ def github(*command):
     return subprocess.run(["gh", *command], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def on_github(commit):
-    return subprocess.run(["git", "fetch", "--quiet", "--no-write-fetch-head", "origin", commit], cwd=ROOT, capture_output=True).returncode == 0
+def in_this_repository(commit, *newer):
+    git = lambda *command: subprocess.run(["git", *command], cwd=ROOT, capture_output=True, text=True)
+    if any(git("merge-base", "--is-ancestor", commit, base).returncode == 0 for base in ("origin/main", *newer)):
+        return True
+    heads = git("ls-remote", "origin", "refs/heads/*")
+    heads.check_returncode()
+    return commit in heads.stdout.split()
 
 
 def started_run(nonce):
@@ -293,9 +303,9 @@ def on_this_machine(options):
     if not shutil.which("ffmpeg"):
         print("film-iphone needs ffmpeg to stitch the two sides", file=sys.stderr)
         return 2
-    for commit in (after, before):
-        if not on_github(commit):
-            print(f"{commit[:10]} isn't on GitHub; push it first", file=sys.stderr)
+    for commit, newer in ((after, ()), (before, (after,))):
+        if not in_this_repository(commit, *newer):
+            print(f"{commit[:10]} is neither the head of a branch in {REPOSITORY} nor in main's history; push it there first", file=sys.stderr)
             return 2
     github(*command)
     started = started_run(nonce)
@@ -318,7 +328,7 @@ def on_this_machine(options):
         return 1
     stitch(OUT / "before.mp4", OUT / "after.mp4", pathlib.Path(options.out).resolve())
     print(f"wrote {options.out}; screenshots and logs are in {OUT.relative_to(ROOT)}")
-    return 1 if result["after"] else 0
+    return verdict(result)
 
 
 def main():

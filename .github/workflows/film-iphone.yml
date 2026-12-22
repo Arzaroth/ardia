@@ -25,15 +25,16 @@ permissions:
   contents: read
 
 jobs:
-  film:
-    name: Film before and after
-    runs-on: blacksmith-6vcpu-macos-27
-    timeout-minutes: 60
+  commits:
+    name: Only this repository's commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       NONCE: ${{ inputs.nonce }}
       AFTER: ${{ inputs.after }}
       BEFORE: ${{ inputs.before }}
       STEPS: ${{ inputs.steps }}
+      GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: bash
@@ -43,6 +44,27 @@ jobs:
           [[ "$NONCE" =~ ^[A-Za-z0-9-]{1,60}$ ]] || { echo "::error::nonce has characters outside A-Za-z0-9-"; exit 1; }
           [[ "$AFTER" =~ ^[0-9a-f]{40}$ && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::after and before must be full commit ids"; exit 1; }
           [[ "$STEPS" =~ ^[A-Za-z0-9+/=]+$ && ${#STEPS} -le 16000 ]] || { echo "::error::steps must be at most 16000 characters of base64"; exit 1; }
+      - name: Commits
+        run: |
+          heads="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" 'refs/heads/*')"
+          in_history_of() { case "$(gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" --jq .status)" in identical|behind) ;; *) return 1 ;; esac; }
+          ours() { grep -q "^$1" <<<"$heads" || in_history_of main "$1"; }
+          refuse() { echo "::error::$1 is neither the head of a branch in $GITHUB_REPOSITORY nor in main's history, so its build scripts don't run here"; exit 1; }
+          ours "$AFTER" || refuse "$AFTER"
+          ours "$BEFORE" || in_history_of "$AFTER" "$BEFORE" || refuse "$BEFORE"
+  film:
+    name: Film before and after
+    needs: commits
+    runs-on: blacksmith-6vcpu-macos-27
+    timeout-minutes: 60
+    env:
+      AFTER: ${{ inputs.after }}
+      BEFORE: ${{ inputs.before }}
+      STEPS: ${{ inputs.steps }}
+    defaults:
+      run:
+        shell: bash
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
