@@ -49,11 +49,12 @@ pub fn write_marker(data_dir: &Path, marker: &UpgradeMarker) -> Result<(), Strin
         .map_err(std::io::Error::other)
         .and_then(|bytes| {
             save(&bytes)?;
-            if has_backup(&path) {
-                Ok(())
-            } else {
-                save(&bytes)
+            if !has_backup(&path)
+                && let Err(error) = save(&bytes)
+            {
+                log::warn!(target: "ardia_app::plugins::v3", "the plugin update record has no backup until the next launch: {error}");
             }
+            Ok(())
         })
         .map_err(|error| format!("Ardia couldn't record its plugin update progress ({error})"))
 }
@@ -70,7 +71,7 @@ fn may_exist(path: &Path) -> bool {
 enum CommandLineStep {
     TryNextLaunch,
     LeaveAsIs,
-    TurnOn(ManifestV3),
+    TurnOn(Box<ManifestV3>),
 }
 
 impl Manager {
@@ -147,7 +148,7 @@ impl Manager {
             log::info!(target: "ardia_app::plugins::v3", "{name} stays off: it was never approved, so it waits for your review in Settings › Plugins");
             return CommandLineStep::LeaveAsIs;
         }
-        CommandLineStep::TurnOn(manifest)
+        CommandLineStep::TurnOn(Box::new(manifest))
     }
 
     fn turn_on_command_line(self: &Arc<Self>, manifest: &ManifestV3) {
