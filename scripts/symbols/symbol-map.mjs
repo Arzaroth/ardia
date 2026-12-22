@@ -7,12 +7,12 @@ const MAP_HEADER = "# ardia-symbol-map 1";
 const MAP_SOURCES = new Set(["dsym", "match"]);
 
 const SWIFT = /^(\$[sSe]|_T0)/;
-const CXX = /^_Z/;
+const CXX_OR_RUST = /^_[ZR]/;
 const CXX_BLOCK = /^__(_Z.*)_block_invoke(?:_\d+)?$/;
 const FOLDED = " (identical code folded)";
 
-const MACHO = { plain: (name) => (name.startsWith("_") ? name.slice(1) : name), cxx: CXX };
-const ELF = { plain: (name) => name, cxx: /^_[ZR]/ };
+const machoName = (name) => (name.startsWith("_") ? name.slice(1) : name);
+const elfName = (name) => name;
 
 function runDemangler(candidates, names) {
   for (const [command, args] of candidates) {
@@ -29,12 +29,12 @@ const DEMANGLERS = {
   cxx: [["c++filt", []], ["llvm-cxxfilt", []], ["xcrun", ["c++filt"]]],
 };
 
-export function demangle(names, demanglers = DEMANGLERS, style = MACHO) {
-  const plain = names.map(style.plain);
+export function demangle(names, demanglers = DEMANGLERS, sourceName = machoName) {
+  const plain = names.map(sourceName);
   const out = plain.slice();
   const groups = [
     ["swift", (i) => SWIFT.test(plain[i]), (i) => plain[i]],
-    ["cxx", (i) => style.cxx.test(plain[i]) || CXX_BLOCK.test(plain[i]), (i) => plain[i].match(CXX_BLOCK)?.[1] ?? plain[i]],
+    ["cxx", (i) => CXX_OR_RUST.test(plain[i]) || CXX_BLOCK.test(plain[i]), (i) => plain[i].match(CXX_BLOCK)?.[1] ?? plain[i]],
   ];
   for (const [kind, wanted, input] of groups) {
     const indexes = plain.flatMap((_, i) => (wanted(i) ? [i] : []));
@@ -66,7 +66,7 @@ export function buildMap(buffer, uuid, { demanglers } = {}) {
   }
   const starts = [...byAddress.keys()].sort((a, b) => a - b);
   const unique = [...new Set([...byAddress.values()].flat().map((s) => s.name))];
-  const demangled = new Map(demangle(unique, demanglers, elf ? ELF : MACHO).map((name, i) => [unique[i], name]));
+  const demangled = new Map(demangle(unique, demanglers, elf ? elfName : machoName).map((name, i) => [unique[i], name]));
   const names = starts.map((address) => {
     const symbols = byAddress.get(address);
     const best = symbols.reduce((a, b) => (rank(b) > rank(a) ? b : a));

@@ -596,13 +596,13 @@ test("a Linux debug file names offsets from its lowest load address, by its own 
   assert.throws(() => buildMap(linuxLibrary(), LINUX_OTHER), /no slice of this file has the UUID/);
 });
 
-test("Rust and C++ names from Linux reach the demangler whole, and Mac names are demangled as before", () => {
+test("Rust and C++ names from Linux and the Mac both reach the demangler whole", () => {
   const echo = join(scratch, "elf-cxx");
   writeFileSync(echo, '#!/bin/sh\nwhile IFS= read -r line; do echo "cxx:$line"; done\n');
   chmodSync(echo, 0o755);
   const demanglers = { swift: [], cxx: [[echo, []]] };
   assert.deepEqual(buildMap(linuxLibrary(), LINUX_APP, { demanglers }).entries.slice(0, 3).map((e) => e.name), ["ardia_start", "cxx:_RNvCs1_5ardia5panic", "cxx:_ZN4base5ValueD2Ev"]);
-  assert.deepEqual(demangle(["__RNvCs1_5ardia5panic", "__ZN4base5ValueD2Ev"], demanglers), ["_RNvCs1_5ardia5panic", "cxx:_ZN4base5ValueD2Ev"]);
+  assert.deepEqual(demangle(["__RNvCs1_5ardia5panic", "__ZN4base5ValueD2Ev"], demanglers), ["cxx:_RNvCs1_5ardia5panic", "cxx:_ZN4base5ValueD2Ev"]);
 });
 
 test("a Linux return address names the call before it, and a Mac frame is looked up as sent", () => {
