@@ -320,12 +320,15 @@ pub(crate) fn sync_entropy(seed: u8) -> Vec<u8> {
 }
 
 pub(crate) fn mac_folder(dir: &Path, entropy: &[u8]) {
+    use ardia_mobile_sync::SyncFolder as _;
+    let keys = ardia_mobile_sync::SyncKeys::from_entropy(entropy).unwrap();
+    let folder = ardia_mobile_sync::FsFolder::new(dir);
     let logs = [
         (
             "app",
             "maaaaaaaaaaaaaaaaaaaaaaaab",
             format!(
-                r#"[{{"k":"dev:{MAC}","h":"0muorpc00.0000.{MAC}","v":{{"n":"MacBook","k":"mac","f":["send"]}}}},{{"k":"prof:personalaaaaaaaaaaaaaaaa","h":"0muorpc00.0001.{MAC}","v":{{"n":"Personal","d":true}}}},{{"k":"set:customSearchEngines","h":"0muorpc00.0003.{MAC}","v":{{"v":[{{"id":"wiki","name":"Wiki","keyword":"wiki","url":"https://wiki.example/?q=%s"}},{{"id":"team","name":"Team","keyword":"team","url":"https://team.example/?q=%s"}}]}}}}]"#
+                r#"[{{"k":"dev:{MAC}","h":"0muorpc00.0000.{MAC}","v":{{"n":"MacBook","k":"mac","f":["send"]}}}},{{"k":"prof:personalaaaaaaaaaaaaaaaa","h":"0muorpc00.0001.{MAC}","v":{{"n":"Personal","d":true}}}}]"#
             ),
         ),
         (
@@ -337,33 +340,19 @@ pub(crate) fn mac_folder(dir: &Path, entropy: &[u8]) {
         ),
     ];
     for (scope, id, ops) in logs {
-        mac_log(dir, entropy, scope, id, 1, &ops);
+        let payload = format!(
+            r#"{{"v":1,"kind":"log","device":"{MAC}","seq":1,"at":1790812800000,"ops":{ops}}}"#
+        );
+        let scope_dir = format!("{}/{}", keys.chain_tag(), keys.scope_tag(scope));
+        folder.create_directory(keys.chain_tag()).ok();
+        folder.create_directory(&scope_dir).ok();
+        let sealed = keys
+            .seal(payload.as_bytes(), &keys.scope_tag(scope), id)
+            .unwrap();
+        folder
+            .write(&format!("{scope_dir}/{id}.nns"), &sealed)
+            .unwrap();
     }
-}
-
-fn mac_log(dir: &Path, entropy: &[u8], scope: &str, id: &str, seq: u32, ops: &str) {
-    use ardia_mobile_sync::SyncFolder as _;
-    let keys = ardia_mobile_sync::SyncKeys::from_entropy(entropy).unwrap();
-    let folder = ardia_mobile_sync::FsFolder::new(dir);
-    let payload = format!(
-        r#"{{"v":1,"kind":"log","device":"{MAC}","seq":{seq},"at":1790812800000,"ops":{ops}}}"#
-    );
-    let scope_dir = format!("{}/{}", keys.chain_tag(), keys.scope_tag(scope));
-    folder.create_directory(keys.chain_tag()).ok();
-    folder.create_directory(&scope_dir).ok();
-    let sealed = keys
-        .seal(payload.as_bytes(), &keys.scope_tag(scope), id)
-        .unwrap();
-    folder
-        .write(&format!("{scope_dir}/{id}.nns"), &sealed)
-        .unwrap();
-}
-
-pub(crate) fn mac_keeps_only_team(dir: &Path, entropy: &[u8]) {
-    let ops = format!(
-        r#"[{{"k":"set:customSearchEngines","h":"0muorpc00.0004.{MAC}","v":{{"v":[{{"id":"team","name":"Team","keyword":"team","url":"https://team.example/?q=%s"}}]}}}}]"#
-    );
-    mac_log(dir, entropy, "app", "maaaaaaaaaaaaaaaaaaaaaaaad", 2, &ops);
 }
 
 pub(crate) fn phone_browsing() -> ardia_mobile_sync::LocalBrowsing {
@@ -439,12 +428,6 @@ async fn a_phone_session_joins_the_mac_folder_and_announces_the_view() {
     let snapshot = cycle.snapshot.expect("the first cycle builds a view");
     assert_eq!(snapshot.view.devices.len(), 2);
     assert_eq!(snapshot.view.profiles.len(), 1);
-    assert_eq!(
-        events.next().await,
-        Some(CoreEvent::SettingsChanged {
-            keys: vec![SettingKey::SearchEngine]
-        })
-    );
     assert_eq!(
         events.next().await,
         Some(CoreEvent::SyncStatusChanged {

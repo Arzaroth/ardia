@@ -677,11 +677,10 @@
     {
       "id": "search-engine:customEngineFrom",
       "source": "sync",
-      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host. The desktop app can send only a SuggestRequest, which an engine or an approved provider builds from its own template with a host the typed text can't change. The phones take a Mac's engines only through synced_engines, which cleans and caps each name and shortcut and drops a long URL or an id that isn't clean; an engine a Mac sends can't replace a built-in or one of the phone's own, and Settings shows its host and that it is from the Mac",
+      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host. The desktop app can send only a SuggestRequest, which an engine or an approved provider builds from its own template with a host the typed text can't change",
       "checks": [
         "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
-        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed",
-        "crates/ardia-mobile/src/omnibox/engines.rs#fn synced_engines"
+        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed"
       ],
       "findings": [
         "C2",

@@ -208,7 +208,6 @@ settings! {
     SearchSuggestions = "browsing.searchSuggestions", Kind::Flag, SettingValue::Bool(true);
     SearchEngine = "browsing.searchEngine", Kind::Pattern(engine_id), SettingValue::Text("google".into());
     CustomSearchEngines = "search.customSearchEngines", Kind::Pattern(search_engine_list), SettingValue::Text("[]".into());
-    KeptSearchEngine = "search.keptSearchEngine", Kind::Pattern(search_engine_list), SettingValue::Text("[]".into());
     CustomSiteSearches = "search.customSiteSearches", Kind::Pattern(custom_site_searches), SettingValue::Text("[]".into());
     CollapseBottomBar = "settings.collapseBottomBar", Kind::OptionalFlag, SettingValue::Bool(true);
     AutoOpenKeyboard = "settings.autoOpenKeyboard", Kind::Flag, SettingValue::Bool(false);

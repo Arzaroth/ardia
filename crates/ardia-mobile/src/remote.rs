@@ -198,7 +198,6 @@ pub enum SettingKey {
     SearchSuggestions,
     SearchEngine,
     CustomSearchEngines,
-    KeptSearchEngine,
     CustomSiteSearches,
     CollapseBottomBar,
     AutoOpenKeyboard,

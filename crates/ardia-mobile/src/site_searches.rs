@@ -1,3 +1,4 @@
+use ardia_mobile_store::SettingKey;
 use ardia_mobile_store::ids::new_id;
 use ardia_omnibox::engines::validate_custom_engine;
 use ardia_omnibox::safety::{LONGEST_QUERY, clamp_text};
@@ -8,6 +9,7 @@ use ardia_omnibox::site_search::{
 
 use crate::browsing::web_page_url;
 use crate::error::CoreResult;
+use crate::events::CoreEvent;
 use crate::omnibox::Omnibox;
 
 const LONGEST_SCOPE_INPUT: usize = 256;
@@ -86,6 +88,12 @@ impl From<SearchScope> for SearchScopeInfo {
 }
 
 impl Omnibox {
+    fn engines_changed(&self) {
+        self.inner.reload_engines();
+        let keys = vec![SettingKey::SearchEngine];
+        self.inner.hub.send(CoreEvent::SettingsChanged { keys });
+    }
+
     fn saved(&self, kind: SavedSearchKind) -> Vec<CustomSiteSearch> {
         match kind {
             SavedSearchKind::Site => self.inner.store.custom_site_searches(),
@@ -103,7 +111,7 @@ impl Omnibox {
             return Ok(store.update_custom_site_searches(change)?);
         }
         let changed = store.update_custom_search_engines(change)?;
-        self.inner.reload_engines()?;
+        self.engines_changed();
         Ok(changed)
     }
 
@@ -176,9 +184,7 @@ impl Omnibox {
     ) -> CoreResult<SiteSearchSave> {
         let _saving = self.inner.omnibox.saving.lock();
         let sites = self.saved(SavedSearchKind::Site);
-        let saved = self.saved(kind);
-        let edited = saved.iter().find(|saved| Some(&saved.id) == id.as_ref());
-        let engines = (self.inner.omnibox).rivals(&keyword, edited.map(|saved| &*saved.keyword));
+        let (engines, _) = self.inner.omnibox.engines();
         let check = match kind {
             SavedSearchKind::Site => validate_site_search,
             SavedSearchKind::Engine => validate_custom_engine,
@@ -224,7 +230,7 @@ impl Omnibox {
         })?;
         if removed && kind == SavedSearchKind::Engine {
             self.inner.store.unchoose_search_engine(&id)?;
-            self.inner.reload_engines()?;
+            self.engines_changed();
         }
         Ok(removed)
     }
