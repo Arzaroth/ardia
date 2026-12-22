@@ -12,8 +12,6 @@ pub const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 pub const MAX_MARKER_BYTES: u64 = 16 * 1024;
 pub const MAX_LAUNCHES: usize = 8;
 
-static MARKER_FILE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Launch {
@@ -71,15 +69,10 @@ pub struct UnsavedLaunch {
 }
 
 impl UnsavedLaunch {
-    pub fn save_unless(&self, closing: impl FnOnce() -> bool) -> bool {
-        let _serial = MARKER_FILE.lock();
-        if closing() {
-            return false;
-        }
+    pub fn save(&self) {
         if let Err(problem) = write(&self.path, &self.marker) {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't save the crash guard: {problem}");
         }
-        true
     }
 
     pub fn mark_healthy(&self) -> bool {
@@ -88,14 +81,9 @@ impl UnsavedLaunch {
 }
 
 #[cfg(test)]
-pub fn hold_marker_file() -> parking_lot::MutexGuard<'static, ()> {
-    MARKER_FILE.lock()
-}
-
-#[cfg(test)]
 pub fn note_launch(path: &Path, now_ms: u64, plugins: bool) -> Verdict {
     let (verdict, launch) = decide_launch(path, now_ms, |_| plugins);
-    assert!(launch.save_unless(|| false));
+    launch.save();
     verdict
 }
 
@@ -125,7 +113,6 @@ pub fn decide_launch(
 }
 
 pub fn mark_healthy(path: &Path, started_ms: u64) -> bool {
-    let _serial = MARKER_FILE.lock();
     let mut marker = read(path);
     let before = marker.launches.len();
     marker
@@ -218,7 +205,7 @@ mod tests {
         let (verdict, unsaved) = decide_launch(&file, 5_000, |_| true);
         assert_eq!(verdict, Verdict::Normal);
         assert!(!file.exists());
-        assert!(unsaved.save_unless(|| false));
+        unsaved.save();
         assert_eq!(read(&file).launches, vec![launch(5_000)]);
         assert!(unsaved.mark_healthy());
         assert!(!file.exists());

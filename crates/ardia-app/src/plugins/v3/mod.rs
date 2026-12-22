@@ -252,11 +252,14 @@ fn begin_launch(manager: &Arc<Manager>, decision: safe_mode::LaunchDecision) -> 
     if !manager.save_launch(&launch) {
         return false;
     }
+    let running = Arc::downgrade(manager);
     let healthy = crate::counted::schedule_under(
         "ardia-plugins-v3-crash-guard",
         crash_guard::HEALTHY_AFTER,
         move || {
-            launch.mark_healthy();
+            if let Some(manager) = running.upgrade() {
+                manager.mark_launch_healthy(&launch);
+            }
         },
     );
     if !healthy {

@@ -82,7 +82,7 @@ pub struct LaunchDecision {
 #[cfg(test)]
 impl LaunchDecision {
     pub fn saved(self) -> Option<SafeModeReason> {
-        assert!(self.launch.save_unless(|| false));
+        self.launch.save();
         self.reason
     }
 }

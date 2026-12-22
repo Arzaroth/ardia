@@ -5780,8 +5780,10 @@ test("nothing between the engine and the first window waits for the control pipe
   const plugins = production(read(`${app}/plugins/v3/mod.rs`));
   const decide = plugins.split("pub fn launch_safe_mode(")[1]?.split("\n}\n")[0] ?? "";
   assert.match(decide, /safe_mode::decide_at_launch\(/);
-  assert.doesNotMatch(decide, /save_launch|save_unless|schedule_under/, "deciding on Safe Mode writes nothing");
+  assert.doesNotMatch(decide, /save_launch|\.save\(|schedule_under/, "deciding on Safe Mode writes nothing");
   const start = plugins.split("pub fn start_in_background(")[1]?.split("\n}\n")[0] ?? "";
   assert.match(start, /thread_under\([\s\S]*if !begin_launch\(&manager, decision\) \{\s*return;\s*\}\s*manager\.start\(\)/, "the launch is saved on the start thread, before any plugin starts");
+  const shutdown = production(read(`${app}/plugins/v3/manager_ops.rs`)).split("pub fn shutdown(")[1]?.split("\n    }\n")[0] ?? "";
+  assert.match(shutdown, /self\.clear_launches_by\(deadline\)/, "quitting waits for that save only within its own budget");
   assert.match(plugins.split("fn begin_launch(")[1]?.split("\n}\n")[0] ?? "", /if !manager\.save_launch\(&launch\) \{\s*return false;/);
 });

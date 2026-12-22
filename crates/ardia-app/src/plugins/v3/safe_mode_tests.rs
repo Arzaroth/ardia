@@ -118,7 +118,7 @@ fn no_plugin_starts_before_the_crash_guard_has_saved_the_launch() {
     let next = approved(data.path(), config.path());
     let marker = crash_guard::path(data.path());
     let decision = decided_now(data.path());
-    let held = crash_guard::hold_marker_file();
+    let held = next.hold_launch_file();
     super::start_in_background(&next, decision);
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(!next.is_running(PLUGIN));
@@ -139,6 +139,24 @@ fn a_quit_before_the_launch_is_saved_leaves_nothing_to_count() {
     next.shutdown();
     assert!(!next.save_launch(&decision.launch));
     assert!(!crash_guard::path(data.path()).exists());
+}
+
+#[test]
+fn a_quit_gives_up_on_a_stuck_crash_guard_save_within_its_budget() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let next = approved(data.path(), config.path());
+    let stuck_save = next.hold_launch_file();
+    let (closed, waiting) = std::sync::mpsc::channel();
+    let quitting = Arc::clone(&next);
+    let closing = std::thread::spawn(move || {
+        quitting.shutdown();
+        let _ = closed.send(());
+    });
+    let quit = waiting.recv_timeout(super::manager::SHUTDOWN_BUDGET + WAIT);
+    drop(stuck_save);
+    closing.join().unwrap();
+    assert!(quit.is_ok(), "quitting waited for the stuck save");
 }
 
 #[test]
