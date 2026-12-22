@@ -143,6 +143,7 @@ fn writes_wait_for_a_database_someone_else_holds() {
         conn
     };
     let holder = open();
+    holder.execute_batch("PRAGMA journal_mode = WAL").unwrap();
     holder.execute_batch(TABLES).unwrap();
     holder.execute_batch("BEGIN IMMEDIATE").unwrap();
     let (writer, _) = writer_on(open());
