@@ -183,4 +183,5 @@ prints each report's reference, issue, state and version, never what the person 
 dashboard's rule (`fix-status.ts`): the issue was closed as completed and a later release is out on the reporter's
 channel. The script also skips a release whose tag lacks the closing PR's commit, so it can name a later version than
 the dashboard. `--drafts <folder>` writes a private reply for each fixed report that left contact details; a person
-reads and sends them. The folder must be outside every git repository, and its contents never go to GitHub, a PR or a log.
+reads and sends them. Use a folder such as `~/.local/share/ardia/reply-drafts`: outside every git repository, and never
+one that is backed up or synced, which the script can't check. The drafts never go to GitHub, a PR or a log.

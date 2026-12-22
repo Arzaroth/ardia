@@ -23,7 +23,10 @@ Prints a count for each state, then one line per report: reference, issue, state
   fixed        completed and released              came-back    reported from a version that already had the fix
 
 --drafts writes one private reply per fixed report that left contact details. It sends nothing, refuses a folder inside a
-git repository and never overwrites a draft. Run git fetch --tags first: a release counts only when its tag holds the fix.
+git repository and never overwrites a draft. The folder must not be backed up or synced, because the drafts hold contact
+details: use ~/.local/share/ardia/reply-drafts, for example.
+
+A release counts only when its tag holds the fix, so run git fetch --tags first.
 
 Reads ClickHouse with ~/.config/ardia/telemetry.env and GitHub with gh (2 calls, kept 15 minutes, so a run after a
 refused call continues). Exits 3 when a query fails.`;
