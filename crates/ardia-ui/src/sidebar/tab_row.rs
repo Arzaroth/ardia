@@ -1541,6 +1541,7 @@ fn attach_pane_drag(
         } else {
             let mut ghost = Ghost::new(&c, &dragged, DragKind::Row, drag::row_ghost_width(&c), 0.0);
             ghost.chip = Some((pane_width, offset));
+            ghost.art = Some(crate::sidebar::split_rules::ghost_pane_lead(&c, &dragged));
             drag::begin(&window, &id, DragKind::Row, &grip.drops, grab, &ghost);
             drag::begin_pane(
                 &window,

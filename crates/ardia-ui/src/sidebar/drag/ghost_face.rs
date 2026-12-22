@@ -75,13 +75,47 @@ pub enum GhostArt {
         scale: DeviceScale,
     },
     Panes(crate::sidebar::split_rules::GhostPanes),
+    Lead(crate::sidebar::split_rules::GhostLead),
 }
 
-pub(super) fn ghost_icon(ghost: &Ghost, tile: bool, height: f32) -> AnyElement {
-    match &ghost.art {
+const CHIP_SLOP: f32 = 0.5;
+
+pub(super) fn ghost_icon(
+    ghost: &Ghost,
+    tile: bool,
+    height: f32,
+    width: f32,
+    ink: Hsla,
+) -> Option<AnyElement> {
+    Some(match &ghost.art {
         Some(GhostArt::Folder { id, side, palette }) => {
             crate::sidebar::group_list::folder_art(id.clone(), false, *side, *palette)
                 .into_any_element()
+        }
+        Some(GhostArt::Lead(lead))
+            if !tile
+                && ghost
+                    .chip
+                    .is_some_and(|(chip, _)| width <= chip + CHIP_SLOP) =>
+        {
+            let leads = crate::sidebar::tab_row::pane_leads(
+                width,
+                lead.icon,
+                lead.speaker.is_some(),
+                crate::sidebar::tab_row::split_pane_shape(),
+            );
+            let favicon = leads.favicon.then(|| {
+                div()
+                    .flex_none()
+                    .debug_selector(|| "drag-ghost-favicon:0".into())
+                    .child(render_favicon(&ghost.favicon, 16., &ghost.p))
+            });
+            let speaker = lead.speaker.filter(|_| leads.speaker).map(|speaker| {
+                crate::sidebar::split_rules::ghost_speaker_glyph(speaker, lead.icon, ink)
+                    .debug_selector(|| "drag-ghost-speaker:0".into())
+            });
+            return crate::sidebar::split_rules::ghost_leading(favicon, speaker)
+                .map(IntoElement::into_any_element);
         }
         Some(GhostArt::Mosaic { rows, scale }) if tile => {
             let cell = crate::sidebar::folders::mosaic_cell(height, *scale);
@@ -108,7 +142,7 @@ pub(super) fn ghost_icon(ghost: &Ghost, tile: bool, height: f32) -> AnyElement {
                 .into_any_element()
         }
         _ => render_favicon(&ghost.favicon, 16., &ghost.p),
-    }
+    })
 }
 
 #[derive(Clone)]
@@ -262,7 +296,7 @@ pub fn ghost_face(
                 })
                 .when_some(panes, |d, panes| {
                     d.child(crate::sidebar::split_rules::ghost_pane_chips(
-                        &panes, ink, &ghost.p,
+                        &panes, w, ink, &ghost.p,
                     ))
                 })
                 .when_some(ghost.container.filter(|_| labelled), |d, mark| {
@@ -272,7 +306,9 @@ pub fn ghost_face(
                         DRAG_GHOST_BORDER,
                     ))
                 })
-                .when(tile || labelled, |d| d.child(ghost_icon(ghost, tile, h)))
+                .when(tile || labelled, |d| {
+                    d.children(ghost_icon(ghost, tile, h, w, ink))
+                })
                 .when(labelled, |d| {
                     d.child(
                         fade_label(ghost.title.clone(), ink, ghost.title_size)
