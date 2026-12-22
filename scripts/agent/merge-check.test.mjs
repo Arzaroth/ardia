@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -66,18 +66,19 @@ test("a conflict is reported without running tests, and a crash still removes th
 });
 
 test("changed tests and the tests beside changed scripts run, except slow ones that never scan the repository", () => {
-  const picks = (changed, source = "one fixture") => testsToRun({ changed, globs: ["scripts/**/*.test.mjs"], read: (file) => (file.includes("deleted") ? "" : file.includes("conventions") ? RULE : source) }).slice(1);
+  const picks = (changed, source = "one fixture") => testsToRun({ changed, globs: ["scripts/**/*.test.mjs", "apps/site/src/**/*.test.ts"], read: (file) => (file.includes("deleted") ? "" : file.includes("conventions") ? RULE : source) }).slice(1);
   assert.deepEqual(picks(["scripts/a.test.mjs", "scripts/deleted.test.mjs", "docs/a.md"]), ["scripts/a.test.mjs"]);
   assert.deepEqual(picks(["scripts/lint-pipefail-readers.mjs", "scripts/linux/apt.sh"]), ["scripts/lint-pipefail-readers.test.mjs", "scripts/linux/apt.test.mjs"]);
+  assert.deepEqual(picks(["scripts/agent/pick-host", "apps/site/src/data/benchDates.ts"]), ["apps/site/src/data/benchDates.test.ts", "scripts/agent/pick-host.test.mjs"]);
   const slow = "scripts/ci/workflow-paths.test.mjs";
   assert.deepEqual([picks([slow]), picks([slow], RULE), picks([slow], "readdirSync(WORKFLOWS)")], [[], [slow], [slow]]);
 });
 
-test("the check fetches main itself and cleans up when it is interrupted", async (t) => {
+for (const signal of ["SIGTERM", "SIGHUP"]) test(`the check fetches main itself and cleans up when ${signal} interrupts it`, async (t) => {
   const { git, branch, scratch } = repository(t);
   const repo = git("rev-parse", "--show-toplevel");
   const source = join(import.meta.dirname, "..");
-  const files = { "scripts/ci/hang.test.mjs": 'import { writeFileSync } from "node:fs"; writeFileSync(process.env.TMPDIR + "/started", ""); setInterval(() => {}, 1000);' };
+  const files = { "scripts/ci/hang.test.mjs": 'import { renameSync, writeFileSync } from "node:fs"; writeFileSync(process.env.TMPDIR + "/starting", String(process.pid)); renameSync(process.env.TMPDIR + "/starting", process.env.TMPDIR + "/started"); setInterval(() => {}, 1000);' };
   for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) files[`scripts/${file}`] = "";
   const pull = branch("pull", files);
   for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) copyFileSync(join(source, file), join(repo, "scripts", file));
@@ -90,8 +91,10 @@ test("the check fetches main itself and cleans up when it is interrupted", async
   const ended = once(child, "exit");
   assert.equal(await Promise.race([started, ended]), "started");
   assert.equal(git("rev-parse", "refs/remotes/origin/main"), git("rev-parse", "main"));
-  child.kill("SIGTERM");
+  const hanging = Number(readFileSync(join(scratch, "started"), "utf8"));
+  child.kill(signal);
   assert.notEqual((await ended)[0], 0);
+  assert.throws(() => process.kill(hanging, 0), { code: "ESRCH" });
   assert.deepEqual(readdirSync(scratch).filter((name) => name.startsWith(".ardia-merge-check")), []);
   assert.equal(git("worktree", "list").split("\n").length, 1);
 });

@@ -21,7 +21,7 @@ Exits 0 when they pass, 1 when one fails, 2 on a usage error, 3 when the two sid
 needs other npm packages than this checkout has: bring this checkout up to date, or let CI test it.`;
 const ALWAYS = ["apps/browser/src/conventions.test.mjs"];
 const SCANS_REPOSITORY = /\bls-files\b|\bglobSync\b|\bgit grep\b|\breadRootTestGlobs\b|\btrackedFiles\b|\breaddirSync\((?:workflows\b|(?:path\.)?join\((?:repo|root)\b|(?:fileURLToPath\()?new URL\()/i;
-export const PACKAGE_INPUTS = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"];
+export const PACKAGE_INPUTS = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"];
 const SLOW_SECONDS = 15;
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 const PASSED_ON = ["PATH", "TMPDIR", "LANG", "CI"];
@@ -32,7 +32,7 @@ export function testEnvironment(env, home) {
 
 export function testsToRun({ changed, globs, read }) {
   const patterns = globs.map(globToRegExp);
-  const beside = changed.filter((file) => !file.includes(".test.")).map((file) => file.replace(/\.[^./]+$/, ".test.mjs"));
+  const beside = changed.filter((file) => !file.includes(".test.")).flatMap((file) => ["mjs", "ts"].map((kind) => `${file.replace(/\.[^./]+$/, "")}.test.${kind}`));
   const tests = [...changed, ...beside].filter((file) => patterns.some((pattern) => pattern.test(file)) && read(file));
   const slowFixture = (file) => fileWeight(file) > SLOW_SECONDS && !SCANS_REPOSITORY.test(read(file));
   return [...new Set([...ALWAYS.filter((file) => read(file)), ...tests.filter((file) => !slowFixture(file))])].sort();
@@ -95,7 +95,7 @@ const runNodeTests = (jobs) => (cwd, files, env) =>
     let stopped = "";
     const stop = (signal) => {
       stopped = signal;
-      child.kill(signal);
+      child.kill("SIGTERM");
     };
     for (const signal of SIGNALS) process.on(signal, stop);
     child.on("error", reject);
