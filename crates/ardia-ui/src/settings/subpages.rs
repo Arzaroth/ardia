@@ -2052,15 +2052,16 @@ fn save_sheet(
                 *busy = true;
                 *error = None;
             }
-            view.sub.reveal_ticket += 1;
-            let ticket = view.sub.reveal_ticket;
+            let editor = view.sub.fields.first().cloned();
             let reply = view
                 .host
                 .settings_call(SettingsCall::SaveAddress { profile, address });
             cx.spawn_in(window, async move |this, cx| {
                 let result = reply.await;
                 let _ = this.update_in(cx, |view, window, cx| {
-                    if view.sub.reveal_ticket != ticket {
+                    if view.sub.fields.first() != editor.as_ref()
+                        || !matches!(view.sub.sheet, Some(Sheet::Address { .. }))
+                    {
                         return;
                     }
                     let unchanged = typed_address(view, cx) == values;

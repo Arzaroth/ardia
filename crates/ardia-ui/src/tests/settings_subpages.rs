@@ -733,23 +733,39 @@ fn text_typed_while_an_address_saves_stays_and_updates_the_same_address(cx: &mut
 
 #[gpui::test]
 fn a_late_answer_never_touches_another_address_editor(cx: &mut TestAppContext) {
-    for answer in [Ok(json!({"id": "a1"})), Err("late".to_owned())] {
-        let (host, handle) = address_editor(cx);
-        type_a_name(cx, handle, "Ada");
-        host.hold_settings();
-        send(cx, handle, "settings:sub:sheetSave");
-        send(cx, handle, "settings:sub:sheetClose");
-        click_collection_add(cx, handle);
-        type_a_name(cx, handle, "Grace");
-        send(cx, handle, "settings:sub:sheetSave");
-        let waiting = Some((true, false, "Grace".to_owned()));
-        assert_eq!(open_address(cx, handle), waiting);
-        host.answer_held_settings(0, answer);
-        cx.run_until_parked();
-        assert_eq!(open_address(cx, handle), waiting);
-        host.answer_held_settings(0, Ok(json!({"id": "a2"})));
-        cx.run_until_parked();
-        assert_eq!(open_address(cx, handle), None);
+    for navigates_away in [false, true] {
+        for answer in [Ok(json!({"id": "a1"})), Err("late".to_owned())] {
+            let (host, handle) = address_editor(cx);
+            type_a_name(cx, handle, "Ada");
+            host.hold_settings();
+            send(cx, handle, "settings:sub:sheetSave");
+            if navigates_away {
+                send(cx, handle, crate::settings::subpages::OPEN_ADDRESSES);
+                assert_eq!(open_address(cx, handle), None);
+            } else {
+                send(cx, handle, "settings:sub:sheetClose");
+            }
+            click_collection_add(cx, handle);
+            type_a_name(cx, handle, "Grace");
+            let typing = Some((false, false, "Grace".to_owned()));
+            assert_eq!(open_address(cx, handle), typing);
+            host.answer_held_settings(0, answer);
+            cx.run_until_parked();
+            assert_eq!(open_address(cx, handle), typing);
+            send(cx, handle, "settings:sub:sheetSave");
+            let sent = host
+                .settings_calls()
+                .into_iter()
+                .rev()
+                .find_map(|call| match call {
+                    SettingsCall::SaveAddress { address, .. } => Some(address),
+                    _ => None,
+                });
+            assert!(sent.expect("a second save").get("id").is_none());
+            host.answer_held_settings(0, Ok(json!({"id": "a2"})));
+            cx.run_until_parked();
+            assert_eq!(open_address(cx, handle), None);
+        }
     }
 }
 
