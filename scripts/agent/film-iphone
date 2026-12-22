@@ -18,7 +18,7 @@ side, before in red on the left, after in green on the right. Stretches where no
   scripts/agent/film-iphone --scenario FILE --out VIDEO.mp4 [--after REF] [--before REF] [--dry-run]
 
 Both sides are commits that are on GitHub, so push first. --after defaults to HEAD and --before to its merge base with
-origin/main. Each side starts from a fresh install with onboarding finished. Takes 20 to 30 minutes on a paid runner;
+origin/main. Each side starts from a fresh install with onboarding finished. Takes 10 to 20 minutes on a paid runner;
 start one at a time. Needs ffmpeg here to stitch.
 
 A scenario is a text file with one step per line:
