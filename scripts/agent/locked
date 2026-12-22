@@ -319,6 +319,7 @@ slot_jobs() {
 
 read_cap() {
   local file=$1 key value extra
+  [[ -f "$file" && -r "$file" ]] || return 1
   while read -r key value extra || [[ -n "$key" ]]; do
     [[ -z "$key" ]] && continue
     [[ "$value" =~ ^(0|[1-9][0-9]{0,2})$ && -z "$extra" ]] || return 1
@@ -328,12 +329,19 @@ read_cap() {
       check-slots) cap_check=$value ;;
       *) return 1 ;;
     esac
-  done <"$file" || return 1
-  ((cap_build >= 1)) && { [[ -z "$cap_cores" ]] || ((cap_cores >= cap_build + cap_check)); }
+  done <"$file"
+  ((cap_build >= 1)) || return 1
+  [[ -n "$cap_cores" ]] || return 0
+  cap_cores=$(at_most "$cap_cores" "$cores")
+  ((cap_cores >= cap_build + cap_check))
 }
 
 at_most() {
   if (($1 < $2)); then echo "$1"; else echo "$2"; fi
+}
+
+lower_limit() {
+  if [[ "$1" =~ ^[1-9][0-9]*$ ]]; then at_most "$1" "$2"; else echo "$2"; fi
 }
 
 slot_holder() {
@@ -362,14 +370,14 @@ if [[ $name == cargo ]]; then
   cap_file=$HOME/.config/ardia/cargo-cap
   [[ -n "${AC_LOCK_ROOT:-}" ]] && cap_file=${AC_CARGO_CAP_FILE:-$cap_file}
   cap_cores="" cap_build=2 cap_check=1
-  if [[ -e "$cap_file" ]]; then
-    read_cap "$cap_file" || { echo "locked: can't use $cap_file: it takes lines like \"cores 8\", \"build-slots 2\" and \"check-slots 1\", with at least one build slot and a core for every slot" >&2; exit 64; }
+  if [[ -e "$cap_file" || -L "$cap_file" ]]; then
+    read_cap "$cap_file" || { echo "locked: can't use $cap_file: it takes lines like \"cores 8\", \"build-slots 2\" and \"check-slots 1\", with at least one build slot and, of the $cores cores a build may use here, one for every slot" >&2; exit 64; }
     build_slots=$(at_most "$build_slots" "$cap_build")
     check_slots=$(at_most "$check_slots" "$cap_check")
   fi
   if [[ -n "$cap_cores" ]]; then
-    cap_cores=$(at_most "$cap_cores" "$cores")
     check_jobs=$(slot_jobs "$cap_cores" check "$cap_check")
+    ((cap_check == 0)) || check_jobs=$(at_most "$check_jobs" "$(((cap_cores - cap_build) / cap_check))")
     build_jobs=$(slot_jobs "$((cap_cores - cap_check * check_jobs))" build "$cap_build")
   else
     build_jobs=$(slot_jobs "$cores" build "$build_slots")
@@ -438,15 +446,15 @@ if [[ $name == cargo ]]; then
   lane=build
   ((check == 1)) && lane=check
   suspects=""
+  asked_rust_threads=${RUST_TEST_THREADS:-} asked_nextest_threads=${NEXTEST_TEST_THREADS:-}
   while :; do
     seen=""
     for entry in "${lanes[@]}"; do
       slot=${entry% *}
       if [[ -n "$cap_cores" ]]; then
-        threads=${RUST_TEST_THREADS:-}
-        [[ "$threads" =~ ^[1-9][0-9]*$ ]] || threads=${entry#* }
-        threads=$(at_most "$threads" "${entry#* }")
-        export RUST_TEST_THREADS=$threads NEXTEST_TEST_THREADS=$threads
+        RUST_TEST_THREADS=$(lower_limit "$asked_rust_threads" "${entry#* }")
+        NEXTEST_TEST_THREADS=$(lower_limit "$asked_nextest_threads" "${entry#* }")
+        export RUST_TEST_THREADS NEXTEST_TEST_THREADS
       fi
       if recorded=$(abandoned_hold "$root/ac-$slot.holder"); then
         case " $suspects " in

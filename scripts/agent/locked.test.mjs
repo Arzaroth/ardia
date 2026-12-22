@@ -255,7 +255,7 @@ test("cargo slots: the owner's working Mac gets half the jobs", { skip: !canLock
   assert.match(who.stdout, /the owner's working Mac: slots use half of them/);
 });
 
-const cores = Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim());
+const cores = canLock ? Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim()) : 0;
 
 function cappedEnv(t, cap) {
   const lock = lockRoot(t);
@@ -279,7 +279,7 @@ test("cargo slots: under a machine cap every slot together stays within it, what
   assert.deepEqual(lanes(env), want);
   assert.deepEqual(lanes({ ...env, AC_CARGO_BUILD_SLOTS: "6", AC_CARGO_CHECK_SLOTS: "4" }), want, "more slots than the cap allows are not made");
   assert.deepEqual(lanes({ ...env, AC_CARGO_BUILD_SLOTS: "1" }), { "cargo-build-1": 3, "cargo-check-1": 2 }, "a caller that sees fewer slots gets no bigger share, since others may use the rest");
-  for (const [cap, slots] of [["cores 4", 2], ["cores 5\ncheck-slots 0", 2], ["cores 7\nbuild-slots 3\ncheck-slots 2", 3], ["cores 3", 2]]) {
+  for (const [cap, slots] of [["cores 4", 2], ["cores 5\ncheck-slots 0", 2], ["cores 7\nbuild-slots 3\ncheck-slots 2", 3], ["cores 8\nbuild-slots 2\ncheck-slots 4", 6], ["cores 3", 2]]) {
     const jobs = Object.values(lanes({ ...cappedEnv(t, cap).env, AC_CARGO_BUILD_SLOTS: "9", AC_CARGO_CHECK_SLOTS: "9" }));
     const total = jobs.reduce((sum, count) => sum + count, 0);
     assert.ok(total <= Number(/cores (\d)/.exec(cap)[1]), `${cap}: ${total}`);
@@ -319,16 +319,33 @@ test("cargo slots: a capped slot limits test threads to its share, and keeps a c
     return run.stdout.trim();
   };
   assert.equal(threads({}), `${share} ${share} ${share}`);
-  assert.equal(threads({ RUST_TEST_THREADS: "1" }), `${share} 1 1`);
+  assert.equal(threads({ RUST_TEST_THREADS: "1" }), `${share} 1 ${share}`);
+  assert.equal(threads({ NEXTEST_TEST_THREADS: "1" }), `${share} ${share} 1`);
   assert.equal(threads({ RUST_TEST_THREADS: "64" }), `${share} ${share} ${share}`);
   assert.match(threads({ AC_CARGO_CAP_FILE: `${env.AC_CARGO_CAP_FILE}-absent` }), /^\d+ unset unset$/, "a Mac without a cap is left alone");
 });
 
+test("cargo slots: a capped check that falls back to a build slot gets that slot's thread limit", { skip: (!canLock && "needs lockf or flock") || (cores < 8 && "needs 8 cores") }, async (t) => {
+  const lock = cappedEnv(t, "cores 8");
+  const held = await holdCargoSlot(lock, "checker", ["--check"]);
+  assert.equal(held.slot, "2 cargo-check-1");
+  const second = spawnSync(locked, ["cargo", "--check", "--wait", "1", "--", "bash", "-c", 'echo "$CARGO_BUILD_JOBS $RUST_TEST_THREADS $NEXTEST_TEST_THREADS"'], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(second.stdout, "3 3 3\n", second.stderr);
+  assert.equal(await held.release(), 0);
+});
+
 test("cargo slots: a cap file that can't be understood stops the command instead of building without a cap", { skip: !canLock && "needs lockf or flock" }, (t) => {
-  for (const cap of ["cores eight", "cores 8 9", "core 8", "build-slots 0", "cores 2\nbuild-slots 2\ncheck-slots 1", "cores 08"]) {
+  for (const cap of ["cores eight", "cores 8 9", "core 8", "build-slots 0", "cores 2\nbuild-slots 2\ncheck-slots 1", "cores 08", "cores 900\nbuild-slots 800"]) {
     const run = spawnSync(locked, ["cargo", "--wait", "1", "--", "echo", "RAN"], { env: cappedEnv(t, cap).env, encoding: "utf8", timeout: 20_000 });
     assert.deepEqual([run.status, run.stdout], [64, ""], cap);
     assert.match(run.stderr, /can't use .*cargo-cap/, cap);
+  }
+  const { root, env } = cappedEnv(t, "");
+  mkdirSync(join(root, "folder"));
+  symlinkSync(join(root, "absent"), join(root, "dangling"));
+  for (const name of ["folder", "dangling"]) {
+    const run = spawnSync(locked, ["cargo", "--wait", "1", "--", "echo", "RAN"], { env: { ...env, AC_CARGO_CAP_FILE: join(root, name) }, encoding: "utf8", timeout: 20_000 });
+    assert.deepEqual([run.status, run.stdout], [64, ""], name);
   }
 });
 
