@@ -7,8 +7,6 @@
 
 namespace ardiacore {
 
-namespace {
-
 std::vector<int> LinuxKeptAwakeCodes(const LinuxTabKeptAwake& kept_awake) {
   std::vector<int> codes;
   if (kept_awake.posted_document) {
@@ -23,9 +21,16 @@ std::vector<int> LinuxKeptAwakeCodes(const LinuxTabKeptAwake& kept_awake) {
   if (kept_awake.cli_session) {
     codes.push_back(kLinuxKeptByCliSession);
   }
+  if (kept_awake.live_connection) {
+    codes.push_back(kLinuxKeptByLiveConnection);
+  }
+  if (kept_awake.web_lock) {
+    codes.push_back(kLinuxKeptByWebLock);
+  }
+  if (kept_awake.indexed_db_lock) {
+    codes.push_back(kLinuxKeptByIndexedDBLock);
+  }
   return codes;
-}
-
 }
 
 std::optional<double> ParseLinuxSleepSeconds(const base::ListValue& args) {
