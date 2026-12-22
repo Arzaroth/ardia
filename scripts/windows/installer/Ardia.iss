@@ -263,7 +263,7 @@ begin
     StringChangeEx(Launcher, '''', '\''', True);
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath = ''' + Launcher + ''' AND NOT CommandLine LIKE ''%--type=%''');
+    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath = ''' + Launcher + ''' AND NOT CommandLine LIKE ''%Ardia.exe" --type=[a-z]%'' AND NOT CommandLine LIKE ''%Ardia.exe --type=[a-z]%''');
     Result := Found.Count > 0;
   except
     Log('Whether Ardia still runs could not be checked: ' + GetExceptionMessage);

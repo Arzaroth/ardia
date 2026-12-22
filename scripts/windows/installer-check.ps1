@@ -69,6 +69,13 @@ function Stop-InstalledCopy {
   if ($running.Count) { throw "the reopened Ardia didn't stop: $($running.Name -join ', ')" }
 }
 
+function Get-InstalledArdia([switch]$Main) {
+  $path = (Join-Path $folder "Ardia.exe").Replace("\", "\\").Replace("'", "\'")
+  $query = "ExecutablePath = '$path'"
+  if ($Main) { $query += " AND NOT CommandLine LIKE '%Ardia.exe`" --type=[a-z]%' AND NOT CommandLine LIKE '%Ardia.exe --type=[a-z]%'" }
+  return @(Get-CimInstance -ClassName Win32_Process -Filter $query)
+}
+
 function Invoke-Update([string]$installer, [bool]$ardiaRuns) {
   $data = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-installer-check-$([guid]::NewGuid().ToString('N'))"
   $saved = @{ ARDIA_DATA_DIR = $env:ARDIA_DATA_DIR; ARDIA_BACKGROUND = $env:ARDIA_BACKGROUND }
@@ -78,10 +85,13 @@ function Invoke-Update([string]$installer, [bool]$ardiaRuns) {
     $env:ARDIA_DATA_DIR = $data
     $env:ARDIA_BACKGROUND = "1"
     if ($ardiaRuns) {
-      $ardia = Start-Process -FilePath (Join-Path $folder "Ardia.exe") -PassThru
+      $ardia = Start-Process -FilePath (Join-Path $folder "Ardia.exe") -ArgumentList "--single-argument", "https://ardia.invalid/?q=--type=text" -PassThru
       $deadline = (Get-Date).AddSeconds(60)
       while (-not (Get-ChildItem -LiteralPath $data) -and -not $ardia.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
       if ($ardia.HasExited -or -not (Get-ChildItem -LiteralPath $data)) { throw "Ardia didn't start for the update check" }
+      while ((Get-InstalledArdia).Count -lt 2 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+      $main = @(Get-InstalledArdia -Main)
+      if ((Get-InstalledArdia).Count -lt 2 -or $main.Count -ne 1 -or $main[0].ProcessId -ne $ardia.Id) { throw "one main Ardia and its helpers should run, but these count as main: $($main.CommandLine -join ' | ')" }
     }
     $run = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1", "/LOG=`"$log`"" -PassThru
     $null = $run.Handle
@@ -90,9 +100,10 @@ function Invoke-Update([string]$installer, [bool]$ardiaRuns) {
     $said = Get-Content -LiteralPath $log -Raw
     $opened = if ($said.Contains("Ardia opens again on the version it had")) { "again" } elseif ($said.Contains("Ardia still runs, so it is not opened again")) { "it still runs" } else { "as installed" }
     if ($opened -eq "again") {
-      $deadline = (Get-Date).AddSeconds(30)
-      while (-not (Get-Process -Name Ardia -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-      if (-not (Get-Process -Name Ardia -ErrorAction SilentlyContinue)) { throw "Setup said that it opened Ardia again, but no Ardia runs" }
+      $deadline = (Get-Date).AddSeconds(60)
+      while (((Get-InstalledArdia).Count -lt 2 -or -not (Get-ChildItem -LiteralPath $data)) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+      $main = @(Get-InstalledArdia -Main)
+      if ($main.Count -ne 1 -or (Get-InstalledArdia).Count -lt 2 -or -not (Get-ChildItem -LiteralPath $data)) { throw "Setup said that it opened Ardia again, but the installed Ardia doesn't run on the test's data folder: $($main.Count) main processes" }
       if (([regex]::Matches($said, "Ardia opens again on the version it had")).Count -ne 1) { throw "Setup opened Ardia more than once" }
     }
     return @{ Code = $run.ExitCode; Opened = $opened }
