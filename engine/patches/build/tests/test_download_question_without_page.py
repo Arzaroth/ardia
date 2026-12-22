@@ -28,12 +28,14 @@ LOST_UPSTREAM = ('page gone, window of its profile', 'page gone, only a hidden w
                  'page without a view', 'page gone, then cancelled by the person')
 LOST_WITH_ITS_WINDOW = ('page still there, its window closes under the question',
                         'page still there, its window closes under the question, then cancelled by the person',
-                        'page still there, its window is closing under the question')
+                        'page still there, its window is closing under the question',
+                        'page still there, private session with another window, its window closes under the question')
 SAME_AS_UPSTREAM = ('page still there', 'page still there, then cancelled by the person', 'page keeps full screen',
                     'no dialog on this system', 'download destroyed while the page leaves full screen',
                     'page still there, quitting closes its window under the question',
                     'page still there, its window closes under the question and the download with it',
                     'page still there, its window closes under the question and quitting starts',
+                    'page still there, private session ended as its last window closes under the question',
                     'page gone, started by an agent', 'page still there, started by an agent',
                     'page still there, started by an agent, its window closes under the question',
                     'page gone, private session ended', 'page gone, private session ended and another profile has a window')
@@ -398,17 +400,18 @@ int main(int, char** argv) {
 '''
 
 NOT_ASKED = ('page keeps full screen', 'no dialog on this system', 'download destroyed while the page leaves full screen')
-ASKED_ONCE_THEN_GONE = ('page still there, started by an agent, its window closes under the question',
+ASKED_ONCE_THEN_GONE = ('page still there, private session ended as its last window closes under the question',
+                        'page still there, started by an agent, its window closes under the question',
                         'page still there, quitting closes its window under the question',
                         'page still there, its window closes under the question and the download with it',
                         'page still there, its window closes under the question and quitting starts')
 
 
 def expected(scenario, system):
-    if scenario in NOT_ASKED or 'session ended' in scenario or scenario == 'page gone, started by an agent':
-        return '0 question(s) on no window, 1 answer(s): cancelled'
     if scenario in ASKED_ONCE_THEN_GONE:
         return '1 question(s) on page, 1 answer(s): cancelled'
+    if scenario in NOT_ASKED or 'session ended' in scenario or scenario == 'page gone, started by an agent':
+        return '0 question(s) on no window, 1 answer(s): cancelled'
     asked = 2 if scenario in LOST_WITH_ITS_WINDOW else 1
     page_gone = asked == 2 or re.search(r'page gone|without a (view|page, another)', scenario)
     nowhere = system == 'MAC' or re.search(r'only a|no window left', scenario)
