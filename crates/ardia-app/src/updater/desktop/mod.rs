@@ -185,7 +185,7 @@ pub(crate) fn after_launch_with<D: DesktopUpdateDriver>(coordinator: &AppCoordin
 pub fn flush_settings(wait_at_most: Duration) {
     PREFS.with(|prefs| {
         if let Some(prefs) = prefs.borrow_mut().as_mut()
-            && !prefs.flush_within(wait_at_most)
+            && !prefs.finish_within(wait_at_most)
         {
             log::warn!("[updater] the update settings weren't all saved before quitting");
         }
@@ -1415,8 +1415,14 @@ mod tests {
             if picked_meanwhile {
                 set_default_string(updater::CHANNEL_DEFAULTS_KEY, "picked");
             }
+            let session = default_string(updater::CHANNEL_DEFAULTS_KEY);
             let_read(held, &path);
-            flush_settings(Duration::from_secs(5));
+            assert_eq!(with_prefs(|prefs| prefs.flush()), Some(true));
+            assert_eq!(
+                default_string(updater::CHANNEL_DEFAULTS_KEY),
+                session,
+                "the session keeps its channel when the file can be read again"
+            );
             let saved = Prefs::open(Some(path));
             assert_eq!(
                 saved.string(updater::CHANNEL_DEFAULTS_KEY).as_deref(),
@@ -1438,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn no_change_ever_writes_over_settings_that_cant_be_read_and_quitting_never_waits_on_them() {
+    fn no_change_ever_writes_over_settings_that_cant_be_read_even_after_quitting() {
         use crate::windows_updates::unreadable::{hold_unreadable, let_read};
         let before = br#"{"ACUpdateChannel":"nightly","kept":"yes","SUAutomaticallyUpdate":false}"#;
         let changes: [(&str, fn()); 6] = [
@@ -1461,19 +1467,20 @@ mod tests {
             let held = hold_unreadable(&path);
             set_attached_for_test(Some(data.path().to_path_buf()));
             change();
-            assert!(
-                !ardia_fs::durable::is_pending(&path),
-                "{name} queued a write"
-            );
-            flush_settings(Duration::ZERO);
-            set_attached_for_test(None);
+            flush_settings(Duration::from_millis(100));
             let_read(held, &path);
+            assert_eq!(
+                with_prefs(|prefs| prefs.flush()),
+                Some(false),
+                "{name}: nothing saves after quitting"
+            );
             assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
+            set_attached_for_test(None);
         }
     }
 
     #[test]
-    fn quitting_gives_up_on_a_refused_save_at_its_limit_and_the_old_settings_stay() {
+    fn quitting_gives_up_on_a_refused_save_for_good_and_the_old_settings_stay() {
         let data = tempfile::tempdir().unwrap();
         let path = data.path().join(PREFS_FILE);
         std::fs::write(&path, br#"{"kept":"yes"}"#).unwrap();
@@ -1481,19 +1488,13 @@ mod tests {
         let refused = ardia_fs::durable::refuse_writes_to(&path);
         set_default_string(updater::CHANNEL_DEFAULTS_KEY, "nightly");
         flush_settings(Duration::from_millis(20));
-        assert!(
-            ardia_fs::durable::is_pending(&path),
-            "the save is still owed"
+        drop(refused);
+        assert_eq!(
+            with_prefs(|prefs| prefs.flush()),
+            Some(false),
+            "the next Ardia may own the file by now, so nothing tries again"
         );
         assert_eq!(std::fs::read(&path).unwrap(), br#"{"kept":"yes"}"#);
-        drop(refused);
-        flush_settings(Duration::from_secs(5));
-        let saved = Prefs::open(Some(path));
-        assert_eq!(
-            saved.string(updater::CHANNEL_DEFAULTS_KEY).as_deref(),
-            Some("nightly")
-        );
-        assert_eq!(saved.string("kept").as_deref(), Some("yes"));
         set_attached_for_test(None);
     }
 
