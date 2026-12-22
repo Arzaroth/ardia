@@ -13,8 +13,8 @@
   const state = document.querySelector("#state");
   const got = [];
   addEventListener("keydown", (event) => { got.push(event.key === " " ? "Space" : event.key); document.querySelector("#keys").textContent = got.join(", "); });
-  document.querySelector("#ask").addEventListener("click", (event) => {
-    event.target.blur();
+  addEventListener("click", () => {
+    document.activeElement.blur();
     state.textContent = "waiting";
     const ask = () => {
       navigator.geolocation.getCurrentPosition(() => { state.textContent = "allowed"; }, (error) => { state.textContent = error.code === 1 ? "not allowed" : "allowed, no location on this machine"; });

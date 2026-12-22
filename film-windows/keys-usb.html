@@ -13,8 +13,8 @@
   const state = document.querySelector("#state");
   const got = [];
   addEventListener("keydown", (event) => { got.push(event.key === " " ? "Space" : event.key); document.querySelector("#keys").textContent = got.join(", "); });
-  document.querySelector("#ask").addEventListener("click", (event) => {
-    event.target.blur();
+  addEventListener("click", () => {
+    document.activeElement.blur();
     state.textContent = "waiting";
     const ask = () => {
       navigator.usb.requestDevice({ filters: [] }).then(() => { state.textContent = "got a device"; }, (error) => { state.textContent = error.name; });
