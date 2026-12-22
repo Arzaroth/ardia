@@ -35,7 +35,7 @@
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneIncremental, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
-import { KEEP_HOURS, oldVersions, ownCrates, pruneOldVersions } from "./old-versions.mjs";
+import { KEEP_HOURS, mayPruneVersions, oldVersions, ownCrates, pruneOldVersions } from "./old-versions.mjs";
 import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
 
 const self = fileURLToPath(import.meta.url);
@@ -98,8 +98,9 @@ function runCli(argv) {
   if (command === "prune") {
     if (isEmptyOrMissing(target)) return 0;
     if (!isCargoTarget(target)) return usage(`${target} isn't a cargo target`);
+    const slot = mayPruneVersions(target);
     const { versions, objects, incremental } = withIdleTarget(target, (dir) => ({
-      versions: pruneOldVersions(dir, { own: ownCrates(repo), measure: measureBlocks }),
+      versions: slot ? pruneOldVersions(dir, { own: ownCrates(repo), measure: measureBlocks }) : { versions: 0 },
       objects: pruneStaleObjects(dir),
       incremental: pruneIncremental(dir),
     }));

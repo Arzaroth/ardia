@@ -108,7 +108,7 @@ test("links inside a slot are neither followed nor removed", () => {
 
 const locks = spawnSync("sh", ["-c", "command -v lsof && { command -v lockf || command -v flock; }"]).status === 0;
 
-test("a slot in use is left alone, and a build that starts during the clean-up waits for it", { skip: !locks && "needs lsof and lockf or flock" }, async () => {
+test("a slot in use is left alone, and a build that starts during the clean-up waits for it", { skip: !locks && "needs lsof and flock" }, async () => {
   const { target, env } = slotFolder();
   version(target, "ardia-ui", "a1", { hours: 9 });
   version(target, "ardia-ui", "a2", { hours: 5 });
@@ -134,19 +134,33 @@ test("a slot in use is left alone, and a build that starts during the clean-up w
   assert.equal(spawnSync("python3", ["-c", `import fcntl\nfcntl.flock(open(${JSON.stringify(lock)}), fcntl.LOCK_EX | fcntl.LOCK_NB)`]).status, 0);
 });
 
+test("--prune through a link to a slot deletes no versions, and through the slot's own path it does", { skip: !locks && "needs lsof and flock" }, () => {
+  const { home, target, env } = slotFolder();
+  version(target, "ardia-ui", "a1", { hours: 9 });
+  version(target, "ardia-ui", "a2", { hours: 5 });
+  const link = path.join(home, "to-the-slot");
+  fs.symlinkSync(target, link);
+  const prune = (dir) => spawnSync(process.execPath, [cli, "--prune", dir], { env, encoding: "utf8" });
+  assert.equal(prune(link).status, 0);
+  assert.deepEqual(left(target), ["a1", "a2"]);
+  assert.match(prune(target).stderr, /removed 1 old version/);
+  assert.deepEqual(left(target), ["a2"]);
+});
+
 test("the crates come from the repository's own manifests", () => {
   const names = ownCrates(fileURLToPath(new URL("../..", import.meta.url)));
   for (const name of ["ardia-ui", "ardia-app", "gpui"]) assert.ok(names.has(name), name);
   for (const name of ["serde", "tokio"]) assert.ok(!names.has(name), name);
 });
 
-const cargo = spawnSync("cargo", ["--version"], { stdio: "ignore" }).status === 0;
+const cargo = process.platform === "darwin" && spawnSync("cargo", ["--version"], { stdio: "ignore" }).status === 0;
 
-test("after a clean-up cargo finds the kept version fresh and builds the removed one again", { skip: !cargo && "needs cargo" }, (t) => {
+test("after a clean-up cargo finds the kept version fresh and builds the removed one again", { skip: !cargo && "needs a Mac with cargo" }, () => {
   const { home, target, env } = slotFolder();
   const crate = path.join(root, `crate-${serial++}`);
   fs.mkdirSync(path.join(crate, "src"), { recursive: true });
   fs.writeFileSync(path.join(crate, "Cargo.toml"), '[package]\nname = "ardia-ui"\nversion = "0.0.0"\nedition = "2021"\n[features]\nextra = []\n[workspace]\n');
+  fs.copyFileSync(fileURLToPath(new URL("../../rust-toolchain.toml", import.meta.url)), path.join(crate, "rust-toolchain.toml"));
   fs.writeFileSync(path.join(crate, "src/lib.rs"), "#[test]\nfn works() {}\n");
   const build = (...features) => {
     const run = spawnSync("cargo", ["test", "--offline", "--lib", ...features], { cwd: crate, env: { ...process.env, CARGO_TARGET_DIR: target, RUSTC_WRAPPER: "" }, encoding: "utf8" });
@@ -157,7 +171,7 @@ test("after a clean-up cargo finds the kept version fresh and builds the removed
   assert.equal(build("--features", "extra"), true);
   spawnSync("sleep", ["1.1"]);
   assert.equal(build(), true);
-  if (!fs.existsSync(path.join(target, "debug/build/ardia-ui"))) return t.skip("this cargo keeps no versions in build/<crate>");
+  assert.ok(fs.existsSync(path.join(target, "debug/build/ardia-ui")), "cargo keeps each version in build/<crate>/<hash>");
   assert.equal(pruneOldVersions(target, { own, home, env, now: Date.now() + 3 * HOUR }).versions, 1);
   assert.equal(build(), false, "the newest version is still fresh");
   assert.equal(build("--features", "extra"), true, "the removed one compiles again");
