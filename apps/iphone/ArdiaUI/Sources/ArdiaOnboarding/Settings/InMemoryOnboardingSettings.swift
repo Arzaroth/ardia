@@ -6,6 +6,7 @@ import Observation
 public final class InMemoryOnboardingSettings: OnboardingSettings {
   public var offersDefaultBrowser: Bool
   public var offersSync: Bool
+  public var offersSearchEngine: Bool
   public var isSyncConnected: Bool
   public var startedFromSettings: Bool
   public var archiveInterval: ArchiveInterval
@@ -20,6 +21,7 @@ public final class InMemoryOnboardingSettings: OnboardingSettings {
   public init(
     offersDefaultBrowser: Bool = InMemoryOnboardingSettings.defaultBrowserEntitled(),
     offersSync: Bool = false,
+    offersSearchEngine: Bool = true,
     isSyncConnected: Bool = false,
     startedFromSettings: Bool = false,
     archiveInterval: ArchiveInterval = .standard,
@@ -32,6 +34,7 @@ public final class InMemoryOnboardingSettings: OnboardingSettings {
   ) {
     self.offersDefaultBrowser = offersDefaultBrowser
     self.offersSync = offersSync
+    self.offersSearchEngine = offersSearchEngine
     self.isSyncConnected = isSyncConnected
     self.startedFromSettings = startedFromSettings
     self.archiveInterval = archiveInterval

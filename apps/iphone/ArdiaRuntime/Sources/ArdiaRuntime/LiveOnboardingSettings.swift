@@ -23,7 +23,10 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   }
 
   public var isSyncConnected: Bool { sync.isEnabled }
-  public var offersSearchEngine: Bool { runtime.syncedEngineName == nil }
+  public var offersSearchEngine: Bool {
+    _ = sync.view
+    return runtime.syncedEngineName == nil
+  }
 
   public var archiveInterval: ArdiaOnboarding.ArchiveInterval {
     _ = revision
