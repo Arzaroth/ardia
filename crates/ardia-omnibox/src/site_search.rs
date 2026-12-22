@@ -216,11 +216,21 @@ fn shortcut_error(keyword: &str) -> Option<String> {
 }
 
 pub fn custom_site_searches_from(sites: &[CustomSiteSearch]) -> Vec<CustomSiteSearch> {
+    readable_site_searches(sites.iter().map(Some))
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+pub fn readable_site_searches<'a>(
+    entries: impl IntoIterator<Item = Option<&'a CustomSiteSearch>>,
+) -> Vec<Option<CustomSiteSearch>> {
     let mut ids = std::collections::HashSet::new();
     let mut keywords = std::collections::HashSet::new();
-    sites
-        .iter()
-        .filter_map(|s| {
+    entries
+        .into_iter()
+        .map(|entry| {
+            let s = entry.filter(|_| ids.len() < MAX_CUSTOM_SITE_SEARCHES)?;
             let id = s.id.trim();
             let name = s.name.trim();
             let keyword = s.keyword.trim().to_lowercase();
@@ -250,7 +260,6 @@ pub fn custom_site_searches_from(sites: &[CustomSiteSearch]) -> Vec<CustomSiteSe
                     .and_then(|c| normalize_brand_color(c).ok().flatten()),
             })
         })
-        .take(MAX_CUSTOM_SITE_SEARCHES)
         .collect()
 }
 

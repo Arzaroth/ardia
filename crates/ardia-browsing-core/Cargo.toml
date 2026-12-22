@@ -13,7 +13,7 @@ ardia-omnibox.workspace = true
 ardia-theme.workspace = true
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 url.workspace = true
 
 [lints]
