@@ -1,0 +1,198 @@
+A download whose page closed while it waited its turn still asks where to save. Chromium cancelled it and deleted
+the finished file. On the Mac it asks on no window. On Linux and Windows it asks on the last used window of its own
+profile that shows a page, never an agent's, and asks again when that window closes under the question (#14060).
+--- a/chrome/browser/download/download_file_picker.cc
++++ b/chrome/browser/download/download_file_picker.cc
+@@ -9,7 +9,9 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/download/download_prefs.h"
++#include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/platform_util.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+ #include "components/download/public/common/base_file.h"
+@@ -20,10 +22,8 @@
+ #include "ui/display/types/display_constants.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "ui/base/base_window.h"
+-#endif
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ #include "ui/aura/window.h"
+@@ -33,6 +33,47 @@
+ using content::WebContents;
+ using download::DownloadItem;
+ 
++bool (*g_ardia_window_shows_question)(BrowserWindowInterface*) = nullptr;
++
++namespace {
++
++bool PrivateSessionEnded(content::BrowserContext* context) {
++  Profile* profile = Profile::FromBrowserContext(context);
++  if (!profile->IsOffTheRecord()) {
++    return false;
++  }
++  bool ended = true;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        ended = browser->GetProfile() != profile ||
++                browser->IsDeleteScheduled();
++        return ended;
++      });
++  return ended;
++}
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
++gfx::NativeWindow VisibleWindowOfProfile(content::BrowserContext* context) {
++  Profile* profile = Profile::FromBrowserContext(context);
++  gfx::NativeWindow found = gfx::NativeWindow();
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        ui::BaseWindow* window = browser->GetWindow();
++        if (browser->GetProfile() != profile || browser->IsDeleteScheduled() ||
++            !window || !window->IsVisible() || window->IsMinimized() ||
++            (g_ardia_window_shows_question &&
++             !g_ardia_window_shows_question(browser))) {
++          return true;
++        }
++        found = window->GetNativeWindow();
++        return false;
++      });
++  return found;
++}
++#endif
++
++}  // namespace
++
+ DownloadFilePicker::DownloadFilePicker(download::DownloadItem* item,
+                                        const base::FilePath& suggested_path,
+                                        ConfirmationCallback callback)
+@@ -57,11 +98,10 @@
+       download_item_
+           ? content::DownloadItemUtils::GetWebContents(download_item_)
+           : nullptr;
+-  // Extension download may not have associated webcontents.
+   if (!download_item_ || (web_contents && !fullscreen_block_) ||
+-      (download_item_->GetDownloadSource() !=
+-           download::DownloadSource::EXTENSION_API &&
+-       (!web_contents || !web_contents->GetNativeView()))) {
++      (!web_contents &&
++       PrivateSessionEnded(
++           content::DownloadItemUtils::GetBrowserContext(download_item_)))) {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, base::BindOnce(&DownloadFilePicker::FileSelectionCanceled,
+                                   base::Unretained(this)));
+@@ -92,8 +132,9 @@
+   file_type_info.allowed_paths =
+       ui::SelectFileDialog::FileTypeInfo::NATIVE_PATH;
+   gfx::NativeWindow owning_window =
+-      web_contents ? platform_util::GetTopLevel(web_contents->GetNativeView())
+-                   : gfx::NativeWindow();
++      web_contents && web_contents->GetNativeView()
++          ? platform_util::GetTopLevel(web_contents->GetNativeView())
++          : gfx::NativeWindow();
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   // On Aura (Linux/Win), an offscreen extension WebContents has a non-null
+@@ -109,13 +150,16 @@
+   // extension background service worker) or with a hostless Aura window, fall
+   // back to the last active browser window.
+   if (!owning_window) {
+-    if (BrowserWindowInterface* browser =
+-            GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+-        browser && browser->GetWindow()) {
+-      owning_window = browser->GetWindow()->GetNativeWindow();
+-    }
++    owning_window = VisibleWindowOfProfile(
++        content::DownloadItemUtils::GetBrowserContext(download_item_));
+   }
+ #endif
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (owning_window) {
++    asked_on_window_ = true;
++    question_window_.Add(owning_window);
++  }
++#endif
+ 
+   GURL caller = download::BaseFile::GetEffectiveAuthorityURL(
+       download_item_->GetURL(), download_item_->GetReferrerUrl(),
+@@ -155,12 +199,40 @@
+ }
+ 
+ void DownloadFilePicker::FileSelectionCanceled() {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (WindowClosedUnderQuestion()) {
++    asked_on_window_ = false;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&DownloadFilePicker::AskAgain,
++                                  base::Unretained(this)));
++    return;
++  }
++#endif
+   std::move(file_selected_callback_)
+       .Run(DownloadConfirmationResult::CANCELED, ui::SelectedFileInfo());
+ 
+   delete this;
+ }
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++bool DownloadFilePicker::WindowClosedUnderQuestion() const {
++  return asked_on_window_ && download_item_ &&
++         !browser_shutdown::IsTryingToQuit() &&
++         (question_window_.windows().empty() ||
++          question_window_.windows().front()->is_destroying());
++}
++
++void DownloadFilePicker::AskAgain() {
++  if (!download_item_ || browser_shutdown::IsTryingToQuit()) {
++    FileSelectionCanceled();
++    return;
++  }
++  ShowFilePicker(download_item_, suggested_path_,
++                 std::move(file_selected_callback_));
++  delete this;
++}
++#endif
++
+ // static
+ void DownloadFilePicker::ShowFilePicker(DownloadItem* item,
+                                         const base::FilePath& suggested_path,
+--- a/chrome/browser/download/download_file_picker.h
++++ b/chrome/browser/download/download_file_picker.h
+@@ -8,11 +8,16 @@
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
+ #include "chrome/browser/download/download_confirmation_result.h"
+ #include "components/download/public/common/download_item.h"
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "ui/aura/window_tracker.h"
++#endif
++
+ namespace base {
+ class FilePath;
+ }
+@@ -66,6 +71,14 @@
+ 
+   // The item to be downloaded.
+   raw_ptr<download::DownloadItem> download_item_;
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  bool WindowClosedUnderQuestion() const;
++  void AskAgain();
++
++  bool asked_on_window_ = false;
++  aura::WindowTracker question_window_;
++#endif
+ };
+ 
+ #endif  // CHROME_BROWSER_DOWNLOAD_DOWNLOAD_FILE_PICKER_H_
