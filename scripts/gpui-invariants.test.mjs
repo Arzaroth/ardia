@@ -5966,3 +5966,9 @@ test("the content blocker's state read asks uBlock for its version and never ope
   }
   assert.match(read(`${blocker}/scripts.rs`), /pub const STATE: &str = [\s\S]*?chrome\.runtime\.getManifest\(\)[\s\S]*?version: versionName \|\| version/);
 });
+
+test("finding an X11 screen never waits for the X server", () => {
+  const display = read("third_party/gpui/gpui_linux/src/linux/x11/display.rs");
+  assert.doesNotMatch(functionBody(display, "new"), /\.reply(_unchecked)?\(|check_reply|get_reply/, "every draw in full screen and every new window looks a screen up");
+  assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
+});
