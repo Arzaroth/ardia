@@ -87,8 +87,8 @@ enum Turn {
 }
 
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
-const LOAD_CHECK: Duration = Duration::from_millis(10);
-const LOAD_CHECKS: usize = 30;
+const LOAD_POLL: Duration = Duration::from_millis(10);
+const LOAD_POLLS: usize = 30;
 
 #[derive(Default)]
 pub struct NativePopovers {
@@ -376,8 +376,8 @@ fn wake_once_loaded(c: &Chrome, generation: u64, window: &Window, cx: &App) {
     let emit = c.emit.clone();
     window
         .spawn(cx, async move |cx| {
-            for _ in 0..LOAD_CHECKS {
-                cx.background_executor().timer(LOAD_CHECK).await;
+            for _ in 0..LOAD_POLLS {
+                cx.background_executor().timer(LOAD_POLL).await;
                 if host.prepare_native_popovers() || !host.native_popovers() {
                     break;
                 }
