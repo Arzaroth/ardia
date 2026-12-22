@@ -358,7 +358,7 @@ test("win11-vm.sh run puts the current lab key on the unattend disc, and only wh
   writeFileSync(join(vm, "disk.qcow2"), "");
   writeFileSync(join(vm, "unattend/authorized_keys"), "ssh-ed25519 OLD vm-tests\n");
   writeFileSync(`${key}.pub`, "ssh-ed25519 NEW ardia-test-lab-vm\n");
-  writeFileSync(join(bin, "hdiutil"), `#!/bin/sh\necho made >>"${root}/discs"\n`);
+  writeFileSync(join(bin, "hdiutil"), `#!/bin/sh\necho made >>"${root}/discs"\ntouch "${vm}/unattend.iso"\n`);
   chmodSync(join(bin, "hdiutil"), 0o755);
   const boot = () => run("win11-vm.sh", ["run"], { ARDIA_LAB_WIN_ROOT: root, ARDIA_LAB_WIN_DIR: vm, ARDIA_LAB_WIN_KEY: key, PATH: `${bin}:${process.env.PATH}` });
   assert.match(boot().stderr, /if ssh is refused, run lab-ssh-key\.ps1/);
@@ -366,6 +366,9 @@ test("win11-vm.sh run puts the current lab key on the unattend disc, and only wh
   assert.equal(readFileSync(join(vm, "unattend/lab-ssh-key.ps1"), "utf8"), readFileSync(join(here, "win11/lab-ssh-key.ps1"), "utf8"));
   assert.doesNotMatch(boot().stderr, /unattend disc now holds/);
   assert.equal(readFileSync(join(root, "discs"), "utf8"), "made\n");
+  rmSync(join(vm, "unattend.iso"));
+  assert.match(boot().stderr, /unattend disc now holds/);
+  assert.equal(existsSync(join(vm, "unattend.iso")), true);
   assert.match(readFileSync(join(here, "win11/lab-firstlogon.ps1"), "utf8"), /lab-ssh-key\.ps1/);
 });
 

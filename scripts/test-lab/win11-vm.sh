@@ -204,7 +204,7 @@ put_key_on_disc() {
 
 refresh_key() {
   [ -f "$key.pub" ] && [ -d "$dir/unattend" ] || return 0
-  cmp -s "$key.pub" "$dir/unattend/authorized_keys" && cmp -s "$test_lab_dir/win11/lab-ssh-key.ps1" "$dir/unattend/lab-ssh-key.ps1" && return 0
+  [ -f "$dir/unattend.iso" ] && cmp -s "$key.pub" "$dir/unattend/authorized_keys" && cmp -s "$test_lab_dir/win11/lab-ssh-key.ps1" "$dir/unattend/lab-ssh-key.ps1" && return 0
   put_key_on_disc
   make_unattend_iso
   note "the unattend disc now holds $key.pub; if ssh is refused, run lab-ssh-key.ps1 from it inside Windows (.agents/guides/test-lab.md)"
