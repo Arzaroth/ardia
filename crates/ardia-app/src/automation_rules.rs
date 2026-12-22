@@ -37,6 +37,8 @@ const SNAPSHOT_FRESH_FOR: Duration = Duration::from_millis(500);
 
 type Stamp = Option<(SystemTime, u64)>;
 
+const UNREAD: Stamp = Some((SystemTime::UNIX_EPOCH, u64::MAX));
+
 #[derive(Clone, Default)]
 struct Loaded {
     hooks_path: PathBuf,
@@ -49,9 +51,16 @@ struct Loaded {
     refreshed_at: Option<Instant>,
     generation: u64,
     folders_stale: bool,
+    decisions_outdated: bool,
 }
 
 impl Loaded {
+    fn settle_decisions(&mut self) {
+        if std::mem::take(&mut self.decisions_outdated) {
+            crate::control_decide::cancel_all();
+        }
+    }
+
     fn sources(&self) -> (bool, PathBuf, Stamp, Stamp) {
         (
             self.read,
@@ -165,6 +174,7 @@ fn commit_refresh(
     }
     copy.folders_stale = current.folders_stale || changed;
     copy.generation = generation + 1;
+    copy.settle_decisions();
     *current = copy;
 }
 
@@ -227,9 +237,7 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
             );
         }
         if hooks_path != loaded.hooks_path {
-            if !loaded.hooks.is_empty() {
-                crate::control_decide::cancel_all();
-            }
+            loaded.decisions_outdated |= !loaded.hooks.is_empty();
             loaded.hooks.clear();
             loaded.problems.clear();
         }
@@ -237,9 +245,7 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
         loaded.hooks_path.clone_from(&hooks_path);
         match hooks_stamp {
             None => {
-                if loaded.read && !loaded.hooks.is_empty() {
-                    crate::control_decide::cancel_all();
-                }
+                loaded.decisions_outdated |= loaded.read && !loaded.hooks.is_empty();
                 loaded.hooks.clear();
                 loaded.problems.clear();
             }
@@ -250,9 +256,7 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
                 Ok(text) => {
                     let parsed = parse_hooks_text(&text);
                     if parsed.problems.is_empty() {
-                        if loaded.read && loaded.hooks != parsed.hooks {
-                            crate::control_decide::cancel_all();
-                        }
+                        loaded.decisions_outdated |= loaded.read && loaded.hooks != parsed.hooks;
                         loaded.hooks = parsed.hooks;
                         loaded.problems.clear();
                     } else {
@@ -264,6 +268,7 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
                     }
                 }
                 Err(problem) => {
+                    loaded.hooks_stamp = UNREAD;
                     loaded.problems = vec![format!("{HOOKS_FILE} can't be read ({problem})")];
                 }
             },
@@ -353,6 +358,7 @@ impl AppCoordinator {
             let loaded = guard.get_or_insert_with(Loaded::default);
             let before = loaded.sources();
             refresh(loaded, &config, &data);
+            loaded.settle_decisions();
             loaded.generation += 1;
             let folders_stale = std::mem::take(&mut loaded.folders_stale);
             let changed = folders_stale || before != loaded.sources();
@@ -567,6 +573,7 @@ impl AppCoordinator {
             let mut guard = slot.loaded.lock();
             let loaded = guard.get_or_insert_with(Loaded::default);
             refresh(loaded, &config, &data);
+            loaded.settle_decisions();
             let offered = self.offered_rules(loaded);
             change(&mut loaded.approvals, &offered);
             loaded.generation += 1;
@@ -861,6 +868,87 @@ pub(crate) mod tests {
             slot.lock().as_ref().map(|loaded| loaded.problems.clone()),
             Some(vec!["saved meanwhile".to_owned()])
         );
+    }
+
+    #[test]
+    fn only_a_refresh_that_counts_cancels_open_decisions() {
+        use crate::control_decide::{answer, tests::open_decision};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).expect("config");
+        let write = |name: &str| {
+            let hooks = serde_json::json!({"hooks": [{"name": name, "on": "link.opening", "route": {"profile": "Work"}}]});
+            std::fs::write(config.join(HOOKS_FILE), hooks.to_string()).expect("write");
+        };
+        let slot = Mutex::new(None);
+        write("old");
+        refresh_detached(&slot, &config, dir.path());
+        let started = slot.lock().clone().expect("loaded");
+        write("a newer one");
+        if let Some(loaded) = slot.lock().as_mut() {
+            refresh(loaded, &config, dir.path());
+            loaded.settle_decisions();
+            loaded.generation += 1;
+        }
+        let (kept, outdated) = (open_decision(9401), open_decision(9402));
+        commit_refresh(&slot, reread(started, &config, dir.path()));
+        assert!(
+            answer(
+                9401,
+                &serde_json::json!({"decide": kept.id, "answer": null})
+            )
+            .is_ok(),
+            "a dropped refresh cancels nothing"
+        );
+        write("the newest of all");
+        refresh_detached(&slot, &config, dir.path());
+        assert!(
+            answer(
+                9402,
+                &serde_json::json!({"decide": outdated.id, "answer": null})
+            )
+            .is_err(),
+            "changed hooks still cancel what the old ones were asked"
+        );
+        for connection in [9401, 9402] {
+            crate::control_events::closed(connection);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_load_as_soon_as_their_file_can_be_read_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).expect("config");
+        let file = config.join(HOOKS_FILE);
+        std::fs::write(
+            &file,
+            r#"{"hooks": [{"name": "Work", "on": "link.opening", "route": {"profile": "Work"}}]}"#,
+        )
+        .expect("write");
+        let mut loaded = Loaded::default();
+        for (mode, readable) in [(0o000, false), (0o600, true)] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).expect("mode");
+            let readable = readable || std::fs::read(&file).is_ok();
+            refresh(&mut loaded, &config, dir.path());
+            assert_eq!(loaded.hooks.len(), usize::from(readable), "{mode:o}");
+            assert_eq!(loaded.problems.is_empty(), readable, "{mode:o}");
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        loaded.hooks_stamp = UNREAD;
+        refresh(&mut loaded, &config, dir.path());
+        assert_eq!(loaded.hooks.len(), 1, "the last good hooks stay");
+        std::fs::remove_file(&file).expect("remove");
+        refresh(&mut loaded, &config, dir.path());
+        assert!(
+            loaded.hooks.is_empty(),
+            "a file that is gone takes them along"
+        );
+        assert!(loaded.problems.is_empty());
     }
 
     #[test]
