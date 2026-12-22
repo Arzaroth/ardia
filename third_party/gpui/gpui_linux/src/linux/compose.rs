@@ -35,9 +35,9 @@ impl Compose {
         let spawned = thread::Builder::new()
             .name("compose-table".into())
             .spawn(move || {
-                let mut known = UserFiles::read(&user_file_paths(|name| env::var_os(name)));
+                let mut known = UserFile::first_of(&user_file_paths(|name| env::var_os(name)));
                 let changed = || {
-                    let now = UserFiles::read(&user_file_paths(|name| env::var_os(name)));
+                    let now = UserFile::first_of(&user_file_paths(|name| env::var_os(name)));
                     let changed = now.may_differ_from(&known);
                     known = now;
                     changed
@@ -142,23 +142,44 @@ fn user_file_paths(variable: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> 
     .collect()
 }
 
-struct UserFiles(Vec<Option<Vec<u8>>>);
+#[derive(PartialEq)]
+struct UserFile(Option<(PathBuf, Option<Vec<u8>>)>);
 
-impl UserFiles {
-    fn read(paths: &[PathBuf]) -> Self {
-        Self(paths.iter().map(|path| fs::read(path).ok()).collect())
+impl UserFile {
+    fn first_of(paths: &[PathBuf]) -> Self {
+        Self(paths.iter().find_map(|path| {
+            let text = if fs::metadata(path).ok()?.is_file() {
+                Some(fs::read(path).ok()?)
+            } else {
+                None
+            };
+            Some((path.clone(), text))
+        }))
     }
 
     fn may_differ_from(&self, earlier: &Self) -> bool {
-        self.0 != earlier.0 || self.0.iter().flatten().any(|text| includes_user_file(text))
+        self != earlier
+            || match &self.0 {
+                None => false,
+                Some((_, None)) => true,
+                Some((_, Some(text))) => includes_user_file(text),
+            }
     }
 }
 
 fn includes_user_file(text: &[u8]) -> bool {
     text.split(|byte| *byte == b'\n').any(|line| {
-        let holds = |part: &[u8]| line.windows(part.len()).any(|window| window == part);
-        holds(b"include") && !holds(b"\"%L\"") && !holds(b"\"%S/")
+        line.windows(b"include".len())
+            .any(|word| word == b"include")
+            && !includes_system_file(line)
     })
+}
+
+fn includes_system_file(line: &[u8]) -> bool {
+    line.trim_ascii_start()
+        .strip_prefix(b"include")
+        .map(<[u8]>::trim_ascii_start)
+        .is_some_and(|path| path.starts_with(b"\"%L\"") || path.starts_with(b"\"%S/"))
 }
 
 #[cfg(test)]
@@ -329,14 +350,44 @@ mod tests {
 
     #[test]
     fn an_edit_or_a_file_it_includes_counts_as_a_change() {
-        let files = |text: Option<&str>| UserFiles(vec![text.map(|text| text.as_bytes().to_vec())]);
-        let plain = "include \"%L\"\n<Multi_key> <a> : \"b\"\n";
-        assert!(!files(None).may_differ_from(&files(None)));
-        assert!(!files(Some(plain)).may_differ_from(&files(Some(plain))));
-        assert!(files(Some(plain)).may_differ_from(&files(None)));
-        assert!(files(None).may_differ_from(&files(Some(plain))));
-        assert!(files(Some("<Multi_key> <a> : \"c\"\n")).may_differ_from(&files(Some(plain))));
-        let nested = "include \"%H/.more\"\n";
-        assert!(files(Some(nested)).may_differ_from(&files(Some(nested))));
+        let file = |text: Option<&str>| {
+            UserFile(text.map(|text| ("/a".into(), Some(text.as_bytes().to_vec()))))
+        };
+        let plain = "include \"%L\"\n include  \"%S/fi/Compose\"\n<Multi_key> <a> : \"b\"\n";
+        assert!(!file(None).may_differ_from(&file(None)));
+        assert!(!file(Some(plain)).may_differ_from(&file(Some(plain))));
+        assert!(file(Some(plain)).may_differ_from(&file(None)));
+        assert!(file(None).may_differ_from(&file(Some(plain))));
+        assert!(file(Some("<Multi_key> <a> : \"c\"\n")).may_differ_from(&file(Some(plain))));
+        for nested in [
+            "include \"%H/.more\"\n",
+            "include \"%H/.more\" # not \"%L\"\n",
+            "\u{feff}include \"/more\"\n",
+        ] {
+            assert!(
+                file(Some(nested)).may_differ_from(&file(Some(nested))),
+                "{nested}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_file_the_library_picks_is_looked_at() {
+        let folder = env::temp_dir().join(format!("ardia-compose-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let paths = ["missing", "picked", "unused"].map(|name| folder.join(name));
+        fs::write(&paths[1], "one").unwrap();
+        fs::write(&paths[2], "one").unwrap();
+        let before = UserFile::first_of(&paths);
+        fs::write(&paths[2], "two").unwrap();
+        assert!(!UserFile::first_of(&paths).may_differ_from(&before));
+        fs::write(&paths[1], "two").unwrap();
+        assert!(UserFile::first_of(&paths).may_differ_from(&before));
+        fs::remove_file(&paths[1]).unwrap();
+        fs::create_dir(&paths[1]).unwrap();
+        let not_a_file = UserFile::first_of(&paths);
+        assert!(not_a_file.0 == Some((paths[1].clone(), None)));
+        assert!(UserFile::first_of(&paths).may_differ_from(&not_a_file));
+        fs::remove_dir_all(&folder).unwrap();
     }
 }
