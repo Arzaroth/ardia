@@ -146,7 +146,7 @@
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",
-      "issue": 13138,
+      "issue": 13805,
       "reason": "Frame-targeted executeJavaScript falls through to tab.op executeJavaScript which is not wired in DispatchDesktopTabOp"
     },
     "tab.noteInShownSlot": {
@@ -424,7 +424,7 @@
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",
-      "issue": 13138,
+      "issue": 13805,
       "reason": "Frame-targeted executeJavaScript falls through to tab.op executeJavaScript which is not wired in DispatchDesktopTabOp"
     },
     "tab.nativeView": {
