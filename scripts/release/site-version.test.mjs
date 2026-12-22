@@ -139,12 +139,13 @@ test("site builds pick each platform's latest published assets, skipping pending
 
 test("site builds link the newest published stable Android APK, never a draft, a nightly or a missing upload", (t) => {
   const { cwd, run, site } = checkout(t);
-  writeFileSync(join(cwd, "gh"), '#!/bin/sh\nprintf "%s" "$RELEASE"\n', { mode: 0o755 });
+  writeFileSync(join(cwd, "gh"), '#!/bin/sh\n[ "$1 $2 $4" = "api --paginate --jq" ] || exit 1\nprintf "%s" "$RELEASES" | jq -c "$5"\n', { mode: 0o755 });
   mkdirSync(join(cwd, "apps/site/src/content/release-notes"), { recursive: true });
   const data = join(cwd, "apps/site/src/data/release.json");
   const android = (version, { draft = false, state = "uploaded", name = `Ardia-${version}.apk` } = {}) =>
-    JSON.stringify({ tag_name: `android-v${version}`, draft, assets: [{ name, state }] });
+    ({ tag_name: `android-v${version}`, draft, assets: [{ name, state }] });
   const skipped = [
+    { ...android("1.3.0"), tag_name: "v1.3.0" },
     android("1.2.0", { draft: true }),
     android("1.1.3", { state: "starter" }),
     android("1.1.2", { name: "Ardia-1.1.2.apk.sha256" }),
@@ -159,9 +160,10 @@ test("site builds link the newest published stable Android APK, never a draft, a
   ]) {
     writeFileSync(data, JSON.stringify({ ...site(), android: current }));
     const result = spawnSync(process.execPath, [script, "--published"], {
-      cwd, encoding: "utf8", env: { PATH: `${cwd}:${process.env.PATH}`, RELEASE: releases.join("\n") },
+      cwd, encoding: "utf8", env: { PATH: `${cwd}:${process.env.PATH}`, RELEASES: JSON.stringify(releases) },
     });
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
     assert.equal(site().android, expected);
   }
   assert.equal(site().version, "0.2.9");
@@ -207,5 +209,6 @@ test("publishing an Android release, and no other, deploys only the site from ma
   const [job, ...others] = Object.values(jobs);
   assert.deepEqual(others, []);
   assert.equal(job.if, "startsWith(github.event.release.tag_name, 'android-v')");
+  assert.deepEqual(job.permissions, { actions: "write" });
   assert.deepEqual(job.steps.map((step) => step.run), ["gh workflow run deploy.yml --ref main -f service=site"]);
 });
