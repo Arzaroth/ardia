@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import test from "node:test";
-import { ciStatus, writeJson, fixture } from "./ci-status-fixtures.mjs";
+import { ciStatus, writeJson, fixture, until } from "./ci-status-fixtures.mjs";
 
 test("readers queued behind other watched runs wait for their turn instead of giving up", async (t) => {
   const { env, dir } = fixture(t);
@@ -41,7 +41,7 @@ test("a run is read from the cache, and an older one is fetched once it's watche
   const done = run(["--run", "123", "--wait", "--deadline", "30"]);
   assert.equal(done.status, 1, "a run that didn't succeed ends the wait with 1");
   assert.match(done.stdout, /run 123 failure/);
-  assert.ok(calls().some((line) => line.endsWith("actions/runs/123")));
+  assert.ok(calls().some((line) => line.endsWith("actions/runs/123 -i")));
 });
 
 test("a wait gives up with 124 at its deadline, and an unreachable GitHub answers 2", (t) => {
@@ -52,4 +52,18 @@ test("a wait gives up with 124 at its deadline, and an unreachable GitHub answer
   const failed = down.run(["7"], { FAKE_GH_DOWN: "1", FAKE_GH_DOWN_MESSAGE: "dial tcp: connection refused" });
   assert.equal(failed.status, 2);
   assert.match(failed.stderr, /no fresh answer for #7 \(graphql: dial tcp: connection refused; runs: dial tcp: connection refused/);
+});
+
+test("a finished run is forgotten once it was read, so the poller stops asking for it", async (t) => {
+  const { env, dir, run, calls } = fixture(t);
+  const old = (id, status, conclusion) => writeJson(join(dir, `run-${id}.json`), { id, path: ".github/workflows/agent-check.yml", status, conclusion, display_title: "old" });
+  old(123, "completed", "success");
+  old(456, "in_progress", null);
+  assert.equal(run(["--run", "123", "--wait", "--deadline", "30"]).status, 0);
+  const asked = (id) => calls().filter((line) => line.endsWith(`actions/runs/${id} -i`)).length;
+  const before = asked(123);
+  const reader = spawn(ciStatus, ["--run", "456", "--wait", "--deadline", "60"], { env, stdio: "ignore" });
+  t.after(() => reader.kill("SIGKILL"));
+  await until(() => asked(456) >= 8, 50_000, "the poller to ask eight more times");
+  assert.ok(asked(123) - before <= 1, `the finished run was asked for ${asked(123) - before} more times`);
 });
