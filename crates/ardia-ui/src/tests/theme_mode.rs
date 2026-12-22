@@ -459,15 +459,16 @@ fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_wi
                 .all(|appearance| *appearance == gpui::BackdropAppearance::Light),
         "Settings popovers pin their NSVisualEffectView appearance to light: {popover_appearances:?}"
     );
-    let containers = if crate::popovers::tab_menu_extras::TAB_CONTAINERS {
-        "the data of its containers will be deleted"
+    use crate::settings::DeletedData;
+    let shared = if crate::popovers::tab_menu_extras::TAB_CONTAINERS {
+        DeletedData::OnlyContainers
     } else {
-        "its browsing data stays on this computer"
+        DeletedData::Nothing
     };
-    for (profile, shares, said) in [
-        ("default", false, "its browsing data stays on this computer"),
-        ("work", false, "will be removed."),
-        ("work", true, containers),
+    for (profile, shares, deleted) in [
+        ("default", false, DeletedData::Nothing),
+        ("work", false, DeletedData::Everything),
+        ("work", true, shared),
     ] {
         if shares {
             let work = host.store().snapshot().profile_order[1].clone();
@@ -483,6 +484,16 @@ fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_wi
             });
             cx.run_until_parked();
         }
+        let questions = || -> Vec<_> {
+            let calls = host.calls().into_iter();
+            calls
+                .filter_map(|call| match call {
+                    crate::mock::HostCall::Confirm { question, .. } => Some(question.message),
+                    _ => None,
+                })
+                .collect()
+        };
+        let before = questions().len();
         handle.with_view(cx, |view, window, cx| {
             view.profile = view
                 .state
@@ -497,11 +508,9 @@ fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_wi
             );
         });
         cx.run_until_parked();
-        assert!(
-            host.calls().iter().any(|call| matches!(
-                call,
-                crate::mock::HostCall::Confirm { question, .. } if question.message.contains(said)
-            )),
+        assert_eq!(
+            questions()[before..],
+            [crate::settings::delete_profile_question("", deleted).message],
             "Settings asks about {profile} even when only an Incognito window is open"
         );
     }

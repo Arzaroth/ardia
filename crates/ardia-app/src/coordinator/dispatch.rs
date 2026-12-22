@@ -466,10 +466,9 @@ impl Intent {
             ),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
-                let Some(owner) = state.profiles.get(profile) else {
+                let Some(note) = state.data_to_delete_with(profile) else {
                     return Intent::None;
                 };
-                let note = owner.data_to_delete(state.engine_profile(profile));
                 let containers = note
                     .containers
                     .iter()

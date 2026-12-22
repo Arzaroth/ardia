@@ -74,6 +74,7 @@ struct FolderUse {
     orphaned: Vec<(String, EngineProfileId)>,
     others: Vec<(String, Option<EngineProfileId>)>,
     has_containers: bool,
+    said_to_stay: bool,
 }
 
 impl FolderUse {
@@ -87,12 +88,13 @@ impl FolderUse {
                 .find(|(folder, _)| same(folder, &self.name))
                 .cloned(),
         };
-        let shared = self.others.iter().any(|(folder, engine)| {
+        let in_use = self.others.iter().any(|(folder, engine)| {
             same(folder, &self.name)
                 || owner
                     .as_ref()
                     .is_some_and(|(owned, id)| *engine == Some(*id) || same(folder, owned))
         });
+        let shared = in_use || self.said_to_stay;
         ProfileFolder {
             deletes: DeletedData::decide(
                 Platform::current(),
@@ -119,6 +121,7 @@ impl AppCoordinator {
         FolderUse {
             name,
             has_containers,
+            said_to_stay: false,
             data: self
                 .engine()
                 .and_then(|engine| data_folder(engine.as_ref())),
@@ -238,15 +241,15 @@ impl AppCoordinator {
             containers,
         } = deleted;
         let state = self.store().snapshot();
-        let folder = self
-            .folder_use(
-                &state,
-                chromium_profile_folder(&note.data),
-                engine,
-                !note.containers.is_empty(),
-                state.profiles.keys(),
-            )
-            .compare_on_disk();
+        let mut folder = self.folder_use(
+            &state,
+            chromium_profile_folder(&note.data),
+            engine,
+            !note.containers.is_empty(),
+            state.profiles.keys(),
+        );
+        folder.said_to_stay = !note.whole_folder;
+        let folder = folder.compare_on_disk();
         let whole = folder.deletes == DeletedData::Everything;
         let mut removals = Vec::new();
         match folder.current_engine {

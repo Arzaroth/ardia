@@ -388,6 +388,39 @@ fn a_new_profile_with_a_noted_folder_keeps_its_data_and_containers_at_the_next_l
 }
 
 #[test]
+fn shared_data_we_said_stays_is_kept_after_its_last_user_moves_away() {
+    let _scope = ControlScope::isolated();
+    let move_work_away = || Action::ShareProfileData {
+        profile: ProfileId::new("work"),
+        with: ProfileId::default_profile(),
+    };
+    for before_the_next_launch in [false, true] {
+        let computer = Computer::new(true);
+        if before_the_next_launch {
+            let store = computer.open();
+            for action in [Action::DeleteProfile { profile: side() }, move_work_away()] {
+                store.dispatch(action).unwrap();
+            }
+            assert!(store.flush(WAIT));
+        }
+        let life = Life::of(FOREVER);
+        let run = computer.launch(&life);
+        if !before_the_next_launch {
+            run.delete();
+            run.app.dispatch_action(move_work_away()).unwrap();
+        }
+        run.live(&computer, &life);
+        assert!(!run.toasts().iter().any(|told| told.contains("“side”")));
+        run.die();
+        assert!(computer.path("Chromium/Profile work").exists());
+        assert_eq!(computer.containers_left() == 0, TAB_CONTAINERS);
+        let saved = computer.saved();
+        assert_eq!(saved.engine_profile(&ProfileId::new("work")), "");
+        assert!(saved.persisted.data_to_delete.is_empty());
+    }
+}
+
+#[test]
 fn a_noted_folder_with_an_at_sign_is_asked_for_by_its_whole_name() {
     let _scope = ControlScope::isolated();
     let (mail, home) = (ProfileId::new("mail@home"), ProfileId::new("home"));

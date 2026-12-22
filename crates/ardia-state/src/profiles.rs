@@ -143,22 +143,16 @@ pub struct ProfileDataToDelete {
         serialize_with = "json::serialize_true",
         deserialize_with = "json::true_flag"
     )]
+    pub whole_folder: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "json::is_false",
+        serialize_with = "json::serialize_true",
+        deserialize_with = "json::true_flag"
+    )]
     pub chromium_done: bool,
     #[serde(flatten)]
     pub extra: Fields,
-}
-
-impl Profile {
-    pub fn data_to_delete(&self, data: String) -> ProfileDataToDelete {
-        ProfileDataToDelete {
-            profile: self.id.clone(),
-            data,
-            name: self.name.clone(),
-            containers: self.containers.iter().map(|c| c.id.clone()).collect(),
-            chromium_done: false,
-            extra: Fields::new(),
-        }
-    }
 }
 
 impl ProfileDataToDelete {
