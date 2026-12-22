@@ -13,7 +13,7 @@ const HELP = `Give a release the CI machines first. Every tool reads one switch 
 scripts/agent/run waits here before it starts a CI run. ARDIA_CI_LANE=release lets a release's own runs through.
 The switch is lane.json on the ci-lane branch of origin. When it can't be read, nothing waits.`;
 const BRANCH = "refs/heads/ci-lane";
-const COPY = "refs/ardia/ci-lane";
+const WITHOUT_A_TRACE = ["--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap="];
 const POLL_MS = 60_000;
 const LONGEST_MINUTES = 240;
 
@@ -28,11 +28,12 @@ export function readLane(git) {
   const listed = git(["ls-remote", "--exit-code", "origin", BRANCH]);
   if (listed.status === 2) return { mode: "normal" };
   if (listed.status !== 0) return { mode: "normal", unread: listed.stderr };
-  git(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", `+${BRANCH}:${COPY}`]);
+  git(["fetch", ...WITHOUT_A_TRACE, "origin", BRANCH]);
   const shown = git(["show", `${listed.stdout.split(/\s/)[0]}:lane.json`]);
   try {
     const { mode, reason, until } = JSON.parse(shown.stdout);
-    if (mode === "release" && Number.isFinite(Date.parse(until))) return { mode, reason: String(reason).replace(/[^\x20-\x7e]/g, " ").slice(0, 120), until };
+    const why = typeof reason === "string" ? reason.replace(/[^\x20-\x7e]/g, " ").trim().slice(0, 120) : "";
+    if (mode === "release" && why && Number.isFinite(Date.parse(until))) return { mode, reason: why, until };
     return { mode: "normal" };
   } catch {
     return { mode: "normal", unread: shown.stderr || "lane.json isn't readable" };

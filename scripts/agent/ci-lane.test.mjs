@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,6 +36,37 @@ test("a release set in one clone holds another until it is given back, without t
   assert.deepEqual(lines, ["CI is held for a release until 2026-12-22T04:30:00.000Z", "release until 2026-12-22T04:30:00.000Z: nightly 2", "normal"]);
 });
 
+test("reading the switch changes nothing in the repository, from a worktree either", async (t) => {
+  const { root, here } = clone(t);
+  const must = (cwd, ...args) => {
+    const done = gitIn(cwd)(args);
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout;
+  };
+  for (const message of ["one", "two", "three"]) must(here, "commit", "-q", "--allow-empty", "-m", message);
+  must(here, "push", "-q", "origin", "HEAD:refs/heads/main");
+  must(root, "clone", "-q", "-b", "main", `file://${join(root, "origin.git")}`, "whole");
+  const whole = join(root, "whole");
+  const worktree = join(root, "worktree");
+  must(whole, "worktree", "add", "-q", "--detach", worktree);
+  const state = () => [whole, worktree].map((dir) => ({
+    refs: must(dir, "for-each-ref"),
+    head: must(dir, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"),
+    config: must(dir, "config", "--local", "--list"),
+    shallow: must(dir, "rev-parse", "--is-shallow-repository"),
+    commits: must(dir, "rev-list", "--count", "HEAD"),
+    changes: must(dir, "status", "--porcelain"),
+    lastFetch: existsSync(must(dir, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD")),
+  }));
+  writeLane(gitIn(here), { mode: "release", reason: "nightly 2", until: new Date(START + 60_000).toISOString() });
+  const before = state();
+  assert.equal(before[0].shallow, "false");
+  for (const dir of [whole, worktree]) {
+    assert.equal(readLane(gitIn(dir)).reason, "nightly 2");
+    assert.deepEqual(state(), before);
+  }
+});
+
 test("a waiting run starts when the machines are given back, and at the end time when nobody gives them back", async (t) => {
   const { here, there } = clone(t);
   const until = new Date(START + 10 * 60_000).toISOString();
@@ -60,7 +91,7 @@ test("a switch that is missing, broken, unreachable or set too far ahead holds n
   const { root, here, there } = clone(t);
   const never = { now: () => START, sleep: () => assert.fail("waited"), log: () => {} };
   await waitForLane(gitIn(there), never);
-  for (const lane of [{ mode: "release" }, { mode: "release", until: "soon" }, { mode: "release", until: "2027-12-22T03:00:00Z" }, { mode: "release", until: "2026-12-22T02:59:00Z" }, null, "release"]) {
+  for (const lane of [{ mode: "release" }, { mode: "release", until: "2026-12-22T03:30:00Z" }, { mode: "release", reason: " ", until: "2026-12-22T03:30:00Z" }, { mode: "release", until: "soon" }, { mode: "release", reason: "x", until: "2027-12-22T03:00:00Z" }, { mode: "release", reason: "x", until: "2026-12-22T02:59:00Z" }, null, "release"]) {
     writeLane(gitIn(here), lane ?? { mode: undefined });
     await waitForLane(gitIn(there), never);
   }
