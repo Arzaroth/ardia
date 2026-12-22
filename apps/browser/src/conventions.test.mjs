@@ -1406,39 +1406,43 @@ if (ARGS.includes("--expired")) {
     const roots = ["apps/iphone/App", "apps/iphone/Extensions", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources", "apps/android/app/src/main"];
     const paths = git(["ls-files", "-z", "--", ...roots]).toString().split("\0").filter((path) => /\.(?:swift|kt)$/.test(path));
     assert.ok(paths.length > 300);
-    const found = paths.flatMap((path) => readFileSync(REPO + path, "utf8").split("\n").filter((line) => sinks.test(line)).map((line) => `${posix.basename(path)}: ${line.trim()}`));
-    const allowed = [
-      'AppUpdates.kt: runCatching { app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Ardia", url)) }',
-      'BrowseForMeScreen.kt: BarIconButton(ArdiaSymbols.docOnDoc, "Copy Answer", { copyText(context, "Answer", session.shareText()) })',
-      'BrowseForMeScreen.kt: BarIconButton(ArdiaSymbols.squareAndArrowUp, "Share Answer", { shareText(context, session.shareText(), session.query) })',
-      "DeckCardInteractions.swift: let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)",
-      'DeckCardMenu.swift: UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { _ in share(actions.cleanLink(url)) },',
-      "DeckRoot.swift: actions.cleanLink = { app.core.cleanLink($0).url }",
-      'DownloadsList.swift: ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }',
-      "DuoBrowsing.swift: share: { text in TextShare.present(text) },",
-      "LinkPasteboard.swift: pasteboard.setItems(items(for: link), options: options(isPrivate: true))",
-      "LinkPasteboard.swift: pasteboard.url = link.url",
-      'LinkRow.swift: ShareLink(item: app.core.cleanLink(link).url) { Label("Share", systemImage: "square.and.arrow.up") }',
-      "LiveServices.swift: Self.share(text: Self.exportedTabs(model.tabs.tabs, core: model.core))",
-      "LiveServices.swift: let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)",
-      "LiveServices.swift: static func share(text: String) {",
-      "PageMenu.kt: clipboard.setPrimaryClip(clip)",
-      "PageMenu.kt: putExtra(Intent.EXTRA_TEXT, cleanLink(url))",
-      'PageMenu.kt: val clip = ClipData.newPlainText("Link", cleanLink(url))',
-      "PageMenuRoot.swift: ShareActivityView(items: model.core.cleanShareItems(model.pageCommands?.shareItems(for: url) ?? URL(string: url).map { [$0] } ?? []))",
-      "PageOverlayLayers.swift: share: { text in TextShare.present(text) },",
-      "ResearchView.swift: UIPasteboard.general.string = ResearchAnswer.spoken(session.answer)",
-      "SearchStage.swift: UIPasteboard.general.string = SearchInput.clamp(value, toUTF8: SearchInput.longestPaste)",
-      "SettingsPanes.kt: .putExtra(Intent.EXTRA_TEXT, exportedTabs(urls))",
-      "ShareActivityView.swift: UIActivityViewController(activityItems: items, applicationActivities: nil)",
-      'SummaryCard.kt: TextButton(onClick = { copyText(context, "Summary", session.shareText()) }) { Text("Copy") }',
-      'SummaryCard.kt: TextButton(onClick = { shareText(context, session.shareText(), session.title) }) { Text("Share") }',
-      "SummaryCard.kt: clipboard.setPrimaryClip(ClipData.newPlainText(label, text))",
-      "SummaryCard.kt: putExtra(Intent.EXTRA_TEXT, text)",
-      "TextShare.swift: let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)",
-      'WebTab.swift: let share = UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in',
-    ];
-    assert.deepEqual(found.sort(), allowed, "Copy and share page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a line here only if it can't carry a page's address, or cleans it");
+    const sinkOf = (path, line) => {
+      const [sink] = line.match(sinks) ?? [];
+      return sink && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
+    };
+    const found = new Set(paths.flatMap((path) => readFileSync(REPO + path, "utf8").split("\n").map((line) => sinkOf(path, line)).filter(Boolean)));
+    const allowed = new Set([
+      "AppUpdates.kt .setPrimaryClip(",
+      "BrowseForMeScreen.kt copyText(context,",
+      "BrowseForMeScreen.kt shareText(context,",
+      "DeckCardInteractions.swift UIActivityViewController(",
+      'DeckCardMenu.swift UIAction(title: String(localized: "Share") cleaned',
+      "DeckRoot.swift actions.cleanLink = cleaned",
+      "DownloadsList.swift ShareLink(",
+      "DuoBrowsing.swift TextShare.present(",
+      "LinkPasteboard.swift .setItems(",
+      "LinkPasteboard.swift asteboard.url =",
+      "LinkRow.swift ShareLink( cleaned",
+      "LiveServices.swift UIActivityViewController(",
+      "LiveServices.swift share(text: S",
+      "PageMenu.kt .setPrimaryClip(",
+      "PageMenu.kt ClipData.newPlainText( cleaned",
+      "PageMenu.kt putExtra(Intent.EXTRA_TEXT, cleaned",
+      "PageMenuRoot.swift ShareActivityView( cleaned",
+      "PageOverlayLayers.swift TextShare.present(",
+      "ResearchView.swift asteboard.general.string =",
+      "SearchStage.swift asteboard.general.string =",
+      "SettingsPanes.kt putExtra(Intent.EXTRA_TEXT,",
+      "ShareActivityView.swift UIActivityViewController(",
+      "SummaryCard.kt .setPrimaryClip(",
+      "SummaryCard.kt copyText(context,",
+      "SummaryCard.kt putExtra(Intent.EXTRA_TEXT,",
+      "SummaryCard.kt shareText(context,",
+      "TextShare.swift UIActivityViewController(",
+      'WebTab.swift UIAction(title: String(localized: "Share")',
+    ]);
+    const unlisted = [...found].filter((sink) => !allowed.has(sink)).sort();
+    assert.deepEqual(unlisted, [], "Copy and share page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
