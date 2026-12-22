@@ -1123,8 +1123,8 @@ fn suggest(
         row.clone()
     } else if let Some(best) = ranked
         .iter()
-        .find(|b| !b.c.fresh || (options.switch_to_open_tab && can_lead(b)))
-        .filter(|b| guessed.is_none() && options.website_first && can_lead(b))
+        .find(|b| can_lead(b) && (!b.c.fresh || options.switch_to_open_tab))
+        .filter(|_| guessed.is_none() && options.website_first)
     {
         let best_tab = best.tab.filter(|_| options.switch_to_open_tab);
         match tab_leads.filter(|t| best_tab.is_none() && t.m >= best.m) {

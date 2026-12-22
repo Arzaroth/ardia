@@ -24,6 +24,10 @@ fn page(url: impl Into<String>, title: &'static str, visits: u32, days_ago: i64)
 }
 
 fn listed(pages: &[Page]) -> Vec<Suggestion> {
+    listed_with(pages, false)
+}
+
+fn listed_with(pages: &[Page], website_first: bool) -> Vec<Suggestion> {
     let rows = pages.iter().map(|page| PageRow {
         url: &page.url,
         title: page.title,
@@ -35,8 +39,8 @@ fn listed(pages: &[Page]) -> Vec<Suggestion> {
     let engines = built_in_engines();
     let remote = SUGGESTED.map(str::to_owned);
     let mut options = SuggestOptions::new(&engines[0], NOW);
-    options.website_first = false;
-    options.prevent_inline = true;
+    options.website_first = website_first;
+    options.prevent_inline = !website_first;
     options.remote = &remote;
     build_suggestions("atlas", &index, &[], &options).items
 }
@@ -78,23 +82,48 @@ fn a_page_used_this_week_leads_old_pages_with_more_visits_wherever_they_match() 
 }
 
 #[test]
+fn enter_still_opens_the_page_that_matches_well_when_a_weaker_match_is_used_more() {
+    let strong = "https://docs.example.com/atlas/";
+    let pages = [
+        page(strong, "Atlas guide", 14, 120),
+        page(WANTED, "Team atlas", 6, 5),
+    ];
+    let rows = listed_with(&pages, true);
+    assert_eq!(rows[0].url(), Some(strong), "{rows:?}");
+    assert_eq!(page_urls(&rows), [strong, WANTED]);
+}
+
+#[test]
 fn more_visits_or_a_later_visit_never_lower_a_page() {
     let visits = [1, 2, 5, 9, 10, 11, 40, 1_000, u32::MAX];
     let ages = [0, 1, 4, 5, 14, 15, 31, 32, 90, 91, 365, 366, 5_000];
-    let first = |better: Page, worse: Page| {
-        let rows = listed(&[better, worse]);
+    let first = |pages: [Page; 2]| {
+        let rows = listed(&pages);
         page_urls(&rows).first().map(|url| (*url).to_owned())
     };
     let better = "https://better.example.com/";
     let worse = "https://worse.example.com/";
     for (at, &many) in visits.iter().enumerate() {
+        for &few in &visits[..at] {
+            for &age in &ages {
+                let lead = first([
+                    page(worse, "The atlas guide", few, age),
+                    page(better, "The atlas guide", many, age),
+                ]);
+                assert_eq!(
+                    lead.as_deref(),
+                    Some(better),
+                    "{many} over {few}, {age} days ago"
+                );
+            }
+        }
         for &few in &visits[..=at] {
             for (late_at, &late) in ages.iter().enumerate() {
                 for &early in &ages[late_at..] {
-                    let lead = first(
+                    let lead = first([
                         page(better, "The atlas guide", many, late),
                         page(worse, "The atlas guide", few, early),
-                    );
+                    ]);
                     assert_eq!(
                         lead.as_deref(),
                         Some(better),
