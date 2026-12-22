@@ -13,7 +13,7 @@ export const appBuildSql = (field: "crash_images" | "freeze_images") =>
   `lower(JSONExtractString(arrayFirst(i -> JSONExtractString(i, 'name') = 'Ardia', JSONExtractArrayRaw(LogAttributes['${field}'])), 'uuid'))`;
 
 export const versionsOfBuilds = (rows: unknown[][]): BuildVersions =>
-  new Map(rows.map(([build, version]): [string, string] => [String(build), String(version)]).filter(([build, version]) => UUID.test(build) && VERSION.test(version)));
+  new Map(rows.map(([build, version]): [string, string] => [String(build), String(version)]).filter(([build, version]) => UUID.test(build) && VERSION.test(version)).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 export function crashedVersionSql(builds: BuildVersions): string {
   if (!builds.size) return CRASHED_VERSION_SQL;

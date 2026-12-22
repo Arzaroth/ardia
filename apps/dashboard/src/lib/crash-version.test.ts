@@ -11,6 +11,12 @@ test("a crash counts for the version its build ID belongs to, and for its label 
   assert.match(sql, /= 'Ardia'/, "an engine's build ID is shared by several versions");
 });
 
+test("the same builds make the same query in any order, so a cached answer is found again", () => {
+  const rows = [[BUILD, "0.2.52-nightly.5"], [BUILD.replace("a", "b"), "0.2.52"], [BUILD.replace("a", "0"), "0.2.51"]];
+  const [there, back] = [rows, [...rows].reverse()].map((order) => crashedVersionSql(versionsOfBuilds(order)));
+  assert.equal(there, back);
+});
+
 test("only build IDs and versions ever reach the query", () => {
   const rows = [[BUILD, "0.2.52' OR 1"], ["x'); DROP", "0.2.52"], ["", "0.2.52"], [BUILD.toUpperCase(), "0.2.52"], [null, null], []];
   assert.equal(versionsOfBuilds(rows).size, 0);
