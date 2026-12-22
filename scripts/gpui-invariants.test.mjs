@@ -374,7 +374,9 @@ test("Linux hands a window move to the window manager only after a held drag pas
   const waylandClient = production(read(`${linux}/linux/wayland/client.rs`));
   assert.match(waylandClient, /state\.fast_move_gate\.pressed\(/);
   assert.match(waylandClient, /if button == MouseButton::Left && button_state == wl_pointer::ButtonState::Released\s*\{\s*state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;\s*\}\s*if state\.mouse_focused_window\.is_none\(\)/, "a left release disarms the gate even over a native view");
-  assert.match(waylandClient, /wl_pointer::Event::Leave \{ \.\. \} => \{[\s\S]{0,200}?state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;/, "leaving the surface drops a pending move");
+  assert.match(waylandClient, /wl_pointer::Event::Leave \{ \.\. \} => \{\s*drop\(state\);\s*this\.pointer_left\(\);\s*\}/);
+  const pointerLeft = block(waylandClient, /fn pointer_left\(&self\) \{([\s\S]*?)\n    \}/, "WaylandClientStatePtr::pointer_left");
+  assert.match(pointerLeft, /state\.fast_move_gate\.released\(\);\s*state\.fast_move_press = None;/, "leaving the surface, or losing the seat's pointer, drops a pending move");
   assert.match(read("crates/ardia-ui/src/sidebar/header/press_to_drag.rs"), /super::move_window_after_drag\(window\);/, "PressToDrag starts its move only after its own drag, so it must not be gated a second time in another coordinate space");
   assert.doesNotMatch(read("crates/ardia-ui/src/sidebar/header/press_to_drag.rs"), /move_window_natively/);
   const x11Held = block(x11, /fn start_held_window_move\(&self\) \{([\s\S]*?)\n    \}/, "X11Window::start_held_window_move");
@@ -5738,4 +5740,14 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   const gpuiImages = quoted(gpui.split("const IMAGE_DRAG_TYPES")[1]?.split("];")[0] ?? "");
   const engineImages = matches(engineTypes, /@"([^"]+)"/g);
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
+});
+
+test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => {
+  const callers = [...rust("crates")].filter((path) => /"ac_search_suggest"/.test(production(read(path))));
+  assert.deepEqual(callers, [`${app}/ntp_extras.rs`], "one function talks to the engine's suggestion service");
+  assert.match(production(read(callers[0])), /pub fn fetch_search_suggestions\(\s*&self,\s*profile: &ProfileId,\s*request: SuggestRequest,/);
+  const type = production(read("crates/ardia-omnibox/src/suggest_request.rs"));
+  assert.match(type, /pub struct SuggestRequest\(String\);/, "the address stays private to the module that checks it");
+  assert.doesNotMatch(type, /pub(?:\([^)]*\))?\s+fn new\b|impl\s+(?:From|FromStr|TryFrom|Deserialize)/, "nothing outside the module builds one from an address");
+  assert.doesNotMatch(type, /\bDeserialize\b/);
 });
