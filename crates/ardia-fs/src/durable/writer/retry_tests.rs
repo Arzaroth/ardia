@@ -163,3 +163,33 @@ fn a_quit_says_when_a_slow_write_still_runs_and_waits_for_it_while_it_can() {
     drop(held);
     assert_eq!(quit.join().unwrap(), Ended::Saved);
 }
+
+static HAS_SPACE: Mutex<bool> = Mutex::new(false);
+
+#[test]
+fn a_quit_tries_every_refused_file_at_once_without_waiting() {
+    let writer = Writer::new(|_, _, _| {
+        if *HAS_SPACE.lock().unwrap() {
+            Ok(())
+        } else {
+            full()
+        }
+    });
+    let path = PathBuf::from("quitting/held.json");
+    writer.submit(path.clone(), Arc::from(&b"{}"[..]), Options::PLAIN);
+    while !lock(&writer.inner)
+        .entries
+        .get(&path)
+        .is_some_and(|entry| entry.retry_at.is_some())
+    {
+        std::thread::yield_now();
+    }
+    lock(&writer.inner).entries.get_mut(&path).unwrap().retry_at = Some(Instant::now() + HOUR);
+    *HAS_SPACE.lock().unwrap() = true;
+    writer.try_now();
+    let give_up = Instant::now() + Duration::from_secs(30);
+    while writer.is_pending(&path) {
+        assert!(Instant::now() < give_up, "nothing tried the refused file");
+        std::thread::yield_now();
+    }
+}

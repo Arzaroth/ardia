@@ -164,6 +164,7 @@ fn persist_and_stop_by(
     done: &std::sync::mpsc::SyncSender<bool>,
 ) {
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    ardia_fs::durable::try_now();
     let store = coordinator.store().clone();
     let (stored_tx, stored_rx) = std::sync::mpsc::sync_channel(1);
     let carried = crate::counted::carried();

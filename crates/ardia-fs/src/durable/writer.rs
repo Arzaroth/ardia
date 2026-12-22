@@ -285,6 +285,13 @@ impl Writer {
         self.flush_owed(Instant::now() + timeout, &|owed| owed == path, None)
     }
 
+    pub(crate) fn try_now(&self) {
+        for entry in lock(&self.inner).entries.values_mut() {
+            entry.retry_at = None;
+        }
+        self.inner.wake.notify_all();
+    }
+
     pub(crate) fn end_folder_by(&self, folder: &Path, deadline: Instant) -> Ended {
         let inside = |path: &Path| path.starts_with(folder);
         self.flush_owed(deadline, &inside, Some(REFUSALS_BEFORE_QUIT));
@@ -402,6 +409,10 @@ pub fn restore_later(path: PathBuf, bytes: Vec<u8>, options: Options, unless_val
 
 pub fn is_pending(path: &Path) -> bool {
     global().is_pending(path)
+}
+
+pub fn try_now() {
+    global().try_now()
 }
 
 pub fn end_folder_by(folder: &Path, deadline: Instant) -> Ended {
