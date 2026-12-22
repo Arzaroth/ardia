@@ -370,4 +370,13 @@ fn a_sign_out_takes_the_start_off_the_launch_guards_count_until_it_is_cancelled(
     let counted = || std::fs::read_to_string(&starts).ok();
     wait_until("the count isn't back", || counted().is_some());
     assert_eq!(counted().unwrap(), "2\n");
+
+    assert!(store.close_files_by(Instant::now() + GIVE_UP));
+    app.sign_out.asked();
+    super::tell_the_launch_guard(&app);
+    assert_eq!(
+        counted().unwrap(),
+        "2\n",
+        "a late worker wrote after the end"
+    );
 }

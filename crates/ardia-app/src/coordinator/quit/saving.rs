@@ -119,7 +119,12 @@ fn tell_the_launch_guard(app: &AppCoordinator) {
     let Some(folder) = app.config.data_dir.as_deref() else {
         return;
     };
-    if let Err(problem) = app.sign_out.note_the_latest(&DataDir::new(folder)) {
+    let noted = app.store.write_fenced(|| {
+        app.sign_out
+            .note_the_latest(&DataDir::new(folder))
+            .map_err(std::io::Error::other)
+    });
+    if let Err(problem) = noted {
         log::warn!("couldn't tell the launch guard about the sign-out: {problem}");
     }
 }
