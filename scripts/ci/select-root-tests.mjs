@@ -5,9 +5,26 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
-import { skipExpected } from "./test-skips.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
+const RUN_BY_ANOTHER_WORKFLOW = [
+  /^needs [\w, -]+ \(the Linux workflow installs them\)$/,
+  /^runs only as root$/,
+  /^root never hands over$/,
+  /^requires cargo, rustc, git, tar, zstd and python3$/,
+  /^needs the history back to [0-9a-f]+ \(fetch-depth: 0\)$/,
+  /^needs clang with its profile runtime and llvm-profdata$/,
+  /^needs Clang and llvm-profdata$/,
+  /^needs lsof and (?:flock|lockf|a user who can be refused)$/,
+  /^needs origin\/main$/,
+];
+const RUN_BY_NO_JOB_YET = [
+  /^no v\* tags in this clone$/,
+  /^needs cargo and this workspace's dependencies already fetched$/,
+  /^pnpm isn't installed$/,
+  /^needs lld-link$/,
+];
 const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SMALL_SUBSET_FILE_LIMIT = 20;
 const HEAVY_WEIGHT_THRESHOLD = 150;
@@ -369,6 +386,10 @@ export function partitionFiles(files, totalShards, penalty = 0) {
   return buckets;
 }
 
+export function skipExpected(reason, platform = process.platform) {
+  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+}
+
 function runTestFile(file) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -387,7 +408,7 @@ function runTestFile(file) {
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     child.on("close", (code, signal) => {
       const output = Buffer.concat(chunks).toString("utf8");
-      const skips = existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
       rmSync(reports, { recursive: true, force: true });
       const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason)) : [];
       resolve({
@@ -420,7 +441,7 @@ async function runPool(files, concurrency) {
         if (outcome.output) process.stderr.write(outcome.output.endsWith("\n") ? outcome.output : `${outcome.output}\n`);
       }
       for (const { name, reason } of outcome.skips) console.log(`  SKIP ${name}: ${reason || "no reason given"}`);
-      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, or list the reason in scripts/ci/test-skips.mjs`);
+      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, or list the reason in scripts/ci/select-root-tests.mjs`);
     }
   });
   await Promise.all(workers);
