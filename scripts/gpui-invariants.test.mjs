@@ -238,6 +238,13 @@ test("a Windows draw that renders or presents no frame never reports it as shown
   assert.doesNotMatch(withoutComments(read(composition)), /\.map\(\|\(\)\| true\)/, `${composition}: a composed draw passes the base draw's result through`);
 });
 
+test("a Wayland frame sent to a lost device isn't shown, and a recovered device waits for no callback of the lost one (#13871)", () => {
+  const window = "third_party/gpui/gpui_linux/src/linux/wayland/window.rs";
+  const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
+  assert.match(draw, /renderer\.recover\(&raw_window\) \{\s*Ok\(\(\)\) => \{\s*self\.0\.frame_callbacks\.borrow_mut\(\)\.forget\(\);/, `${window}: recovering the device forgets the callbacks its lost frames requested`);
+  assert.match(draw, /let drew = present_frame\([\s\S]*?\n        \);\s*if renderer\.device_lost\(\) \{\s*state\.redraw_requested = true;\s*self\.0\.frame_loop\.set\(FrameLoop::RescheduleRequested\);\s*return false;\s*\}/, `${window}: a frame the device lost isn't presented, and its retry doesn't wait for the compositor`);
+});
+
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
@@ -395,11 +402,11 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "control_ops/tab_fork.rs": 2,
     "control_ops/windows/private.rs": 1,
     "coordinator/closing.rs": 3,
-    "download_watch.rs": 1,
     "events_pump.rs": 2,
     "extension_window_requests.rs": 1,
     "import_run/session_tabs.rs": 1,
     "ipc.rs": 1,
+    "little_downloads.rs": 1,
     "live/mod.rs": 1,
     "live/oauth.rs": 1,
     "menu_bridge/commands.rs": 4,
@@ -1639,6 +1646,21 @@ test("a page-started or adopted-popup WebKit navigation waits for the content-ru
   }
 });
 
+test("sidebar_part never wraps a folding group container", () => {
+  const offenders = [];
+  for (const path of rust(ui)) {
+    const code = maskLiterals(production(read(path)));
+    for (const call of code.matchAll(/\bsidebar_part\s*\(/g)) {
+      const args = expressionAt(code, call.index + call[0].length - 1);
+      if (/\b(?:GroupBlock|group_block|live_folder_block|stack_block|CompletedFold|CompletingRow)\b/.test(args)) {
+        const line = code.slice(0, call.index).split("\n").length;
+        offenders.push(`${path}:${line}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], "sidebar_part caches fixed row bounds and isolates request_animation_frame from the sidebar pane");
+});
+
 test("a WebKit notification worker page loads only behind the content-rules gate and answers WebKit once", () => {
   const worker = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/worker.rs")));
   const hold = functionBody(worker, "hold_worker_window");
@@ -1994,6 +2016,122 @@ test("state_download forwards Chromium's last interrupt reason to the failure al
   const convert = functions.find(({ name }) => name === "state_download");
   assert.ok(convert);
   assert.match(convert.body, /\bfailure_reason:\s*download_failure_reason\(\s*state,\s*item\.error\.as_deref\(\)\s*,?\s*\)/);
+});
+
+const engineServiceArguments = () => {
+  const sources = files("engine/chromium/src/chrome/browser/ardia", (path) => /\.(?:cc|h)$/.test(path)).map((path) => withoutComments(read(path)));
+  const bodyAt = (code, start) => code.slice(start, code.indexOf("\n}", start));
+  const helpers = new Map();
+  for (const code of sources) {
+    for (const { 1: name, index } of code.matchAll(/\b(\w+)\((?:const )?(?:ardia::)?(?:Args)?Call& call\b[^;{]*\{/g)) {
+      helpers.set(name, `${helpers.get(name) ?? ""}${bodyAt(code, index)}`);
+    }
+  }
+  const namesIn = (body, seen = new Set()) => {
+    const names = Array.from(body.matchAll(/(?:\bcall\.\w+|\bFind\w*)\(\s*"(\w+)"/g), (found) => found[1]);
+    for (const [helper, code] of helpers) {
+      if (seen.has(helper) || !new RegExp(`\\b${helper}\\(\\*?call\\b`).test(body)) continue;
+      seen.add(helper);
+      names.push(...namesIn(code, seen));
+    }
+    return names;
+  };
+  const everyCall = Array.from(read("engine/chromium/src/chrome/browser/ardia/ac_engine.cc").matchAll(/\bargs_\.Find\w+\("(\w+)"\)/g), (found) => found[1]);
+  const services = new Map();
+  for (const code of sources) {
+    for (const { 1: name, index } of code.matchAll(/^AC_(?:PROFILE|ARGS)_CALL\((\w+)/gm)) {
+      services.set(name, new Set([...everyCall, ...namesIn(bodyAt(code, index))]));
+    }
+  }
+  return services;
+};
+
+const objectNames = (code, from) => {
+  const names = [];
+  let depth = 0;
+  for (let at = code.indexOf("{", from); at < code.length; at++) {
+    if (code[at] === '"') {
+      const text = /^"((?:\\[\s\S]|[^"\\])*)"(\s*:(?!:))?/.exec(code.slice(at));
+      if (depth === 1 && text[2]) names.push(text[1]);
+      at += text[1].length + 1;
+    } else if ("{[(".includes(code[at])) depth++;
+    else if ("}])".includes(code[at]) && --depth === 0) return names;
+  }
+  return names;
+};
+
+const sentServiceArguments = (code) => Array.from(code.matchAll(/"(ac_\w+)",\s*(?:&\w+,\s*)?(&?json!\(\{|args\b)/g), (found) => {
+  if (found[2] !== "args") return { service: found[1], names: objectNames(code, found.index + found[0].length - 1) };
+  const start = code.lastIndexOf("fn ", found.index);
+  const before = code.slice(start, found.index);
+  const setting = Array.from(before.matchAll(/\blet (?:mut )?args\b[^;]*;/g)).at(-1);
+  if (!setting?.[0].includes("json!({")) return null;
+  const names = Array.from(setting[0].matchAll(/json!\(\{/g), (object) => objectNames(setting[0], object.index));
+  const later = Array.from(before.matchAll(/\bargs\["(\w+)"\]\s*=/g), (set) => set[1]);
+  return { service: found[1], names: [...new Set([...names.flat(), ...later])] };
+}).filter(Boolean);
+
+test("every argument written at an engine service call is one the engine reads", () => {
+  const services = engineServiceArguments();
+  let compared = 0;
+  const unread = files("crates", (path) => path.endsWith(".rs") && !/(?:^|\/)(?:mock|proofs|benches)(?:\/|\.rs$)|_?tests\.rs$/.test(path)).flatMap((path) =>
+    sentServiceArguments(production(read(path))).flatMap(({ service, names }) => {
+      if (!services.has(service)) return [`${path}: ${service} isn't in the engine sources`];
+      compared++;
+      return names.filter((name) => !services.get(service).has(name)).map((name) => `${path}: ${service} never reads ${name}`);
+    }));
+  assert.ok(compared > 60, `only ${compared} calls were compared`);
+  assert.deepEqual(unread, []);
+});
+
+test("the app and the engine use the same names for every address and card field", () => {
+  const engine = "engine/chromium/src/chrome/browser/ardia";
+  const names = (code, pattern) => new Set(Array.from(code.matchAll(pattern), (found) => found[1]));
+  const body = (path, start) => {
+    const code = withoutComments(read(path));
+    const at = code.indexOf(start);
+    assert.ok(at >= 0, `${path} has no ${start}`);
+    return code.slice(at, code.indexOf("\n}", at));
+  };
+  const reads = /\b(?:Find\w+|IntArg)\((?:\*dict, )?"(\w+)"\)/g;
+  const fields = names(body(`${engine}/ac_autofill_internal.h`, "kAddressFields[]"), /\{"(\w+)",/g);
+  const sent = (path, start) => {
+    const code = body(path, start);
+    return new Set([...objectNames(code, code.indexOf("json!({")), ...names(code, /\b(?:input|entry)\["(\w+)"\]\s*=/g)]);
+  };
+  const address = sent("crates/ardia-ui/src/settings/data.rs", "pub fn address_input(");
+  const readsOfAddress = names(body(`${engine}/ac_autofill_edit.cc`, "AC_PROFILE_CALL(ac_autofill_save_address)"), reads);
+  readsOfAddress.delete("address");
+  assert.ok(fields.size > 5 && address.size > 5);
+  assert.deepEqual([...address].sort(), [...new Set([...fields, ...readsOfAddress])].sort(), "an address field without its twin would be erased or ignored");
+  const card = sent("crates/ardia-ui/src/settings/data.rs", "pub fn card_input(");
+  const readsOfCard = names(body(`${engine}/ac_autofill_edit.cc`, "AC_PROFILE_CALL(ac_autofill_save_card"), reads);
+  readsOfCard.delete("card");
+  assert.ok(card.size > 3);
+  assert.deepEqual([...card].sort(), [...readsOfCard].sort());
+  const webkitCard = objectNames(withoutComments(read("crates/ardia-app/src/webkit/autofill/save.rs")).match(/let fields = json!\([\s\S]*?\);/)[0], 0);
+  assert.deepEqual(webkitCard.filter((name) => !readsOfCard.has(name)), []);
+  const importer = "crates/ardia-import-readers/src/lib.rs";
+  const importedAddress = names(body(importer, "impl ImportedAddress {"), /\("(\w+)", &self\.\w+\)/g);
+  assert.deepEqual([...importedAddress].sort(), [...fields].sort());
+  const importedCard = sent(importer, "pub fn autofill_wire(");
+  const readsOfImportedCard = names(body(`${engine}/ac_autofill_import.cc`, "std::optional<autofill::CreditCard> ToCard("), /\b(?:dict->FindString|IntArg)\((?:\*dict, )?"(\w+)"\)/g);
+  assert.ok(importedCard.size > 3);
+  const wire = body(importer, "pub fn autofill_wire(");
+  assert.deepEqual(objectNames(wire, wire.lastIndexOf("json!({")).filter((name) => !engineServiceArguments().get("ac_autofill_import").has(name)), []);
+  assert.deepEqual([...importedCard].filter((name) => !readsOfImportedCard.has(name)), []);
+});
+
+test("the argument check sees names in objects, later assignments and engine helpers", () => {
+  assert.deepEqual(sentServiceArguments('fn a() { let mut args = json!({ "origin": x, "deep": { "inner": 1 } }); args["extra"] = y; call("ac_a", args); }'),
+    [{ service: "ac_a", names: ["origin", "deep", "extra"] }]);
+  assert.deepEqual(sentServiceArguments('fn b() { call("ac_b", json!({ "say": "a: \\"b\\"", "list": [1] })) }'), [{ service: "ac_b", names: ["say", "list"] }]);
+  assert.deepEqual(sentServiceArguments('fn c() { let args = match tab { Some(tab) => json!({ "path": p, "tabId": tab }), None => json!({ "path": p }) }; call("ac_c", args); }'),
+    [{ service: "ac_c", names: ["path", "tabId"] }]);
+  const services = engineServiceArguments();
+  assert.ok(services.get("ac_passwords_update").has("newPassword"));
+  assert.ok(!services.get("ac_passwords_update").has("password"));
+  assert.ok(services.get("ac_passwords_add").has("password"));
 });
 
 const faviconLinks = "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js";
@@ -5126,6 +5264,7 @@ test("only a worker asks a folder watcher whether it is live, because the answer
     assert.ok(body, `SyncFolderWatch::${name} exists`);
     assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
   }
+  assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
 });
 
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {

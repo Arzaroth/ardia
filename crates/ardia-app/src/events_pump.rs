@@ -533,6 +533,7 @@ impl AppCoordinator {
             self.note_typed_redirect_event(&event);
             self.note_resize_ack_event(&event);
             crate::pointer_hold::forget_ended(&event);
+            let event = self.keep_stopped_address(event);
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
@@ -1591,8 +1592,8 @@ impl AppCoordinator {
             | EngineEvent::AutofillSuggestionsShown { .. }
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::Responsive { .. } => {}
-            EngineEvent::NavigationBecameDownload { tab, .. } => {
-                self.close_little_page_that_became_download(tab);
+            EngineEvent::NavigationBecameDownload { tab, url } => {
+                self.little_page_became_download(tab, url);
             }
             EngineEvent::LoadFailed { tab, .. } => self.show_toolbar_over_load_error(tab),
             EngineEvent::DocumentCommitted { tab: page } => {
