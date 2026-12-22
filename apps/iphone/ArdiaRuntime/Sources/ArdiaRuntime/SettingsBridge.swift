@@ -31,8 +31,10 @@ nonisolated enum SettingsBridge {
         value = .text(theme)
       default: continue
       }
-      if entry.isExplicit || (try? settings.set(key: entry.key, value: value)) != nil {
+      if entry.isExplicit {
         defaults.removeObject(forKey: name)
+      } else {
+        _ = try? settings.set(key: entry.key, value: value)
       }
     }
   }

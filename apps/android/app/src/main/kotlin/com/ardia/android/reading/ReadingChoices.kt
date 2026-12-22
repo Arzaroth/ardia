@@ -59,8 +59,11 @@ class ReadingChoices(private val store: CoreStore, private val preferences: Shar
     init {
         val old = preferences.all
         fun carry(name: String, key: SettingKey, value: SettingValue?) {
-            if (!store.isExplicit(key) && value != null) store.set(key, value)
-            if (name in old && store.isExplicit(key)) preferences.edit().remove(name).apply()
+            if (store.isExplicit(key)) {
+                if (name in old) preferences.edit().remove(name).apply()
+            } else if (value != null) {
+                store.set(key, value)
+            }
         }
         carry(SUMMARIES, SettingKey.PAGE_SUMMARIES, SettingValue.Bool(old[SUMMARIES] as? Boolean ?: false))
         carry(READER_STEP, SettingKey.READER_SIZE_STEP, (old[READER_STEP] as? Number)?.let { SettingValue.Number(it.toDouble()) })

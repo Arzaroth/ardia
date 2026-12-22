@@ -79,6 +79,8 @@ class ReaderLookTest {
         assertTrue(choices.summariesOn.value)
         assertTrue(store.isExplicit(SettingKey.PAGE_SUMMARIES))
         assertEquals(SummaryWriterChoice.ChatGPT, choices.writer.value)
+        assertEquals(setOf("enabled", "provider", "readerStep", "readerTheme"), local.all.keys)
+        ReadingChoices(store, local)
         assertEquals(setOf("provider"), local.all.keys)
         val watch = launch(start = CoroutineStart.UNDISPATCHED) { choices.followSettings {} }
         try {
