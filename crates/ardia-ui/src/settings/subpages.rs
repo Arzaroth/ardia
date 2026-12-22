@@ -1836,6 +1836,12 @@ pub fn close_sheet(
     cx.notify();
 }
 
+fn typed_address(view: &SettingsWindowView, cx: &gpui::App) -> Vec<String> {
+    (0..data::ADDRESS_FIELDS.len())
+        .map(|index| field_text(view, index, cx))
+        .collect()
+}
+
 pub(crate) fn field_text(
     view: &SettingsWindowView,
     index: usize,
@@ -2037,9 +2043,7 @@ fn save_sheet(
         Some(Sheet::Address {
             saved, busy: false, ..
         }) => {
-            let values: Vec<String> = (0..data::ADDRESS_FIELDS.len())
-                .map(|index| field_text(view, index, cx))
-                .collect();
+            let values = typed_address(view, cx);
             if values.iter().all(|v| v.trim().is_empty()) {
                 return;
             }
@@ -2048,24 +2052,32 @@ fn save_sheet(
                 *busy = true;
                 *error = None;
             }
+            view.sub.reveal_ticket += 1;
+            let ticket = view.sub.reveal_ticket;
             let reply = view
                 .host
                 .settings_call(SettingsCall::SaveAddress { profile, address });
             cx.spawn_in(window, async move |this, cx| {
                 let result = reply.await;
                 let _ = this.update_in(cx, |view, window, cx| {
-                    let Some(Sheet::Address { busy, error, .. }) = view.sub.sheet.as_mut() else {
+                    if view.sub.reveal_ticket != ticket {
+                        return;
+                    }
+                    let unchanged = typed_address(view, cx) == values;
+                    let answer = result.ok().and_then(Result::ok);
+                    if answer.is_some() && unchanged {
+                        return close_sheet(view, window, cx);
+                    }
+                    let Some(Sheet::Address { saved, busy, error }) = view.sub.sheet.as_mut()
+                    else {
                         return;
                     };
-                    if !std::mem::take(busy) {
-                        return;
+                    *busy = false;
+                    match answer.as_ref().and_then(|answer| answer["id"].as_str()) {
+                        Some(id) => saved.get_or_insert_default().id = id.to_owned(),
+                        None => *error = Some(crate::i18n::t(NOT_CONFIRMED).to_owned()),
                     }
-                    if matches!(result, Ok(Ok(_))) {
-                        close_sheet(view, window, cx);
-                    } else {
-                        *error = Some(crate::i18n::t(NOT_CONFIRMED).to_owned());
-                        cx.notify();
-                    }
+                    cx.notify();
                 });
             })
             .detach();
