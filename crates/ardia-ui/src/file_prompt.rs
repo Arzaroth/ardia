@@ -18,6 +18,12 @@ pub async fn picked_path<E: Display>(
     single_path(answer.await)
 }
 
+pub async fn picked_paths<E: Display>(
+    answer: impl Future<Output = Result<anyhow::Result<Option<Vec<PathBuf>>>, E>>,
+) -> Result<Vec<PathBuf>, String> {
+    all_paths(answer.await)
+}
+
 pub async fn picked_new_path<E: Display>(
     answer: impl Future<Output = Result<anyhow::Result<Option<PathBuf>>, E>>,
 ) -> Result<Option<PathBuf>, String> {
@@ -37,13 +43,18 @@ fn new_path<E: Display>(
 fn single_path<E: Display>(
     answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, E>,
 ) -> Result<Option<PathBuf>, String> {
+    match <[PathBuf; 1]>::try_from(all_paths(answer)?) {
+        Ok([path]) => Ok(Some(path)),
+        Err(paths) if paths.is_empty() => Ok(None),
+        Err(paths) => Err(format!("returned {} paths instead of one", paths.len())),
+    }
+}
+
+fn all_paths<E: Display>(
+    answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, E>,
+) -> Result<Vec<PathBuf>, String> {
     match answer {
-        Ok(Ok(None)) => Ok(None),
-        Ok(Ok(Some(paths))) => match <[PathBuf; 1]>::try_from(paths) {
-            Ok([path]) => Ok(Some(path)),
-            Err(paths) if paths.is_empty() => Ok(None),
-            Err(paths) => Err(format!("returned {} paths instead of one", paths.len())),
-        },
+        Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
         Ok(Err(error)) => Err(format!("failed: {error:#}")),
         Err(error) => Err(format!("closed without an answer: {error}")),
     }
@@ -51,7 +62,7 @@ fn single_path<E: Display>(
 
 #[cfg(test)]
 mod tests {
-    use super::{chosen_path, new_path, picked_new_path, single_path};
+    use super::{all_paths, chosen_path, new_path, picked_new_path, single_path};
     use futures::executor::block_on;
     use std::path::PathBuf;
 
@@ -88,6 +99,17 @@ mod tests {
             PathBuf::from("other.html"),
         ])));
         assert_eq!(chosen(answer), None);
+    }
+
+    #[test]
+    fn picking_several_files_keeps_them_all_in_order() {
+        let paths = vec![PathBuf::from("b.html"), PathBuf::from("a.html")];
+        assert_eq!(all_paths::<&str>(Ok(Ok(Some(paths.clone())))), Ok(paths));
+        assert_eq!(all_paths::<&str>(Ok(Ok(None))), Ok(Vec::new()));
+        assert_eq!(
+            all_paths::<&str>(Err("canceled")),
+            Err("closed without an answer: canceled".to_owned())
+        );
     }
 
     #[test]

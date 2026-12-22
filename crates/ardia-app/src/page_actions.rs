@@ -363,7 +363,6 @@ impl AppCoordinator {
     }
 
     pub fn choose_files_to_open(&self, window: Option<WindowId>) -> Result<(), String> {
-        let engine = self.engine().ok_or("there's no engine")?;
         let state = self.store.snapshot();
         let window = window.or_else(|| focused_window(&state));
         let private = window
@@ -372,23 +371,7 @@ impl AppCoordinator {
             .is_some_and(|shown| {
                 shown.kind == WindowKind::Incognito || shown.profile_id.is_incognito()
             });
-        let parent = window
-            .as_ref()
-            .filter(|_| self.config.hosts_native_windows)
-            .and_then(|id| self.engine_window(id));
-        let reply = engine.choose_files_to_open(parent);
-        let me = self.weak();
-        self.spawn(async move {
-            match reply.await {
-                Ok(paths) => {
-                    if let Some(me) = me.upgrade() {
-                        me.open_chosen_files(window.as_ref(), private, paths);
-                    }
-                }
-                Err(problem) => log::debug!("the open panel didn't answer: {problem}"),
-            }
-        });
-        Ok(())
+        self.ask_for_files_to_open(window, private)
     }
 
     fn files_window(&self, requested: Option<&WindowId>, private: bool) -> Option<WindowId> {

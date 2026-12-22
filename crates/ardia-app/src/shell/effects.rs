@@ -124,6 +124,24 @@ impl Shell {
                         });
                 }
             }
+            ShellEffect::ChooseFilesToOpen { window, private } => {
+                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: None,
+                });
+                let coordinator = self.coordinator.clone();
+                self.coordinator
+                    .spawn_under(crate::counted::token(), async move {
+                        match ardia_ui::file_prompt::picked_paths(paths).await {
+                            Ok(paths) => {
+                                coordinator.open_chosen_files(window.as_ref(), private, paths);
+                            }
+                            Err(problem) => log::error!("the files to open picker {problem}"),
+                        }
+                    });
+            }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
