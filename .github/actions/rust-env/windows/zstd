@@ -42,7 +42,8 @@ drain_after() {
 
 tar_extract_args=(-xOf -)
 tar_probe_args=(-tqf)
-if "$native_tar" --version 2>/dev/null | grep -q "GNU tar"; then
+tar_version=$("$native_tar" --version 2>/dev/null || true)
+if [[ $tar_version == *"GNU tar"* ]]; then
   tar_extract_args=(--wildcards -xOf -)
   tar_probe_args=(--wildcards --occurrence=1 -tf)
 fi

@@ -52,7 +52,7 @@ robocopy_dir() {
   src_win=$(cygpath -w "$1")
   dst_win=$(cygpath -w "$2")
   mkdir -p "$2"
-  MSYS_NO_PATHCONV=1 robocopy.exe "$src_win" "$dst_win" /E /MT:8 /COPY:DAT /DCOPY:DAT /NFL /NDL /NJH /NJS /NP /R:2 /W:1 >/dev/null || rc=$?
+  MSYS_NO_PATHCONV=1 robocopy.exe "$src_win" "$dst_win" /E /IS /IT /MT:8 /COPY:DAT /DCOPY:DAT /NFL /NDL /NJH /NJS /NP /R:2 /W:1 >/dev/null || rc=$?
   (( rc < 8 ))
 }
 
@@ -127,7 +127,23 @@ elif [[ $1 == unpack ]]; then
   rmdir target 2>/dev/null || true
 else
   stage=$(mktemp -d ./.cargo-cache-pack.XXXXXXXX)
-  trap 'rm -rf "$stage"' EXIT
+  pack_done=false
+  moved_srcs=()
+  moved_dests=()
+  cleanup_pack() {
+    if [[ $pack_done != true ]]; then
+      rm -f "$archive" "$archive.zst"
+      rmdir target 2>/dev/null || true
+      local i
+      for (( i = ${#moved_srcs[@]} - 1; i >= 0; i-- )); do
+        if [[ -d ${moved_srcs[$i]} ]]; then
+          restore_dir "${moved_srcs[$i]}" "${moved_dests[$i]}" || true
+        fi
+      done
+    fi
+    rm -rf "$stage"
+  }
+  trap cleanup_pack EXIT
 fi
 
 while IFS= read -r path; do
@@ -144,6 +160,8 @@ while IFS= read -r path; do
     [[ -d $dest ]] || continue
     mkdir -p "$stage/$(dirname "$path")"
     mv "$dest" "$stage/$path"
+    moved_srcs+=("$stage/$path")
+    moved_dests+=("$dest")
   elif [[ -d $stage/$path ]]; then
     restore_dir "$stage/$path" "$dest"
   fi
@@ -158,4 +176,5 @@ if [[ $1 == pack ]]; then
   else
     windows_tar --format=pax -cf "$archive" -C "$stage" .
   fi
+  pack_done=true
 fi

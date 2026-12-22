@@ -6117,6 +6117,16 @@ class WindowsArchiveTest(unittest.TestCase):
                 restore = subprocess.run(["bash", zstd_script, "-d"], stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=restore_env)
             self.assertNotEqual(restore.returncode, 0)
             self.assertFalse((workspace / ".cargo-cache-restore/ready").exists())
+            cache_text = (gpui.REPO / ".github/actions/rust-env/windows-cache.sh").read_text(encoding="utf-8")
+            self.assertIn("/E /IS /IT /MT:8", cache_text)
+            fail_zstd = bin_dir / "fail-zstd"
+            fail_zstd.write_text("#!/usr/bin/env bash\nexit 3\n")
+            fail_zstd.chmod(0o755)
+            pack_env = {**env, "ZSTD_BIN": str(fail_zstd), "WINDOWS_CACHE_ZSTD": "true"}
+            failed_pack = subprocess.run(["bash", cache_sh, "pack"], cwd=workspace, capture_output=True, text=True, env=pack_env)
+            self.assertNotEqual(failed_pack.returncode, 0)
+            self.assertEqual((workspace / "target/marker.txt").read_text(), "fallback-ok")
+            self.assertEqual(list(workspace.glob(".cargo-cache-pack.*")), [])
 
     def test_sticky_retention_covers_host_cross_and_verifier_targets_without_following_links(self):
         protected = self.put("cargo/registry/keep")
