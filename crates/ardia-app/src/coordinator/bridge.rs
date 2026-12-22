@@ -328,6 +328,7 @@ pub struct Bridge {
     pub next_visit_seq: u64,
     pub next_visit_timer_gen: u64,
     pub icons: crate::favicons::IconCache,
+    pub(crate) extension_action_icons: crate::extensions::ActionIconCache,
     pub artwork: crate::media_artwork::ArtworkCache,
     pub data_icon_themes: crate::favicons::DataIconThemes,
     pub backdrops: crate::backdrop::BackdropCache,

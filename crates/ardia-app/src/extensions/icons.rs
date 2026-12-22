@@ -49,6 +49,58 @@ pub(super) async fn parse(
     super::parse_rows(value, false, |_| None)
 }
 
+const MAX_ACTION_ICONS: usize = 128;
+
+#[derive(Default)]
+pub(crate) struct ActionIconCache {
+    by_uri: HashMap<String, (u64, Arc<gpui::Image>)>,
+    tick: u64,
+}
+
+impl ActionIconCache {
+    pub(super) fn get(&mut self, url: &str) -> Option<Arc<gpui::Image>> {
+        if !url.starts_with("data:") {
+            return None;
+        }
+        let (seen, existing) = self.by_uri.get_mut(url)?;
+        self.tick = self.tick.wrapping_add(1);
+        *seen = self.tick;
+        Some(Arc::clone(existing))
+    }
+
+    pub(super) fn insert_or_get(
+        &mut self,
+        url: &str,
+        image: Arc<gpui::Image>,
+    ) -> Arc<gpui::Image> {
+        self.insert_or_get_capped(url, image, MAX_ACTION_ICONS)
+    }
+
+    fn insert_or_get_capped(
+        &mut self,
+        url: &str,
+        image: Arc<gpui::Image>,
+        cap: usize,
+    ) -> Arc<gpui::Image> {
+        if let Some(existing) = self.get(url) {
+            return existing;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        if self.by_uri.len() >= cap
+            && let Some(oldest) = self
+                .by_uri
+                .iter()
+                .min_by_key(|(_, (seen, _))| *seen)
+                .map(|(key, _)| key.clone())
+        {
+            self.by_uri.remove(&oldest);
+        }
+        self.by_uri
+            .insert(url.to_owned(), (self.tick, Arc::clone(&image)));
+        image
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TabActions {
     states: ExtensionActionStates,
@@ -99,12 +151,30 @@ impl AppCoordinator {
                 log::debug!("{tab} has no extension action states: {problem}");
                 ExtensionActionStates::new()
             });
-        let actions = Arc::new(TabActions {
-            states,
-            icons: OnceLock::new(),
-        });
-        self.bridge.lock().runtime_mut(tab).action_states = Some(actions.clone());
-        self.prepare_action_icons(tab, &actions);
+        let icons = OnceLock::new();
+        let mut needs_decode = false;
+        let actions = {
+            let mut cached = HashMap::new();
+            let mut bridge = self.bridge.lock();
+            for (id, state) in &states {
+                if let Some(uri) = state.icon.as_deref().filter(|s| s.starts_with("data:")) {
+                    if let Some(image) = bridge.extension_action_icons.get(uri) {
+                        cached.insert(id.clone(), image);
+                    } else {
+                        needs_decode = true;
+                    }
+                }
+            }
+            if !needs_decode && !cached.is_empty() {
+                let _ = icons.set(cached);
+            }
+            let actions = Arc::new(TabActions { states, icons });
+            bridge.runtime_mut(tab).action_states = Some(actions.clone());
+            actions
+        };
+        if needs_decode {
+            self.prepare_action_icons(tab, &actions);
+        }
         actions
     }
 
@@ -122,10 +192,13 @@ impl AppCoordinator {
             "ardia-action-icons",
             move || {
                 let actions = pending.upgrade()?;
-                let images = actions
+                let images: Vec<(String, String, Arc<gpui::Image>)> = actions
                     .states
                     .iter()
-                    .filter_map(|(id, state)| Some((id.clone(), image_of(state.icon.as_deref()?)?)))
+                    .filter_map(|(id, state)| {
+                        let uri = state.icon.as_deref()?;
+                        Some((id.clone(), uri.to_owned(), image_of(uri)?))
+                    })
                     .collect();
                 Some((actions, images))
             },
@@ -137,10 +210,17 @@ impl AppCoordinator {
                 return;
             };
             let Some(me) = me.upgrade() else { return };
-            let changed = actions.publish(
-                me.bridge.lock().runtime(&tab).action_states.as_ref(),
-                images,
-            );
+            let changed = {
+                let mut bridge = me.bridge.lock();
+                let interned: HashMap<String, Arc<gpui::Image>> = images
+                    .into_iter()
+                    .map(|(id, uri, image)| {
+                        let image = bridge.extension_action_icons.insert_or_get(&uri, image);
+                        (id, image)
+                    })
+                    .collect();
+                actions.publish(bridge.runtime(&tab).action_states.as_ref(), interned)
+            };
             if changed {
                 me.refresh_snapshots();
             }
@@ -198,5 +278,25 @@ mod tests {
         assert!(!current.publish(Some(&current), HashMap::new()));
         assert!(current.merge(&items)[0].icon.is_some());
         assert!(other.merge(&items)[0].icon.is_none());
+    }
+
+    #[test]
+    fn action_icon_cache_reuses_arc_and_evicts_least_recently_used() {
+        let mut cache = ActionIconCache::default();
+        assert!(cache.get(DOT).is_none());
+        assert!(cache.get("https://example.com/icon.png").is_none());
+        let first = cache.insert_or_get_capped(DOT, image_of(DOT).unwrap(), 2);
+        let cached = cache.get(DOT).unwrap();
+        let second = cache.insert_or_get_capped(DOT, image_of(DOT).unwrap(), 2);
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let other = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let third = format!("{other}#v2");
+        let _ = cache.insert_or_get_capped(other, image_of(other).unwrap(), 2);
+        assert!(cache.get(DOT).is_some());
+        let _ = cache.insert_or_get_capped(&third, image_of(other).unwrap(), 2);
+        assert!(cache.get(DOT).is_some());
+        assert!(cache.get(other).is_none());
     }
 }
