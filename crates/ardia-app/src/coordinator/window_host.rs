@@ -80,6 +80,16 @@ impl AppCoordinator {
         self.bridge.lock().windows.by_right(&window).cloned()
     }
 
+    pub(super) fn page_editing_text_of(&self, tab_id: &TabId) -> Option<bool> {
+        let engine_tab = self.engine_tabs.left(tab_id)?;
+        let engine = self.engine()?;
+        self.forget_gone_views();
+        let view = self.side()?.borrow().views.get(&engine_tab)?.clone();
+        engine
+            .page_view(&view, ardia_engine::PageViewQuery::IsEditingText)
+            .ok()
+    }
+
     pub fn engine_tab(&self, tab: &TabId) -> Option<EngineTabId> {
         self.bridge.lock().tabs.by_left(tab).copied()
     }
