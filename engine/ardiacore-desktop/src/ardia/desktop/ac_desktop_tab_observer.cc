@@ -1026,7 +1026,7 @@ void DesktopTabObserver::OnFindTabHelperDestroyed(find_in_page::FindTabHelper* h
 void DesktopTabObserver::OnZoomChanged(
     const zoom::ZoomController::ZoomChangedEventData& data) {
   if (data.web_contents == web_contents()) {
-    SendZoom(false);
+    SendZoom(data.can_show_bubble);
   }
 }
 

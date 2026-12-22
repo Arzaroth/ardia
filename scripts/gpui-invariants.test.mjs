@@ -635,7 +635,7 @@ test("the overflow resync names every TabInfo field and re-reads each engine val
   assert.match(chrome, /self\.info\.favicon_url = url\.clone\(\);/);
   assert.match(desktop, /entry\.info\.fullscreen = Some\(fullscreen\);/);
   assert.match(chrome, /entry\.info\.has_dev_tools = open;/);
-  assert.match(pump, /EngineEvent::ZoomChanged \{ tab, zoom \} => \{\s*self\.note_engine_zoom\(tab, zoom, crate::engine_zoom::ZoomReport::Event\);/);
+  assert.match(pump, /EngineEvent::ZoomChanged \{ tab, zoom, user \} => \{\s*self\.note_engine_zoom\(tab, zoom, crate::engine_zoom::ZoomReport::Event \{ user \}\);/);
   const reconcile = production(read(`${app}/reconcile.rs`));
   assert.match(reconcile, /ardia_state::zoom::to_send\(listed\.zoom, applied\.zoom\)/);
   assert.doesNotMatch(reconcile, /\.zoom\)\.abs\(\) > 1e-6/, "a NaN record must not stop Ardia resending its zoom");
@@ -6364,4 +6364,83 @@ test("shipped code changes the browser state from the state it read, never over 
   for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
+});
+
+export function phaselessTouchpadScrolls(text, builder) {
+  const clean = withoutComments(text).replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g, (token) => token.replace(/[^\n]/g, " "));
+  const start = clean.search(new RegExp(`\\bfn ${builder}\\(`));
+  if (start < 0) return [`no ${builder}`];
+  const open = clean.indexOf("{", start);
+  let depth = 0;
+  let close = open;
+  for (; close < clean.length; close++) {
+    if (clean[close] === "{") depth++;
+    else if (clean[close] === "}" && --depth === 0) break;
+  }
+  const body = clean.slice(start, close + 1);
+  const problems = [];
+  if (!/gesture_phase:\s*phase\.gesture/.test(body) || !/momentum_phase:\s*phase\.momentum/.test(body)) {
+    problems.push(`${builder} drops the shared phases`);
+  }
+  const lineOf = (index) => clean.slice(0, index).split("\n").length;
+  for (const match of clean.matchAll(/ScrollDelta::Pixels\(/g)) {
+    if (match.index < start || match.index > close) problems.push(`line ${lineOf(match.index)}`);
+  }
+  if (!/TouchpadPhases/.test(clean)) problems.push("no TouchpadPhases");
+  return problems;
+}
+
+const touchpadAdapters = [
+  ["third_party/gpui/gpui_windows/src/direct_manipulation.rs", "push_scroll"],
+  ["third_party/gpui/gpui_linux/src/linux/wayland/client.rs", "touchpad_scroll"],
+];
+
+test("Windows and Wayland touchpad scrolls carry the shared gesture and momentum phases", () => {
+  for (const [path, builder] of touchpadAdapters) {
+    assert.deepEqual(phaselessTouchpadScrolls(read(path), builder), [], `${path} builds a pixel scroll outside ${builder}, the TouchpadPhases builder`);
+  }  const wayland = withoutComments(read("third_party/gpui/gpui_linux/src/linux/wayland/client.rs"));
+  const stop = block(wayland, /wl_pointer::Event::AxisStop \{([\s\S]*?)\n            \}\n/, "the Wayland axis stop");
+  assert.match(stop, /\.touchpad_axes\s*\.stopped\(/, "a Wayland axis stop records which axis stopped");
+  const frame = block(wayland, /wl_pointer::Event::Frame => \{([\s\S]*?)\n            \}\n/, "the Wayland pointer frame");
+  assert.match(frame, /let all_stopped = state\.touchpad_axes\.idle\(\);/, "a Wayland frame decides rest from every axis after all of its events, so movement later in the frame keeps a diagonal swipe going");
+  assert.match(frame, /if rest\s*&& all_stopped\s*&& let Some\(phase\) = state\.touchpad\.next\(TouchpadSignal::Rest\)\s*\{\s*state\.touchpad_axes = TouchpadAxes::default\(\);\s*inputs\.push\(touchpad_scroll\(position, modifiers, still, Some\(phase\)\)\);/, "a Wayland rest feeds the builder from TouchpadSignal::Rest");
+  assert.match(frame, /finger\s*\.then\(\|\| state\.touchpad\.next\(TouchpadSignal::Move\)\)\s*\.flatten\(\);\s*inputs\.push\(touchpad_scroll\(position, modifiers, continuous, phase\)\);/, "a Wayland finger delta feeds the builder from TouchpadSignal::Move");
+  assert.match(frame, /if !finger && let Some\(phase\) = state\.touchpad\.next\(TouchpadSignal::Cancel\)/, "a Wayland switch to a wheel cancels the touchpad gesture");
+  assert.match(block(wayland, /fn reset_pointer_scroll\(&mut self\) \{([\s\S]*?)\n    \}/, "reset_pointer_scroll"), /self\.touchpad = TouchpadPhases::default\(\);/, "resetting the Wayland pointer starts the next touchpad gesture with Began");
+  const resets = [...wayland.matchAll(/state\.reset_pointer_scroll\(\);/g)];
+  assert.ok(resets.length >= 2, "cannot find the Wayland pointer resets");
+  for (const reset of resets) {
+    const before = wayland.slice(Math.max(0, reset.index - 400), reset.index);
+    assert.match(before, /state\s*\.cancel_touchpad\(\)/, `the Wayland pointer reset at line ${wayland.slice(0, reset.index).split("\n").length} cancels an open touchpad gesture first, so its window sees the stream close`);
+  }
+  const windows = withoutComments(read("third_party/gpui/gpui_windows/src/direct_manipulation.rs"));
+  assert.match(windows, /let phase = self\.touchpad\(TouchpadSignal::Move\);\s*self\.push_scroll\(point\(px\(dx\), px\(dy\)\), touch_phase, phase\);/, "a DirectManipulation content update feeds the builder from TouchpadSignal::Move");
+  assert.match(windows, /fn lift\(&self\)[\s\S]*?self\.touchpad\(TouchpadSignal::Lift\)/, "a DirectManipulation RUNNING to INERTIA change lifts the touchpad");
+  assert.match(windows, /DIRECTMANIPULATION_READY \{\s*self\.end_gesture\(TouchpadSignal::Rest\);/, "a DirectManipulation READY rests the touchpad");
+  assert.match(wayland, /fn touchpad_scroll\([\s\S]*?touch_phase: phase\.touch_phase\(\),/, "a Wayland finger scroll starts and ends its touch with its shared phase, so text fields claim it");
+});
+
+test("the touchpad phase check rejects a pixel scroll built without the shared phases", () => {
+  const phased = [
+    "fn touchpad_scroll(phase: Option<TouchpadPhase>) -> PlatformInput {",
+    "    let phases = TouchpadPhases::default();",
+    "    ScrollEvent { delta: ScrollDelta::Pixels(delta), gesture_phase: phase.gesture, momentum_phase: phase.momentum }",
+    "}",
+    "fn frame() {",
+    "    touchpad_scroll(None);",
+    "}",
+  ].join("\n");
+  assert.deepEqual(phaselessTouchpadScrolls(phased, "touchpad_scroll"), []);
+  const stray = phased.replace("    touchpad_scroll(None);", "    ScrollEvent { delta: ScrollDelta::Pixels(continuous), ..Default::default() };");
+  assert.deepEqual(phaselessTouchpadScrolls(stray, "touchpad_scroll"), ["line 6"]);
+  const dropped = phased.replace(", momentum_phase: phase.momentum", "");
+  assert.deepEqual(phaselessTouchpadScrolls(dropped, "touchpad_scroll"), ["touchpad_scroll drops the shared phases"]);
+  assert.deepEqual(phaselessTouchpadScrolls("fn frame() {}", "touchpad_scroll"), ["no touchpad_scroll"]);
+  for (const qualifier of ["unsafe ", "async ", "pub(crate) ", "const "]) {
+    const hidden = phased.replace("fn frame() {\n    touchpad_scroll(None);\n}", `${qualifier}fn raw() {\n    ScrollEvent { delta: ScrollDelta::Pixels(raw) };\n}`);
+    assert.notEqual(hidden, phased);
+    assert.deepEqual(phaselessTouchpadScrolls(hidden, "touchpad_scroll"), ["line 6"], `a ${qualifier.trim()} helper after the builder stays outside it`);
+  }
+  const literal = phased.replace("let phases = TouchpadPhases::default();", 'let phases = TouchpadPhases::default(); let brace = "}";');
+  assert.deepEqual(phaselessTouchpadScrolls(literal.replace("    touchpad_scroll(None);", "    ScrollEvent { delta: ScrollDelta::Pixels(continuous) };"), "touchpad_scroll"), ["line 6"], "a brace inside a string does not end the builder");
 });

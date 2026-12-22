@@ -1203,3 +1203,6 @@ mod tests {
 #[cfg(any(test, kani))]
 #[cfg_attr(kani, path = "swipe_tracker/proofs.rs")]
 mod proofs;
+#[cfg(any(test, kani))]
+#[cfg_attr(kani, path = "swipe_tracker/touchpad.rs")]
+pub(crate) mod touchpad;

@@ -2212,7 +2212,7 @@ impl LifecycleHarness {
                 let saw_zoom = desktop_events.iter().any(|ev| {
                     matches!(
                         ev,
-                        EngineEvent::ZoomChanged { tab, zoom }
+                        EngineEvent::ZoomChanged { tab, zoom, .. }
                             if *tab == desktop_id && (*zoom - observed_zoom).abs() <= 1e-9
                     )
                 });

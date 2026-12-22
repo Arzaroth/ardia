@@ -1486,6 +1486,7 @@ impl DesktopShared {
                     events.push(EngineEvent::ZoomChanged {
                         tab,
                         zoom: entry.info.zoom_factor,
+                        user: data.get("user").and_then(Value::as_bool).unwrap_or(false),
                     });
                 }
                 "find" => events.push(EngineEvent::FindMatches {
@@ -4036,10 +4037,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(
-            drained.last(),
-            Some(&EngineEvent::ZoomChanged { tab, zoom: 1.25 })
-        );
+        assert_eq!(drained.last(), Some(&EngineEvent::quiet_zoom(tab, 1.25)));
     }
 
     fn container_tab(

@@ -5,7 +5,7 @@ pub fn haptic(_pattern: SwipeHaptic) {}
 pub fn detent(_fallback: SwipeHaptic, _weight: DetentWeight) {}
 
 pub(crate) fn system_swipe_enabled() -> bool {
-    false
+    true
 }
 
 pub(crate) fn install_monitor() {}

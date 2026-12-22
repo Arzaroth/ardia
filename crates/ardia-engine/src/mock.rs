@@ -2065,7 +2065,7 @@ impl BrowserEngine for MockBrowserEngine {
                 TabCommand::SetZoom { factor } => {
                     let entry = state.tab(tab)?;
                     entry.info.zoom_factor = *factor;
-                    events.push(EngineEvent::ZoomChanged { tab, zoom: *factor });
+                    events.push(EngineEvent::quiet_zoom(tab, *factor));
                 }
                 TabCommand::ZoomStep { direction } => {
                     let entry = state.tab(tab)?;
@@ -2075,7 +2075,7 @@ impl BrowserEngine for MockBrowserEngine {
                         (entry.info.zoom_factor * 1.1f64.powi(*direction)).clamp(0.25, 5.0)
                     };
                     entry.info.zoom_factor = zoom;
-                    events.push(EngineEvent::ZoomChanged { tab, zoom });
+                    events.push(EngineEvent::quiet_zoom(tab, zoom));
                 }
                 TabCommand::ResolveUnresponsive { .. } => {
                     events.push(EngineEvent::Responsive { tab })

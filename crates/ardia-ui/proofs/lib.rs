@@ -57,6 +57,16 @@ mod owner;
 mod swipe_pager;
 #[path = "../src/window/swipe_tracker.rs"]
 mod swipe_tracker;
+#[path = "../../../third_party/gpui/gpui/src/touchpad_phases.rs"]
+mod touchpad_phases;
+use touchpad_phases::{TouchpadPhases, TouchpadSignal};
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn touchpad_phases_stay_well_formed() {
+    let codes: [u8; 7] = kani::any();
+    touchpad_phases::check_signals(&codes.map(touchpad_phases::signal_of));
+}
 
 extern crate self as gpui;
 #[derive(Clone, Copy, PartialEq, Eq)]

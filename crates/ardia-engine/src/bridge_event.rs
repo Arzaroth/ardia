@@ -493,6 +493,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         "zoom" => EngineEvent::ZoomChanged {
             tab,
             zoom: number(event, "zoom"),
+            user: flag(event, "user"),
         },
         "popupBlocked" => EngineEvent::PopupBlocked {
             tab,

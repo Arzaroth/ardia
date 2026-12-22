@@ -25,6 +25,8 @@ The small proof crate compiles the production modules by path. It supplies scala
 | overflow_converges_after_drain | Eight drops or drains against the production loss tracker. A successful resnapshot on the final drain must recover the latest service revision, even when a noisy drop follows a lost service change. |
 | released_page_flick | Both directions and both orders of the first update and overscroll after the begin ACK. Includes interrupted and uninterrupted releases. |
 | dropped_end | Every pair of signed byte movements followed by a new MayBegin. A dropped end must produce exactly one cancellation for a tracked gesture. |
+| touchpad_phases_stay_well_formed | Seven arbitrary touchpad signals (touch, move, lift, rest, cancel) through the shared GPUI translator that the Windows DirectManipulation and Wayland adapters feed. Gesture and momentum phases never overlap, each stream opens with Began before any Changed and closes once, and every rest or cancel leaves nothing open. `cargo test -p gpui --lib touchpad_phases` sweeps every eight-signal sequence. |
+| touchpad_swipes_come_to_rest | Four arbitrary signals with signed byte deltas and a final rest, from the translator into the swipe tracker for a begin over GPUI content. Every swipe the tracker opens closes exactly once, and none outlives the touchpad. `cargo test -p ardia-ui --lib touchpad` sweeps every five-step sequence over three deltas. |
 | list_dismissal | Four steps of activation, list presentation, folding or dismissal, including retained rows during a fade. |
 | landing_after_profile_removal | Home indices 0 through 3 and new counts 2 through 5, with cancellation or either fast release direction. |
 | profile_lift | Both axis decisions, direction changes and both terminal phases. |

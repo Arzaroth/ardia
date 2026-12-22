@@ -211,6 +211,7 @@ pub enum EngineEvent {
     ZoomChanged {
         tab: EngineTabId,
         zoom: f64,
+        user: bool,
     },
     PopupBlocked {
         tab: EngineTabId,
@@ -331,6 +332,14 @@ mod loss;
 use coalesce::CoalesceKey;
 
 impl EngineEvent {
+    pub fn quiet_zoom(tab: EngineTabId, zoom: f64) -> Self {
+        EngineEvent::ZoomChanged {
+            tab,
+            zoom,
+            user: false,
+        }
+    }
+
     pub fn tab(&self) -> Option<EngineTabId> {
         use EngineEvent::*;
         match self {

@@ -1061,8 +1061,8 @@ impl AppCoordinator {
                 muted,
             } => self.on_audio(tab, audible, muted),
             EngineEvent::SecurityChanged { tab } => self.on_security(tab),
-            EngineEvent::ZoomChanged { tab, zoom } => {
-                self.note_engine_zoom(tab, zoom, crate::engine_zoom::ZoomReport::Event);
+            EngineEvent::ZoomChanged { tab, zoom, user } => {
+                self.note_engine_zoom(tab, zoom, crate::engine_zoom::ZoomReport::Event { user });
             }
             EngineEvent::FindMatches { tab, matches } => {
                 if let Some(tab) = self.state_tab(tab) {

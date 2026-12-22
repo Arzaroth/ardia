@@ -63,6 +63,7 @@ mod tab_stop;
 #[path = "fast/taffy.rs"]
 mod taffy;
 mod text_system;
+mod touchpad_phases;
 mod util;
 mod view;
 mod window;
@@ -183,6 +184,7 @@ pub use subscription::*;
 pub use svg_renderer::*;
 pub use taffy::{AvailableSpace, LayoutId};
 pub use text_system::*;
+pub use touchpad_phases::{TouchpadAxes, TouchpadPhase, TouchpadPhases, TouchpadSignal};
 pub use util::{FutureExt, Timeout};
 pub use view::*;
 pub use window::*;

@@ -314,6 +314,23 @@ pub(crate) fn forget_tab(tab: &TabId) {
     }
 }
 
+pub fn engine_zoom_shows_bubble(state: &ardia_state::BrowserState, tab: &TabId) -> bool {
+    state.tab(tab.as_str()).is_some_and(|listed| {
+        state.focus_order.first() == Some(&listed.window_id)
+            && state.tab_is_active_or_peek(listed.window_id.as_str(), tab)
+    })
+}
+
+pub(crate) fn note_engine_user_zoom(me: &AppCoordinator, tab: TabId) {
+    if !engine_zoom_shows_bubble(&me.store().snapshot(), &tab) {
+        return;
+    }
+    if let Ok(mut queue) = user_zooms().lock() {
+        note_user_zoom(&mut queue, tab);
+    }
+    me.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+}
+
 fn take_user_zooms_from(
     queue: &mut UserZooms,
     state: &ardia_state::BrowserState,
@@ -332,6 +349,9 @@ fn take_user_zooms_from(
     });
     taken
 }
+
+#[cfg(test)]
+pub(crate) static USER_ZOOM_TESTS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 pub fn take_user_zooms(
     state: &ardia_state::BrowserState,
@@ -829,6 +849,7 @@ mod tests {
 
     #[test]
     fn a_command_wheel_over_the_inactive_split_pane_zooms_that_pane() {
+        let _queue = USER_ZOOM_TESTS.lock();
         use ardia_engine::mock::MockCall;
         use ardia_engine::{BrowserEngine, MockBrowserEngine, TabCommand};
         use ardia_state::actions::{Action, NewTab};
