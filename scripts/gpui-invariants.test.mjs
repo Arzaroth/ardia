@@ -6471,16 +6471,16 @@ const synchronousOpens = (text) => {
   const code = withoutComments(text).replace(/"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\.)'/g, (literal) => (/^"openURL:[\w:]*"$/.test(literal) ? `${literal.slice(1, -1)};` : '""'));
   const answersLater = (from) => {
     let depth = 0;
-    for (const [token] of code.slice(from).matchAll(/[[({\])};]|\bconfiguration:/g)) {
-      if (depth === 0 && token === "configuration:") return true;
+    for (const [token] of code.slice(from).matchAll(/[[({\])};]|\bconfiguration\s*:/g)) {
+      if (depth === 0 && token.startsWith("configuration")) return true;
       if ("[({".includes(token)) depth += 1;
       else if ("])}".includes(token)) depth -= 1;
       if (depth < 0 || (depth === 0 && token === ";")) return false;
     }
     return false;
   };
-  const bare = [...code.matchAll(/\bopenURL:/g)].filter((found) => !answersLater(found.index + found[0].length));
-  return bare.length + (code.match(/\.openURL\(/g)?.length ?? 0);
+  const bare = [...code.matchAll(/\bopenURL\s*:/g)].filter((found) => !answersLater(found.index + found[0].length));
+  return bare.length + (code.match(/\.openURL\s*\(/g)?.length ?? 0);
 };
 
 test("a link or file reaches Launch Services only through an open that answers later, never a bare openURL: on the GPUI thread (#8850)", () => {
@@ -6492,6 +6492,8 @@ test("a link or file reaches Launch Services only through an open that answers l
   assert.equal(synchronousOpens("sel!(openURL:configuration:completionHandler:)"), 0);
   assert.equal(synchronousOpens("[workspace openURL:[NSURL URLWithString:url] configuration:config completionHandler:done];"), 0);
   assert.equal(synchronousOpens('[workspace openURL:[NSURL URLWithString:@"myapp:configuration:value"]];'), 1);
+  assert.equal(synchronousOpens("[workspace openURL\n:url]; NSWorkspace::sharedWorkspace().openURL (&url);"), 2);
+  assert.equal(synchronousOpens("[workspace openURL : url configuration : config completionHandler : done];"), 0);
   const scanned = [...files("crates", (path) => /\.(?:rs|mm?|h)$/.test(path)), ...files("third_party/gpui", (path) => /\.(?:rs|mm?|h)$/.test(path))];
   assert.ok(scanned.length > 1000);
   assert.deepEqual(
