@@ -400,7 +400,10 @@ impl AppCoordinator {
             .map(str::to_owned)
             .collect();
         let replaced = self.forget_other_page_icon(listed);
-        if self.forget_unanswered_page_icons(&listed.profile_id, &pages, None) || replaced {
+        let unanswered = self.forget_unanswered_page_icons(&listed.profile_id, &pages, None);
+        if replaced {
+            self.refresh_favicon_windows();
+        } else if unanswered {
             self.touch(listed.window_id.clone());
             self.wake();
         }

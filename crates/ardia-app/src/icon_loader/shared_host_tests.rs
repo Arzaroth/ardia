@@ -215,6 +215,7 @@ fn a_guess_stays_until_the_rows_own_icon_has_loaded() {
 
 #[test]
 fn a_guess_is_dropped_once_the_page_reports_its_own_icon() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let world = StoredIcons::new();
     world.serve_every_app();
     let chromium = GuessingStore::knowing(&world, &APPS[..1]);
@@ -225,6 +226,13 @@ fn a_guess_is_dropped_once_the_page_reports_its_own_icon() {
     };
     let opened = world.app.dispatch_action(Action::NewTab { window, tab });
     let tab = opened.unwrap().tab.unwrap();
+    let another = Action::OpenWindow {
+        kind: ardia_state::windows::WindowKind::Main,
+        profile: None,
+        url: None,
+        frame: None,
+    };
+    let another = world.app.store.dispatch(another).unwrap().window.unwrap();
     let engine_tab = world.wait_for("the page opens", || world.app.engine_tab(&tab));
     for app in APPS {
         world.engine.emit(EngineEvent::UrlChanged {
@@ -239,6 +247,11 @@ fn a_guess_is_dropped_once_the_page_reports_its_own_icon() {
             tab: engine_tab,
             url: Some(icon_of(app)),
         });
+        let repainted = world.app.pump().repaint.contains(&another);
+        assert!(
+            repainted || app == "document",
+            "the other window, for {app}"
+        );
         world.wait_for("the tab shows the icon its page reported", || {
             shows(world.drawn_tab(&tab), app).then_some(())
         });
