@@ -146,10 +146,7 @@ fn read_snapshot<R>(
 
 fn refresh_detached(slot: &Mutex<Option<Loaded>>, config_dir: &Path, data_dir: &Path) {
     let copy = slot.lock().clone().unwrap_or_default();
-    commit_refresh(slot, reread(copy, config_dir, data_dir));
-    if let Some(loaded) = slot.lock().as_mut() {
-        save_approval_changes(loaded, &data_dir.join(APPROVALS_DOC));
-    }
+    commit_refresh(slot, reread(copy, config_dir, data_dir), data_dir);
 }
 
 fn seen(loaded: &Loaded) -> (bool, Stamp, Stamp, bool) {
@@ -172,6 +169,7 @@ fn reread(mut copy: Loaded, config_dir: &Path, data_dir: &Path) -> (Loaded, u64,
 fn commit_refresh(
     slot: &Mutex<Option<Loaded>>,
     (mut copy, generation, changed): (Loaded, u64, bool),
+    data_dir: &Path,
 ) {
     let mut guard = slot.lock();
     let current = guard.get_or_insert_with(Loaded::default);
@@ -182,6 +180,7 @@ fn commit_refresh(
     copy.folders_stale = current.folders_stale || changed;
     copy.generation = generation + 1;
     *current = copy;
+    save_approval_changes(current, &data_dir.join(APPROVALS_DOC));
 }
 
 fn stamp_of(path: &Path) -> Stamp {
@@ -789,7 +788,7 @@ pub(crate) mod tests {
         let _scope = crate::control_scope::ControlScope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         let kept = launch_action_approval("duplicateTab").expect("rule");
-        let added = launch_action_approval("toggleSidebar").expect("rule");
+        let added = launch_action_approval("bookmarkPage").expect("rule");
         let path = dir.path().join(APPROVALS_DOC);
         let mut saved = Approvals::default();
         saved.approve(kept.clone(), 1.0);
@@ -927,7 +926,7 @@ pub(crate) mod tests {
             loaded.generation += 1;
             loaded.problems = vec!["saved meanwhile".into()];
         }
-        commit_refresh(&slot, reread);
+        commit_refresh(&slot, reread, dir.path());
         assert_eq!(
             slot.lock().as_ref().map(|loaded| loaded.problems.clone()),
             Some(vec!["saved meanwhile".to_owned()])
@@ -954,16 +953,16 @@ pub(crate) mod tests {
             loaded.generation += 1;
         }
         assert_eq!(slot.lock().as_ref().map(|l| l.hooks.len()), Some(1));
-        commit_refresh(&slot, older);
+        commit_refresh(&slot, older, dir.path());
         assert_eq!(
             slot.lock().as_ref().map(|l| l.hooks.len()),
             Some(1),
             "the older reread is dropped"
         );
         let fresh = reread(slot.lock().clone().expect("loaded"), &config, dir.path());
-        commit_refresh(&slot, fresh);
+        commit_refresh(&slot, fresh, dir.path());
         let again = reread(slot.lock().clone().expect("loaded"), &config, dir.path());
-        commit_refresh(&slot, again);
+        commit_refresh(&slot, again, dir.path());
         assert_eq!(slot.lock().as_ref().map(|l| l.hooks.len()), Some(1));
     }
 
