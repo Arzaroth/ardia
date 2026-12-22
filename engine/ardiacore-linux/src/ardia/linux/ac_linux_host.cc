@@ -169,6 +169,7 @@
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
+#include "chrome/browser/ardia/ac_save_question.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
@@ -9120,6 +9121,7 @@ void StartLinuxHost() {
   ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   ardia::desktop::Platform().InstallReauth();
   ardia::InstallCliTabInterceptors();
+  ardia::InstallSaveQuestionWindows();
   ardiacore::InstallLinuxAgentPermissionPrompts();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;

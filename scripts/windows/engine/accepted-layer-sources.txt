@@ -130,6 +130,8 @@ ac_profile_deletion.h
 ac_reauth.cc
 ac_reauth.h
 ac_registrable_domains.cc
+ac_save_question.cc
+ac_save_question.h
 ac_scripts_policy.cc
 ac_scripts_policy.h
 ac_search_engines.cc

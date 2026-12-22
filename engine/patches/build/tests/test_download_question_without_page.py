@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import shutil
@@ -14,14 +15,26 @@ ENV = REPO / 'engine/patches/build/env.sh'
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/download-file-picker'
 PICKER = 'chrome/browser/download/download_file_picker.cc'
 HEADER = 'chrome/browser/download/download_file_picker.h'
+HOOK = REPO / 'engine/chromium/src/chrome/browser/ardia/ac_save_question.cc'
 COMPILER = shutil.which('clang++') or shutil.which('g++')
 SYSTEMS = ('LINUX', 'WIN', 'MAC')
 
+AURA = ('LINUX', 'WIN')
 LOST_UPSTREAM = ('page gone, window of its profile', 'page gone, only a hidden window', 'page gone, only a minimised window',
                  'page gone, only another profile', 'page gone, only a closing window', 'page gone, no window left',
+                 'page gone, only an agent window', 'page gone, only a window whose page the app hides',
+                 'page gone, only a window without a page', 'page gone, private session with a window',
+                 'page gone, private session with only a hidden window',
                  'page without a view', 'page gone, then cancelled by the person')
+LOST_WITH_ITS_WINDOW = ('page still there, its window closes under the question',
+                        'page still there, its window closes under the question, then cancelled by the person',
+                        'page still there, its window is closing under the question')
 SAME_AS_UPSTREAM = ('page still there', 'page still there, then cancelled by the person', 'page keeps full screen',
-                    'no dialog on this system', 'download destroyed while the page leaves full screen')
+                    'no dialog on this system', 'download destroyed while the page leaves full screen',
+                    'page still there, quitting closes its window under the question',
+                    'page still there, its window closes under the question and the download with it',
+                    'page still there, its window closes under the question and quitting starts',
+                    'page gone, private session ended', 'page gone, private session ended and another profile has a window')
 EXTENSION = ('extension without a page, another profile was used last',)
 
 STUBS = r'''
@@ -30,6 +43,7 @@ STUBS = r'''
 #include <functional>
 #include <memory>
 #include <optional>
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,8 +110,25 @@ namespace aura {
 struct Window {
   const char* name = "";
   bool hosted = true;
+  bool destroying = false;
   void* GetHost() { return hosted ? this : nullptr; }
+  bool is_destroying() const { return destroying; }
 };
+struct WindowTracker {
+  static inline std::vector<WindowTracker*> all;
+  std::vector<Window*> tracked;
+  WindowTracker() { all.push_back(this); }
+  ~WindowTracker() { std::erase(all, this); }
+  void Add(Window* window) { tracked.push_back(window); }
+  const std::vector<Window*>& windows() const { return tracked; }
+  static void Destroyed(Window* window) {
+    for (WindowTracker* tracker : all) std::erase(tracker->tracked, window);
+  }
+};
+}
+namespace browser_shutdown {
+bool quitting = false;
+bool IsTryingToQuit() { return quitting; }
 }
 namespace gfx {
 using NativeWindow = aura::Window*;
@@ -125,6 +156,8 @@ struct WebContents {
 struct DownloadManager {};
 }
 struct Profile : content::BrowserContext {
+  bool off_the_record = false;
+  bool IsOffTheRecord() const { return off_the_record; }
   static Profile* FromBrowserContext(content::BrowserContext* context) { return static_cast<Profile*>(context); }
 };
 namespace download {
@@ -139,7 +172,9 @@ struct DownloadItem {
   DownloadSource source = DownloadSource::NAVIGATION;
   Observer* observer = nullptr;
   void AddObserver(Observer* watching) { observer = watching; }
-  void RemoveObserver(Observer*) {}
+  void RemoveObserver(Observer* watching) {
+    if (observer == watching) observer = nullptr;
+  }
   DownloadSource GetDownloadSource() const { return source; }
   GURL GetURL() const { return {}; }
   GURL GetReferrerUrl() const { return {}; }
@@ -193,9 +228,14 @@ struct SelectFileDialog {
   static std::shared_ptr<SelectFileDialog> Create(Listener* asking, std::unique_ptr<ChromeSelectFilePolicy>) {
     if (!has_dialogs) return nullptr;
     listener = asking;
-    return std::make_shared<SelectFileDialog>();
+    auto dialog = std::make_shared<SelectFileDialog>();
+    dialog->own_listener = asking;
+    return dialog;
   }
-  void ListenerDestroyed() { listener = nullptr; }
+  Listener* own_listener = nullptr;
+  void ListenerDestroyed() {
+    if (listener == own_listener) listener = nullptr;
+  }
   void SelectFile(Type, std::u16string, const base::FilePath&, FileTypeInfo*, int, std::string, gfx::NativeWindow owner,
                   const GURL*) {
     ++questions;
@@ -214,10 +254,17 @@ struct BaseWindow {
 template <class T>
 using scoped_refptr = std::shared_ptr<T>;
 
+struct TabStripModel {
+  content::WebContents* active = nullptr;
+  content::WebContents* GetActiveWebContents() { return active; }
+};
 struct BrowserWindowInterface {
   Profile* profile = nullptr;
   ui::BaseWindow window;
   bool closing = false;
+  bool agent = false;
+  TabStripModel tabs;
+  TabStripModel* GetTabStripModel() { return &tabs; }
   Profile* GetProfile() { return profile; }
   ui::BaseWindow* GetWindow() { return &window; }
   bool IsDeleteScheduled() const { return closing; }
@@ -230,57 +277,109 @@ void ForEachCurrentBrowserWindowInterfaceOrderedByActivation(std::function<bool(
 BrowserWindowInterface* GetLastActiveBrowserWindowInterfaceWithAnyProfile() {
   return browsers.empty() ? nullptr : browsers.front();
 }
+content::WebContents shown_page, hidden_page, unknown_page;
+namespace ardiacore {
+bool IsAutomationWindow(const BrowserWindowInterface* browser) { return browser->agent; }
+std::optional<bool> ShownByHost(content::WebContents* contents) {
+  if (contents == &unknown_page) return std::nullopt;
+  return contents == &shown_page;
+}
+}
 '''
 
 MAIN = r'''
 int main(int, char** argv) {
   const std::string scenario = argv[1];
   const auto has = [&](const char* text) { return scenario.find(text) != std::string::npos; };
+#if defined(HOOK) && !IS_MAC
+  ardia::InstallSaveQuestionWindows();
+#endif
   Profile mine, other;
+  mine.off_the_record = has("private session");
   aura::Window page_window{"page"};
   content::WebContents page;
   page.view = has("without a view") ? nullptr : &page_window;
   page.leaves_full_screen = !has("keeps full screen");
-  BrowserWindowInterface foreign{&other, {{"other profile"}}}, hidden{&mine, {{"hidden"}, false}},
-      minimised{&mine, {{"minimised"}, true, true}}, closing{&mine, {{"closing"}}, true}, usable{&mine, {{"mine"}}};
-  if (!has("no window left")) browsers.push_back(&foreign);
+  const auto window = [](Profile* profile, const char* name, content::WebContents* active) {
+    BrowserWindowInterface browser{profile, {{name}}};
+    browser.tabs.active = active;
+    return browser;
+  };
+  BrowserWindowInterface foreign = window(&other, "other profile", &shown_page), hidden = window(&mine, "hidden", &shown_page),
+                         minimised = window(&mine, "minimised", &shown_page), closing = window(&mine, "closing", &shown_page),
+                         agent = window(&mine, "agent", &shown_page), covered = window(&mine, "page hidden by the app", &hidden_page),
+                         empty = window(&mine, "empty", nullptr), usable = window(&mine, "mine", has("extension") ? &unknown_page : &shown_page);
+  hidden.window.visible = false;
+  minimised.window.minimized = true;
+  closing.closing = agent.agent = true;
+  const std::vector<std::pair<const char*, BrowserWindowInterface*>> own = {
+      {"only a hidden", &hidden}, {"only a minimised", &minimised}, {"only a closing", &closing}, {"session ended", &closing},
+      {"only an agent", &agent}, {"only a window whose", &covered}, {"only a window without", &empty}};
+  const bool one_kind = std::any_of(own.begin(), own.end(), [&](const auto& kind) { return has(kind.first); });
+  if (!has("no window left") && !(mine.off_the_record && one_kind && !has("another profile"))) browsers.push_back(&foreign);
   if (!has("no window left") && !has("only another profile")) {
-    if (!has("only a minimised") && !has("only a closing")) browsers.push_back(&hidden);
-    if (!has("only a hidden") && !has("only a closing")) browsers.push_back(&minimised);
-    if (!has("only a hidden") && !has("only a minimised")) browsers.push_back(&closing);
-    if (!has("only a")) browsers.push_back(&usable);
+    for (const auto& [kind, browser] : own)
+      if ((!one_kind || has(kind)) && std::find(browsers.begin(), browsers.end(), browser) == browsers.end()) browsers.push_back(browser);
+    if (!one_kind) browsers.push_back(&usable);
   }
   has_dialogs = !has("no dialog");
   download::DownloadItem item;
   item.profile = &mine;
-  item.page = has("page gone") || has("without a page") ? nullptr : &page;
+  item.page = has("page gone") || has("without a page, another") ? nullptr : &page;
   if (has("download destroyed")) page.on_leaving_full_screen = [&] { item.observer->OnDownloadDestroyed(&item); };
   if (has("extension")) item.source = download::DownloadSource::EXTENSION_API;
 
   int answers = 0;
   std::string answer = "none";
+  const auto run_tasks = [] {
+    while (!base::tasks.empty()) {
+      auto task = std::move(base::tasks.front());
+      base::tasks.erase(base::tasks.begin());
+      std::move(task).Run();
+    }
+  };
   DownloadFilePicker::ShowFilePicker(&item, base::FilePath{"/downloads/file.bin"},
                                      {[&](DownloadConfirmationResult result, const ui::SelectedFileInfo& file) {
                                        ++answers;
                                        answer = result == DownloadConfirmationResult::CONFIRMED ? "saved " + file.path.value : "cancelled";
                                      }});
-  for (size_t i = 0; i < base::tasks.size(); ++i) std::move(base::tasks[i]).Run();
+  run_tasks();
+  if (has("under the question")) {
+    item.page = nullptr;
+    browser_shutdown::quitting = has("quitting closes");
+    if (has("is closing")) page_window.destroying = true;
+    else aura::WindowTracker::Destroyed(&page_window);
+    ui::SelectFileDialog::listener->FileSelectionCanceled();
+    if (has("download with it") && item.observer) item.observer->OnDownloadDestroyed(&item);
+    if (has("quitting starts")) browser_shutdown::quitting = true;
+    if (!browser_shutdown::quitting || has("quitting starts")) run_tasks();
+  }
   if (ui::SelectFileDialog::listener) {
     if (has("cancelled by the person")) ui::SelectFileDialog::listener->FileSelectionCanceled();
     else ui::SelectFileDialog::listener->FileSelected({base::FilePath("/chosen/file.bin")}, 0);
+    run_tasks();
   }
   printf("%d question(s) on %s, %d answer(s): %s\n", questions, asked_on ? asked_on->name : "no window", answers, answer.c_str());
 }
 '''
 
+NOT_ASKED = ('page keeps full screen', 'no dialog on this system', 'download destroyed while the page leaves full screen')
+ASKED_ONCE_THEN_GONE = ('page still there, quitting closes its window under the question',
+                        'page still there, its window closes under the question and the download with it',
+                        'page still there, its window closes under the question and quitting starts')
 
-def expected(scenario):
-    where = 'no window' if re.search(r'only a|no window left', scenario) else 'mine' if re.search(
-        r'page gone|without a', scenario) else 'page'
-    if scenario in ('page keeps full screen', 'no dialog on this system', 'download destroyed while the page leaves full screen'):
+
+def expected(scenario, system):
+    if scenario in NOT_ASKED or 'session ended' in scenario:
         return '0 question(s) on no window, 1 answer(s): cancelled'
+    if scenario in ASKED_ONCE_THEN_GONE:
+        return '1 question(s) on page, 1 answer(s): cancelled'
+    asked = 2 if scenario in LOST_WITH_ITS_WINDOW else 1
+    page_gone = asked == 2 or re.search(r'page gone|without a (view|page, another)', scenario)
+    nowhere = system == 'MAC' or re.search(r'only a|no window left', scenario)
+    where = 'page' if not page_gone else 'no window' if nowhere else 'mine'
     answer = 'cancelled' if 'cancelled' in scenario else 'saved /chosen/file.bin'
-    return f'1 question(s) on {where}, 1 answer(s): {answer}'
+    return f'{asked} question(s) on {where}, 1 answer(s): {answer}'
 
 
 class DownloadQuestionWithoutPageTests(unittest.TestCase):
@@ -292,39 +391,54 @@ class DownloadQuestionWithoutPageTests(unittest.TestCase):
         self.assertIn(f'chromium {NAME}', SERIES.read_text().splitlines())
         self.assertIn(NAME, WINDOWS_ACCEPTED.read_text().splitlines())
 
+    def test_both_hosts_tell_which_windows_can_ask(self):
+        for host in ('engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc', 'scripts/windows/engine/src/ardia/win/main.cc'):
+            self.assertIn('  ardia::InstallSaveQuestionWindows();\n', (REPO / host).read_text(), host)
+        for listed in ('scripts/windows/engine/accepted-layer-sources.txt', 'engine/chromium/src/chrome/browser/ardia/BUILD.gn'):
+            self.assertIn(HOOK.name, (REPO / listed).read_text(), listed)
+
     def build(self, root, patched):
         tree = Path(root) / ('patched' if patched else 'upstream')
         shutil.copytree(FIXTURE, tree)
+        sources = [tree / HEADER, tree / PICKER]
         if patched:
             subprocess.run(['patch', '-p1', '--fuzz=0', '-s', '-i', str(PATCH)], cwd=tree, check=True)
-        code = '\n'.join(re.sub(r'^#include .*$', '', (tree / name).read_text(), flags=re.M) for name in (HEADER, PICKER))
+            sources.append(HOOK)
+        code = '\n'.join(re.sub(r'^#include .*$', '', source.read_text(), flags=re.M) for source in sources)
         (tree / 'main.cc').write_text(STUBS + code + MAIN)
-        built = {}
-        for system in SYSTEMS:
-            built[system] = tree / system
-            flags = [f'-DIS_{name}={int(name == system)}' for name in SYSTEMS]
+
+        def compile_for(system):
+            built = tree / system
+            flags = [f'-DIS_{name}={int(name == system)}' for name in SYSTEMS] + (['-DHOOK'] if patched else [])
             subprocess.run([COMPILER, '-std=c++20', '-Wall', '-Werror', '-Wno-unused', '-Wno-missing-field-initializers',
-                            *flags, str(tree / 'main.cc'), '-o', str(built[system])], check=True)
-        return built
+                            *flags, str(tree / 'main.cc'), '-o', str(built)], check=True)
+            return system, built
+
+        with ThreadPoolExecutor() as pool:
+            return dict(pool.map(compile_for, SYSTEMS))
 
     @unittest.skipUnless(COMPILER and shutil.which('patch'), 'needs a C++ compiler and patch')
-    def test_a_download_asks_even_when_its_page_is_gone(self):
+    def test_a_download_asks_even_when_its_page_or_window_is_gone(self):
         def run(binary, scenario):
             return subprocess.run([str(binary), scenario], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
 
         with tempfile.TemporaryDirectory(prefix='ardia-download-question-') as root:
             upstream, patched = self.build(root, False), self.build(root, True)
             for system in SYSTEMS:
-                for scenario in LOST_UPSTREAM + SAME_AS_UPSTREAM + EXTENSION:
+                closes = LOST_WITH_ITS_WINDOW if system in AURA else ()
+                for scenario in LOST_UPSTREAM + SAME_AS_UPSTREAM + EXTENSION + closes:
                     with self.subTest(system=system, scenario=scenario):
-                        self.assertEqual(run(patched[system], scenario), expected(scenario))
+                        self.assertEqual(run(patched[system], scenario), expected(scenario, system))
                 for scenario in LOST_UPSTREAM:
                     with self.subTest('upstream cancels without asking', system=system, scenario=scenario):
                         self.assertEqual(run(upstream[system], scenario), '0 question(s) on no window, 1 answer(s): cancelled')
+                for scenario in closes:
+                    with self.subTest('upstream loses it with its window', system=system, scenario=scenario):
+                        self.assertEqual(run(upstream[system], scenario), '1 question(s) on page, 1 answer(s): cancelled')
                 for scenario in SAME_AS_UPSTREAM:
                     with self.subTest('unchanged', system=system, scenario=scenario):
-                        self.assertEqual(run(upstream[system], scenario), expected(scenario))
-            for system in ('LINUX', 'WIN'):
+                        self.assertEqual(run(upstream[system], scenario), expected(scenario, system))
+            for system in AURA:
                 self.assertIn('on other profile', run(upstream[system], EXTENSION[0]))
 
 
