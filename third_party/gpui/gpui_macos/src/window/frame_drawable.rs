@@ -182,6 +182,17 @@ impl FrameRequest {
     }
 }
 
+fn fulfil<T>(mailbox: &Mailbox<T>, acquire: impl FnOnce() -> T) {
+    let result = if matches!(*mailbox.0.lock(), Slot::Abandoned) {
+        None
+    } else {
+        std::panic::catch_unwind(AssertUnwindSafe(acquire)).ok()
+    };
+    let unused = mailbox.0.lock().complete(result);
+    mailbox.1.notify_one();
+    drop(unused);
+}
+
 impl<T: Send + 'static> Acquisition<T> {
     pub(super) fn is_pending(&self) -> bool {
         matches!(*self.mailbox.0.lock(), Slot::Pending | Slot::Abandoned)
@@ -209,10 +220,7 @@ impl<T: Send + 'static> Acquisition<T> {
             DispatchQoS::UserInteractive,
         ));
         queue.exec_async(move || {
-            let result = std::panic::catch_unwind(AssertUnwindSafe(acquire)).ok();
-            let unused = mailbox.0.lock().complete(result);
-            mailbox.1.notify_one();
-            drop(unused);
+            fulfil(&mailbox, acquire);
             landing.landed();
         });
         Some(request)
@@ -566,6 +574,24 @@ mod tests {
     }
 
     #[test]
+    fn an_abandoned_fetch_never_calls_next_drawable() {
+        let acquisition = Acquisition::default();
+        let mailbox = &acquisition.mailbox;
+        let mut calls = 0;
+        assert!(mailbox.0.lock().start());
+        drop(Request(Some(mailbox.clone())));
+        fulfil(mailbox, || calls += 1);
+        assert_eq!(calls, 0);
+        assert!(!acquisition.is_pending());
+        assert_eq!(*mailbox.0.lock(), Slot::Idle);
+
+        assert!(mailbox.0.lock().start());
+        fulfil(mailbox, || calls += 1);
+        assert_eq!(calls, 1);
+        assert_eq!(*mailbox.0.lock(), Slot::Ready(Some(())));
+    }
+
+    #[test]
     fn an_expired_frame_budget_keeps_one_ticket_until_the_worker_returns() {
         let layer = CAMetalLayer::new();
         let acquisition = Acquisition::default();
@@ -630,13 +656,7 @@ mod tests {
     fn a_stalled_first_request_cannot_prevent_a_sibling_from_finishing() {
         let first = Acquisition::default();
         let sibling = Acquisition::default();
-        let (release, gate) = mpsc::channel();
-        let waiting = first
-            .start(move || {
-                gate.recv().unwrap();
-                1
-            })
-            .unwrap();
+        let (waiting, release) = stalled_acquisition(&first);
         let ready = sibling.start(|| 2).unwrap();
         assert_eq!(
             ready.receive(Instant::now() + Duration::from_secs(5)),
@@ -650,20 +670,29 @@ mod tests {
     #[test]
     fn acquisition_never_runs_on_the_calling_thread() {
         let caller = std::thread::current().id();
-        let (sender, receiver) = mpsc::channel();
-        Acquisition::default().run(Duration::ZERO, move || {
-            sender.send(std::thread::current().id()).unwrap();
-        });
-        assert_ne!(receiver.recv().unwrap(), caller);
+        let worker = Acquisition::default()
+            .run(Duration::from_secs(5), || std::thread::current().id())
+            .unwrap();
+        assert_ne!(worker, caller);
+    }
+
+    fn stalled_acquisition(acquisition: &Acquisition<i32>) -> (Request<i32>, mpsc::Sender<()>) {
+        let (started, entered) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let request = acquisition
+            .start(move || {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                1
+            })
+            .unwrap();
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        (request, release)
     }
 
     fn pending_acquisition(acquisition: &Acquisition<i32>) -> mpsc::Sender<()> {
-        let (release, wait) = mpsc::channel();
-        let result = acquisition.run(Duration::ZERO, move || {
-            wait.recv().unwrap();
-            1
-        });
-        assert!(result.is_none());
+        let (request, release) = stalled_acquisition(acquisition);
+        assert!(request.receive(Instant::now()).is_none());
         release
     }
 
