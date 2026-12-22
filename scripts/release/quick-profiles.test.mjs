@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { ownFolders, parseArgs, SLOW_MS, verdict } from "./quick-profiles.mjs";
+import { commandEnv, ownFolders, parseArgs, seed, SLOW_MS, verdict } from "./quick-profiles.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./quick-profiles.mjs", import.meta.url));
 const row = (app, round, ms = 150, more = {}) => ({
@@ -58,6 +58,22 @@ test("only folders the check made are deleted", () => {
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test("the copy and the ardia command both keep usage data off", () => {
+  const data = mkdtempSync(join(tmpdir(), "quick-profiles-test-"));
+  try {
+    seed(data);
+    const choice = JSON.parse(readFileSync(join(data, "telemetry.json"), "utf8"));
+    assert.equal(choice.sharing, false);
+    assert.ok(choice.decidedAt && choice.askDoneAt);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+  const env = commandEnv("/scratch");
+  assert.equal(env.DO_NOT_TRACK, "1");
+  assert.equal(env.ARDIA_TELEMETRY, "0");
+  assert.equal(env.HOME, "/scratch");
 });
 
 test("it needs the candidate and a different control", () => {

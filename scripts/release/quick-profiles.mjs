@@ -16,8 +16,8 @@ at once, then opens a page in three profiles. It quits, starts again on the same
 control: it has the bug, so it must hang. If it doesn't, a clean candidate proves nothing.
 
 Needs a Mac with Apple silicon and somebody signed in at its screen. Takes about 3 minutes: 2 rounds on the control,
-then 10 on the candidate, or longer when the candidate hangs. It never uses a real profile, and it deletes only the
-folders it made.
+then 10 on the candidate, or longer when the candidate hangs. It never uses a real profile or the keychain, sends no
+usage data, and deletes only the folders it made.
 
 The last line is the result:
   PASSED          no page stuck or slower than 5 s, and the control hung                  exit 0
@@ -31,6 +31,7 @@ export const SLOW_MS = 5_000;
 const PROFILES = 4;
 const PAGES = 6;
 const CONTROL_ROUNDS = 2;
+const SHARING_OFF = { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 };
 const LIMIT_LINE = "content scripts still not ready";
 const LET_GO_LINE = "profile gone";
 const PLUGINS = fileURLToPath(new URL("../../apps/browser/official-plugins.json", import.meta.url));
@@ -139,7 +140,11 @@ async function signedCommand(folder) {
   return command;
 }
 
-function seed(data) {
+export function commandEnv(home) {
+  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: home, DO_NOT_TRACK: "1", ARDIA_TELEMETRY: "0" };
+}
+
+export function seed(data) {
   const profile = { id: "default", name: "Personal", color: "blue", icon: null, createdAt: 1 };
   const window = { id: "w1", profileId: "default", incognito: false, sidebarOpen: true, frame: [80, 80, 1080, 720], createdAt: 1, tabIds: [], activeTabIds: {} };
   const settings = {
@@ -154,12 +159,13 @@ function seed(data) {
   const empty = Object.fromEntries(["tabs", "groups", "splits", "closedTabs", "closedWindows", "closedGroups", "cleanedTabs"].map((name) => [name, []]));
   const session = { version: 2, profiles: { default: profile }, profileOrder: ["default"], windows: [window], windowOrder: ["w1"], focusedWindowId: "w1", ...empty, settings };
   writeFileSync(join(data, "session.json"), JSON.stringify(session));
+  writeFileSync(join(data, "telemetry.json"), JSON.stringify(SHARING_OFF), { mode: 0o600 });
 }
 
-function caller(command, data) {
+function caller(command, data, home) {
   return (method, params = {}, seconds = 20) =>
     new Promise((done, fail) => {
-      const child = spawn(command, ["call", method, "--params", JSON.stringify(params), "--json", "--timeout", String(seconds), "--data-dir", data], { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(command, ["call", method, "--params", JSON.stringify(params), "--json", "--timeout", String(seconds), "--data-dir", data], { detached: true, env: commandEnv(home), stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       let problem = "";
       child.stdout.on("data", (chunk) => (out += chunk));
@@ -184,19 +190,20 @@ function stopLeftover(app, data) {
   if (running.startsWith(`${app}/`)) process.kill(pid, "SIGKILL");
 }
 
-async function start(app, data, log, command) {
+async function start({ app, data, home, log, command, running }) {
+  if (running.over) throw new Error("interrupted");
   writeFileSync(log, "");
   const env = { ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: data, ARDIA_DISABLE_UPDATE_PREWARM: "1", RUST_LOG: "info" };
   const passed = Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]);
-  const opened = spawn("/usr/bin/open", ["-g", "-n", "-W", "--stdout", log, "--stderr", log, ...passed, app], { stdio: "ignore" });
+  const opened = spawn("/usr/bin/open", ["-g", "-n", "-W", "--stdout", log, "--stderr", log, ...passed, app], { detached: true, stdio: "ignore" });
   let ended = false;
   opened.on("close", () => (ended = true));
-  const call = caller(command, data);
+  const call = caller(command, data, home);
   const stop = async () => {
-    await call("quit", {}, 10).catch(() => {});
-    for (let i = 0; i < 300 && !ended; i += 1) await sleep(100);
+    for (const until = performance.now() + 30_000; performance.now() < until && !ended; await sleep(250)) await call("quit", {}, 5).catch(() => {});
     if (!ended) stopLeftover(app, data);
   };
+  running.stop = stop;
   let problem = "no answer";
   for (const until = performance.now() + 60_000; performance.now() < until && !ended; await sleep(250)) {
     if (!existsSync(join(data, "ArdiaControl.sock"))) continue;
@@ -223,15 +230,15 @@ async function openAndCloseAtOnce(call, profiles, server) {
 async function round({ app, name, number, command, folders, server, running }) {
   const base = folders.make(join(homedir(), ".ardia-qp-"));
   const data = join(base, "d");
+  const home = join(base, "h");
   const row = { app: name, round: number, pages: [], limitLetGo: false, letGoEarly: false };
-  mkdirSync(data, { mode: 0o700 });
+  for (const folder of [data, home]) mkdirSync(folder, { mode: 0o700 });
   seed(data);
   try {
     const profiles = [];
     for (const when of ["first start", "after a restart"]) {
       const log = join(base, `${when}.log`);
-      const copy = await start(app, data, log, command);
-      running.stop = copy.stop;
+      const copy = await start({ app, data, home, log, command, running });
       row.version = copy.version;
       try {
         if (profiles.length === 0) for (let i = 0; i < PROFILES; i += 1) profiles.push((await copy.call("profiles.create", { name: `P${i}` })).id);
@@ -269,8 +276,9 @@ async function main() {
   }
   const folders = ownFolders();
   const server = await pageServer();
-  const running = { stop: null };
+  const running = { stop: null, over: false };
   const interrupted = async () => {
+    running.over = true;
     await running.stop?.();
     folders.removeAll();
     process.exit(130);
