@@ -29,9 +29,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -64,15 +61,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.Browser
@@ -197,11 +192,11 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
         val local = runCatching { browser.store.omnibox.suggestWarm(query, options(browser, selected?.id, selected?.url, address.preventInline, noRemote)) }.getOrNull() ?: return
         showLocal(query, local.items, local.completion)
     }
-    fun enterScope(next: SearchScopeInfo) {
+    fun enterScope(next: SearchScopeInfo, from: TextFieldValue = address.field) {
         searchScope = next
         offered = null
         results = null
-        address.replace("")
+        address.startScope(from)
     }
     fun leaveScope() {
         searchScope = null
@@ -366,24 +361,20 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                     searchScope?.let { SearchScopePill(it, onExit = ::leaveScope) }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (address.field.text.isEmpty()) Text(SearchScopeRules.placeholder(searchScope), style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
-                        BasicTextField(
-                            value = address.field,
-                            onValueChange = { next ->
+                        AddressField(
+                            address,
+                            onEdit = { next ->
                                 if (next.text != address.field.text && searchScope == null) {
                                     val keyword = SearchScopeRules.keywordBeforeSpace(address.typed, next.text)
                                     val keywordScope = keyword?.let { runCatching { browser.store.omnibox.keywordSearchScope(it) }.getOrNull() }
                                     if (keywordScope != null) {
-                                        enterScope(keywordScope)
-                                        return@BasicTextField
+                                        enterScope(keywordScope, next)
+                                        return@AddressField
                                     }
                                 }
                                 address.edit(next)
                             },
-                            singleLine = true,
-                            textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface),
-                            cursorBrush = SolidColor(scheme.secondary),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
-                            keyboardActions = KeyboardActions(onGo = { submit(address.field.text) }),
+                            onGo = { submit(address.field.text) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(focus)
@@ -391,11 +382,10 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                     when {
                                         event.key == Key.Backspace && SearchScopeRules.exitsOnBackspace(address.field.text, searchScope != null) -> { leaveScope(); true }
-                                        event.key == Key.Tab && searchScope == null && offered != null -> { offered?.let(::enterScope); true }
+                                        event.key == Key.Tab && searchScope == null && offered != null -> { offered?.let { enterScope(it) }; true }
                                         else -> false
                                     }
-                                }
-                                .semantics { contentDescription = "Address" },
+                                },
                         )
                     }
                     if (address.field.text.isNotEmpty() || searchScope != null) {

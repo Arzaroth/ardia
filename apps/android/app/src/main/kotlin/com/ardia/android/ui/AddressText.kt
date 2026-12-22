@@ -34,6 +34,8 @@ internal class AddressText(start: String) {
         field = TextFieldValue(text, TextRange(text.length))
     }
 
+    fun startScope(from: TextFieldValue = field) = replace("")
+
     fun complete(query: String, found: String): Boolean {
         if (query != typed) return false
         val shown = if (preventInline || query.endsWith(' ')) "" else found
