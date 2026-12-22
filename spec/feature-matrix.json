@@ -2118,7 +2118,7 @@
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "implemented",
-      "android": "tracked:#11988"
+      "android": "implemented"
     },
     "printWithSystemDialog": {
       "macos": "implemented",
