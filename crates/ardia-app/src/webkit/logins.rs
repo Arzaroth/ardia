@@ -44,6 +44,7 @@ struct Book {
     ticket: u64,
     pending: HashMap<TabId, Pending>,
     landings: HashMap<TabId, u64>,
+    filling: HashMap<TabId, u64>,
     turns: u64,
     never: HashSet<String>,
 }
@@ -53,6 +54,24 @@ static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 fn with_book<R>(run: impl FnOnce(&mut Book) -> R) -> R {
     let mut slot = BOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     run(slot.get_or_insert_with(Book::default))
+}
+
+fn begin_fill(tab: &TabId) -> u64 {
+    with_book(|book| {
+        book.turns += 1;
+        book.filling.insert(tab.clone(), book.turns);
+        book.turns
+    })
+}
+
+fn take_fill(tab: &TabId, pick: u64) -> bool {
+    with_book(|book| {
+        let current = book.filling.get(tab) == Some(&pick);
+        if current {
+            book.filling.remove(tab);
+        }
+        current
+    })
 }
 
 fn number(data: &Value, key: &str) -> f64 {
@@ -283,6 +302,7 @@ impl AppCoordinator {
             return;
         };
         self.webkit_close_logins(tab);
+        let pick = begin_fill(tab);
         let args = Zeroizing::new(
             json!({ "url": field.url, "realm": login.realm, "username": login.username })
                 .to_string(),
@@ -305,7 +325,7 @@ impl AppCoordinator {
                         args,
                         move |c, reply| {
                             if let Some(password) = reply.get("password").and_then(Value::as_str) {
-                                c.webkit_fill_login(&tab, &origin, &username, password);
+                                c.webkit_fill_login(&tab, pick, &origin, &username, password);
                             }
                         },
                     );
@@ -319,12 +339,22 @@ impl AppCoordinator {
                     .and_then(Value::as_str)
                     .unwrap_or(&login.username)
                     .to_owned();
-                c.webkit_fill_login(&tab, &field.origin, &username, password);
+                c.webkit_fill_login(&tab, pick, &field.origin, &username, password);
             },
         );
     }
 
-    fn webkit_fill_login(&self, tab: &TabId, origin: &str, username: &str, password: &str) {
+    fn webkit_fill_login(
+        &self,
+        tab: &TabId,
+        pick: u64,
+        origin: &str,
+        username: &str,
+        password: &str,
+    ) {
+        if !take_fill(tab, pick) {
+            return;
+        }
         if self
             .webkit_page_origin(tab)
             .map(|o| normalized(&o))

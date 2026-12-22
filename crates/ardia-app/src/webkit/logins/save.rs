@@ -294,7 +294,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn webkit_logins_committed(&self, tab: &TabId) {
-        let ours = with_book(|book| book.field.as_ref().is_some_and(|f| &f.tab == tab));
+        let ours = with_book(|book| {
+            book.filling.remove(tab);
+            book.field.as_ref().is_some_and(|f| &f.tab == tab)
+        });
         if ours {
             self.webkit_close_logins(tab);
         }
@@ -304,6 +307,7 @@ impl AppCoordinator {
         with_book(|book| {
             book.pending.remove(tab);
             book.landings.remove(tab);
+            book.filling.remove(tab);
         });
         self.webkit_close_logins(tab);
         self.webkit_close_autofill(tab);

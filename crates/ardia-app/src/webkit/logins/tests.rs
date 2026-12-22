@@ -154,3 +154,29 @@ fn webkit_landed_logins_raise_the_save_popover_only_when_ardia_keeps_passwords()
         }
     }
 }
+
+#[test]
+fn a_login_is_filled_only_into_the_page_it_was_picked_on() {
+    let bench = crate::password_saving_tests::bench(Some("ardia"));
+    let (app, tab) = (bench.app.clone(), bench.tab.clone());
+
+    let pick = begin_fill(&tab);
+    assert!(take_fill(&tab, pick), "the same page gets its login");
+    assert!(!take_fill(&tab, pick), "and only once");
+
+    let pick = begin_fill(&tab);
+    app.webkit_logins_committed(&tab);
+    assert!(
+        !take_fill(&tab, pick),
+        "the page moved on during the prompt"
+    );
+
+    let pick = begin_fill(&tab);
+    app.webkit_logins_closed(&tab);
+    assert!(!take_fill(&tab, pick), "the tab closed during the prompt");
+
+    let first = begin_fill(&tab);
+    let second = begin_fill(&tab);
+    assert!(!take_fill(&tab, first), "a newer pick replaced this one");
+    assert!(take_fill(&tab, second));
+}
