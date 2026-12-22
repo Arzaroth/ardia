@@ -14,7 +14,8 @@ use crate::settings::SettingsWindowView;
 use crate::settings::sync_sheets::advanced_menu_items_on;
 use crate::sync_api::{
     DeviceKind, FolderInfo, KEPT_WHILE_LOCKED, KEPT_WHILE_PAUSED, PAUSED_AFTER_CRASHES,
-    PhraseProblem, RemoteProfile, SyncAction, SyncAnswer, SyncEngineView, SyncState, SyncedDevice,
+    PAUSED_UNTIL_ITS_TRY, PhraseProblem, RemoteProfile, SyncAction, SyncAnswer, SyncEngineView,
+    SyncState, SyncedDevice,
 };
 use crate::{UiHost, bind_global_keybindings};
 
@@ -1228,6 +1229,7 @@ fn the_messages_name_sync_now_as_the_menu_does() {
             for (message, named) in [
                 (KEPT_WHILE_PAUSED, format!("Choose {},", now.title)),
                 (PAUSED_AFTER_CRASHES, format!("choose {} under", now.title)),
+                (PAUSED_UNTIL_ITS_TRY, format!("with {} under", now.title)),
             ] {
                 assert!(message.contains(&named), "{named:?} isn't in {message:?}");
             }

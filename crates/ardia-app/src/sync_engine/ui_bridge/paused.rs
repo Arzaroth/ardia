@@ -4,10 +4,11 @@ use std::time::Duration;
 use ardia_sync::choices::{DRIVE_CLEANUP_PENDING, has_its_key};
 use ardia_ui::host_data::{HostTopics, SyncFolderState, SyncStatus};
 use ardia_ui::sync_api::{
-    FolderInfo, KEPT_WHILE_PAUSED, NOT_SYNCING, PAUSED_AFTER_CRASHES, SyncAction, SyncAnswer,
-    SyncReply, SyncState,
+    FolderInfo, KEPT_WHILE_PAUSED, NOT_SYNCING, PAUSED_AFTER_CRASHES, PAUSED_UNTIL_ITS_TRY,
+    SyncAction, SyncAnswer, SyncReply, SyncState,
 };
 
+use super::own_try::{self, Step, StopRunning};
 use super::{
     HeldChoice, SyncChoice, answer_waiters, can_build, engine, restore_choices, running,
     save_choices_then, start_shared_folders, take_choices,
@@ -15,7 +16,7 @@ use super::{
 use crate::coordinator::AppCoordinator;
 use crate::shared_folders::SharedFolders;
 use crate::sync_engine::SyncEngine;
-use crate::sync_engine::unfinished_loads::{SETTLED_AFTER, UnfinishedLoads};
+use crate::sync_engine::unfinished_loads::{SETTLED_AFTER, Start, UnfinishedLoads};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Load {
@@ -31,7 +32,8 @@ pub(super) fn pauses(
     loads: &UnfinishedLoads,
     consent: Option<ardia_telemetry::Consent>,
 ) -> bool {
-    let paused = loads.pause_or_count();
+    let start = loads.pause_or_count(&crate::cli::current_app_version());
+    let paused = start != Start::Counted;
     if paused {
         log::warn!("[sync] sync stays paused: the last starts ended while it was starting");
     }
@@ -39,6 +41,9 @@ pub(super) fn pauses(
         let wanted = {
             let mut bridge = coordinator.bridge.lock();
             bridge.sync_init.load = if paused { Load::Paused } else { Load::Allowed };
+            if start == (Start::Paused { tries_itself: true }) {
+                bridge.sync_init.own_try.step = Step::ToCome;
+            }
             std::mem::take(&mut bridge.sync_init.status_wanted)
         };
         if wanted && !paused {
@@ -64,6 +69,8 @@ pub(super) fn unless_paused(
         resumes |= bridge.sync_status.loaded && !bridge.sync_status.enabled;
         if resumes {
             bridge.sync_init.load = Load::Resumed;
+        } else if matches!(action, SyncAction::Stop { .. }) {
+            bridge.sync_init.own_try.stops_running += 1;
         }
     }
     if !resumes {
@@ -91,11 +98,12 @@ pub(super) fn install(coordinator: &AppCoordinator, shared: Option<Arc<SharedFol
             });
         }
         coordinator.signal.emit(HostTopics::SYNC);
+        own_try::wait_for_the_try(coordinator);
     }
     answer_waiters(coordinator, None);
 }
 
-fn loads_of(coordinator: &AppCoordinator) -> Option<UnfinishedLoads> {
+pub(super) fn loads_of(coordinator: &AppCoordinator) -> Option<UnfinishedLoads> {
     coordinator
         .config
         .data_dir
@@ -103,52 +111,85 @@ fn loads_of(coordinator: &AppCoordinator) -> Option<UnfinishedLoads> {
         .map(UnfinishedLoads::of)
 }
 
-fn settled(
-    coordinator: &AppCoordinator,
-    settles: impl FnOnce(Load) -> bool,
-) -> Option<UnfinishedLoads> {
-    {
-        let mut bridge = coordinator.bridge.lock();
-        let init = &mut bridge.sync_init;
-        if init.closed || !settles(init.load) {
-            return None;
-        }
+fn settled(coordinator: &AppCoordinator, settles: impl FnOnce(Load) -> bool) -> bool {
+    let mut bridge = coordinator.bridge.lock();
+    let init = &mut bridge.sync_init;
+    let settles = !init.closed && settles(init.load);
+    if settles {
         init.load = Load::Allowed;
     }
-    loads_of(coordinator)
+    settles
+}
+
+pub(super) fn forget(app: &Weak<AppCoordinator>) {
+    let Some(coordinator) = app.upgrade() else {
+        return;
+    };
+    let drain_save = coordinator.bridge.lock().sync_init.drain_save.clone();
+    let _serial = drain_save.lock();
+    if let Some(loads) = loads_of(&coordinator) {
+        loads.forget();
+    }
 }
 
 fn stayed_alive(coordinator: &AppCoordinator) {
-    let loads = settled(coordinator, |load| {
+    if settled(coordinator, |load| {
         matches!(load, Load::Allowed | Load::Resumed)
-    });
-    if let Some(loads) = loads {
-        loads.forget();
+    }) {
+        forget(&coordinator.weak());
     }
 }
 
 pub(super) fn note_round(coordinator: &AppCoordinator, engine: &SyncEngine) {
-    if !matches!(engine.status().state, SyncState::Updated | SyncState::Off) {
-        return;
-    }
-    if let Some(loads) = settled(coordinator, |load| load == Load::Resumed) {
-        crate::counted::schedule_under("sync resumed", Duration::ZERO, move || loads.forget());
+    let settles = match engine.status().state {
+        SyncState::Off => true,
+        SyncState::Updated => !own_try::note_round_done(coordinator),
+        _ => false,
+    };
+    if settles && settled(coordinator, |load| load == Load::Resumed) {
+        let me = coordinator.weak();
+        crate::counted::schedule_under("sync resumed", Duration::ZERO, move || forget(&me));
     }
 }
 
-pub(super) fn settle_after_a_while(coordinator: &AppCoordinator) {
+pub(super) fn after_a_while(
+    coordinator: &AppCoordinator,
+    name: &'static str,
+    then: fn(&AppCoordinator),
+) {
+    let slept = coordinator.clock().sleep(name, SETTLED_AFTER);
     let me = coordinator.weak();
-    crate::counted::schedule_under("sync load settled", SETTLED_AFTER, move || {
-        if let Some(coordinator) = me.upgrade() {
-            stayed_alive(&coordinator);
+    coordinator.spawn(async move {
+        if slept.await.is_err() {
+            return;
+        }
+        let started = crate::counted::thread_under(name, crate::counted::token(), move || {
+            if let Some(coordinator) = me.upgrade() {
+                then(&coordinator);
+            }
+        });
+        if let Err(problem) = started {
+            log::warn!("[sync] {name} couldn't start: {problem}");
         }
     });
 }
 
+pub(super) fn settle_after_a_while(coordinator: &AppCoordinator) {
+    after_a_while(coordinator, "ardia-sync-settled", stayed_alive);
+}
+
 pub(super) fn note_clean_quit(coordinator: &AppCoordinator) {
-    let allowed = coordinator.bridge.lock().sync_init.load == Load::Allowed;
-    if let Some(loads) = loads_of(coordinator).filter(|_| allowed) {
-        loads.forget();
+    let (load, step) = {
+        let bridge = coordinator.bridge.lock();
+        (bridge.sync_init.load, bridge.sync_init.own_try.step)
+    };
+    let Some(loads) = loads_of(coordinator) else {
+        return;
+    };
+    match (load, step) {
+        (Load::Allowed, _) | (Load::Resumed, Step::RoundDone) => loads.forget(),
+        (Load::Resumed, Step::Running) => loads.take_back_try(),
+        _ => {}
     }
 }
 
@@ -204,12 +245,19 @@ fn preview_choices(coordinator: &AppCoordinator, status: &mut SyncStatus) {
 
 pub(super) fn show_before_engine(coordinator: &AppCoordinator, status: &mut SyncStatus) {
     preview_choices(coordinator, status);
-    let load = coordinator.bridge.lock().sync_init.load;
+    let (load, step) = {
+        let bridge = coordinator.bridge.lock();
+        (bridge.sync_init.load, bridge.sync_init.own_try.step)
+    };
     let engine = &mut status.engine;
     match load {
         Load::Paused => {
             engine.state = SyncState::Paused;
-            engine.error = Some(PAUSED_AFTER_CRASHES.to_owned());
+            let why = match step {
+                Step::ToCome => PAUSED_UNTIL_ITS_TRY,
+                _ => PAUSED_AFTER_CRASHES,
+            };
+            engine.error = Some(why.to_owned());
             engine.folder_info = status.folder.clone().map(|path| FolderInfo {
                 path,
                 exists: status.folder_exists,
@@ -227,10 +275,12 @@ fn while_paused(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
     let me = coordinator.weak();
     let store = coordinator.store.clone();
     let carried = crate::counted::carried();
+    let stops = matches!(action, SyncAction::Stop { .. }).then(|| StopRunning(me.clone()));
     let spawned = std::thread::Builder::new()
         .name("ardia-sync-action".into())
         .spawn(move || {
             let _counting = carried.enter();
+            let _stops = stops;
             let answer = match action {
                 SyncAction::Stop { delete_data } => me.upgrade().map_or_else(
                     || SyncAnswer::Failed(NOT_SYNCING.to_owned()),
@@ -321,6 +371,7 @@ mod tests {
             },
         );
         let loads = UnfinishedLoads::of(data.path());
+        let pauses = || loads.pause_or_count("1") != Start::Counted;
         for (load, quitting, still_paused) in [
             (Load::Undecided, false, true),
             (Load::Paused, false, true),
@@ -328,14 +379,14 @@ mod tests {
             (Load::Resumed, false, false),
             (Load::Allowed, false, false),
         ] {
-            assert_eq!([loads.pause_or_count(), loads.pause_or_count()], [false; 2]);
+            assert_eq!([pauses(), pauses()], [false; 2]);
             {
                 let mut bridge = app.bridge.lock();
                 bridge.sync_init.load = load;
                 bridge.sync_init.closed = quitting;
             }
             stayed_alive(&app);
-            assert_eq!(loads.pause_or_count(), still_paused, "{load:?} {quitting}");
+            assert_eq!(pauses(), still_paused, "{load:?} {quitting}");
             loads.forget();
         }
     }

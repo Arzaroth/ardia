@@ -19,8 +19,8 @@ use ardia_state::{Action, BrowserState, BrowserStore, ProfileId};
 use ardia_ui::UiHost;
 use ardia_ui::host::SyncCommand;
 use ardia_ui::sync_api::{
-    KEPT_WHILE_PAUSED, NOT_SYNCING, PAUSED_AFTER_CRASHES, PhraseText, SyncAction, SyncAnswer,
-    SyncReply, SyncState,
+    KEPT_WHILE_PAUSED, NOT_SYNCING, PAUSED_AFTER_CRASHES, PAUSED_UNTIL_ITS_TRY, PhraseText,
+    SyncAction, SyncAnswer, SyncReply, SyncState,
 };
 use serde_json::json;
 
@@ -220,7 +220,7 @@ fn a_paused_start_says_why_and_only_settings_reads_the_document() {
     let status = app.sync_status();
     assert!(status.loaded && status.enabled);
     assert_eq!(status.engine.state, SyncState::Paused);
-    assert_eq!(status.engine.error.as_deref(), Some(PAUSED_AFTER_CRASHES));
+    assert_eq!(status.engine.error.as_deref(), Some(PAUSED_UNTIL_ITS_TRY));
     assert_eq!(status.folder, None, "the sidebar never reads the document");
 
     app.sync_command(SyncCommand::Refresh);
@@ -631,6 +631,211 @@ fn stop_syncing_without_the_key_ends_the_pause_even_after_sync_now() {
     }
 }
 
+struct HeldTime {
+    start: Instant,
+    passed: Duration,
+}
+
+impl HeldTime {
+    fn paused(dir: &Path) -> (Arc<AppCoordinator>, Self) {
+        let app = unstarted(dir);
+        let start = Instant::now();
+        app.set_clock(move || start);
+        let time = Self {
+            start,
+            passed: Duration::ZERO,
+        };
+        (paused(started(app)), time)
+    }
+
+    fn pass(&mut self, app: &AppCoordinator, seconds: u64) {
+        self.passed += Duration::from_secs(seconds);
+        let now = self.start + self.passed;
+        app.set_clock(move || now);
+        for _ in 0..40 {
+            app.pump();
+            app.poll_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn why(app: &AppCoordinator) -> Option<String> {
+    app.sync_status().engine.error
+}
+
+fn saved_count(dir: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(dir.join(COUNT)).unwrap()).unwrap()
+}
+
+fn tried(dir: &Path) -> bool {
+    saved_count(dir)["triedBy"].is_string()
+}
+
+#[test]
+fn the_third_start_gets_sync_running_again_without_a_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    set_up(dir.path(), folder.path());
+    after_two_crashes(dir.path());
+    let (app, mut time) = HeldTime::paused(dir.path());
+    assert_eq!(why(&app).as_deref(), Some(PAUSED_UNTIL_ITS_TRY));
+    time.pass(&app, 119);
+    assert!(ui_bridge::running(&app).is_none(), "tried too early");
+    assert!(!tried(dir.path()));
+    time.pass(&app, 1);
+    pump_until(&app, is_updated);
+    time.pass(&app, 119);
+    assert!(tried(dir.path()), "a round alone doesn't prove it is safe");
+    time.pass(&app, 1);
+    pump_until(&app, |_| !dir.path().join(COUNT).exists());
+    app.begin_shutdown();
+
+    let app = coordinator(dir.path());
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    assert_eq!(unfinished(dir.path()), Some(1), "an ordinary start");
+    app.begin_shutdown();
+}
+
+#[test]
+fn a_try_that_crashes_is_the_only_one_of_its_version() {
+    let [tries, after] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    offline_sync(tries.path());
+    after_two_crashes(tries.path());
+    let (crashed, mut time) = HeldTime::paused(tries.path());
+    time.pass(&crashed, 120);
+    pump_until(&crashed, |app| ui_bridge::running(app).is_some());
+    copy_what_a_crash_leaves(tries.path(), after.path());
+
+    for _ in 0..2 {
+        let left = sync_files(after.path());
+        let (app, mut time) = HeldTime::paused(after.path());
+        assert_eq!(why(&app).as_deref(), Some(PAUSED_AFTER_CRASHES));
+        for _ in 0..3 {
+            time.pass(&app, 120);
+        }
+        assert!(ui_bridge::running(&app).is_none(), "tried a second time");
+        app.begin_shutdown();
+        assert_eq!(sync_files(after.path()), left);
+    }
+
+    let mut count = saved_count(after.path());
+    count["triedBy"] = json!("0.0.1");
+    std::fs::write(after.path().join(COUNT), count.to_string()).unwrap();
+    let (app, mut time) = HeldTime::paused(after.path());
+    assert_eq!(why(&app).as_deref(), Some(PAUSED_UNTIL_ITS_TRY));
+    time.pass(&app, 119);
+    assert!(ui_bridge::running(&app).is_none(), "not right at the start");
+    time.pass(&app, 1);
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    app.begin_shutdown();
+    crashed.begin_shutdown();
+}
+
+#[test]
+fn a_clean_quit_during_the_try_takes_back_only_its_note() {
+    let dir = tempfile::tempdir().unwrap();
+    offline_sync(dir.path());
+    after_two_crashes(dir.path());
+    let left = saved_count(dir.path());
+    for _ in 0..2 {
+        let (app, mut time) = HeldTime::paused(dir.path());
+        time.pass(&app, 120);
+        pump_until(&app, |app| ui_bridge::running(app).is_some());
+        assert!(tried(dir.path()));
+        app.begin_shutdown();
+        assert_eq!(saved_count(dir.path()), left);
+    }
+}
+
+#[test]
+fn a_clean_quit_after_a_round_of_the_try_ends_the_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    set_up(dir.path(), folder.path());
+    after_two_crashes(dir.path());
+    let (app, mut time) = HeldTime::paused(dir.path());
+    time.pass(&app, 120);
+    pump_until(&app, is_updated);
+    app.begin_shutdown();
+    assert!(!dir.path().join(COUNT).exists());
+}
+
+#[test]
+fn sync_now_just_before_the_try_loads_sync_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    offline_sync(dir.path());
+    after_two_crashes(dir.path());
+    let (app, mut time) = HeldTime::paused(dir.path());
+    time.pass(&app, 119);
+    let clicked = answer(&app, SyncAction::SyncNow);
+    assert!(matches!(clicked, SyncAnswer::Flag(true)), "{clicked:?}");
+    let loaded = ui_bridge::running(&app).unwrap();
+    time.pass(&app, 1);
+    assert!(Arc::ptr_eq(&loaded, &ui_bridge::running(&app).unwrap()));
+    assert!(!tried(dir.path()), "Sync Now isn't the try");
+    app.begin_shutdown();
+}
+
+#[test]
+fn a_quit_in_a_pause_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    offline_sync(dir.path());
+    after_two_crashes(dir.path());
+    let left = saved_count(dir.path());
+    let (app, mut time) = HeldTime::paused(dir.path());
+    time.pass(&app, 119);
+    app.begin_shutdown();
+    time.pass(&app, 120);
+    assert!(ui_bridge::running(&app).is_none());
+    assert_eq!(saved_count(dir.path()), left);
+}
+
+#[test]
+fn a_try_that_cannot_be_noted_never_comes() {
+    let dir = tempfile::tempdir().unwrap();
+    offline_sync(dir.path());
+    after_two_crashes(dir.path());
+    let (app, mut time) = HeldTime::paused(dir.path());
+    std::fs::remove_file(dir.path().join(COUNT)).unwrap();
+    std::fs::create_dir(dir.path().join(COUNT)).unwrap();
+    time.pass(&app, 120);
+    pump_until(&app, |app| {
+        why(app).as_deref() == Some(PAUSED_AFTER_CRASHES)
+    });
+    time.pass(&app, 240);
+    assert!(ui_bridge::running(&app).is_none());
+    app.begin_shutdown();
+}
+
+#[test]
+fn the_try_comes_after_a_refused_deletion_but_never_after_a_stop() {
+    for stops in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        sync_is_on(dir.path());
+        after_two_crashes(dir.path());
+        let (app, mut time) = HeldTime::paused(dir.path());
+        let answer = answer(
+            &app,
+            SyncAction::Stop {
+                delete_data: !stops,
+            },
+        );
+        assert_eq!(matches!(answer, SyncAnswer::Done), stops, "{answer:?}");
+        time.pass(&app, 120);
+        let state = if stops {
+            SyncState::Off
+        } else {
+            SyncState::Locked
+        };
+        pump_until(&app, |app| {
+            ui_bridge::running(app).is_some_and(|engine| engine.status().state == state)
+        });
+        assert_eq!(dir.path().join(COUNT).exists(), !stops);
+        app.begin_shutdown();
+    }
+}
+
 #[cfg(unix)]
 mod held_while_loading {
     use std::fs::File;
@@ -647,8 +852,13 @@ mod held_while_loading {
     }
 
     fn hold_the_load_at_its_key(dir: &Path) -> File {
+        hold_the_load_while(dir, || {})
+    }
+
+    fn hold_the_load_while(dir: &Path, pump: impl Fn()) -> File {
         let mut held = None;
         let loading = poll_until(|| {
+            pump();
             held = std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
@@ -693,6 +903,49 @@ mod held_while_loading {
             saved
         );
         assert!(third.path().join(KEY).exists());
+    }
+
+    #[test]
+    fn a_deletion_that_is_still_running_puts_the_try_off() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_is_on(dir.path());
+        key_that_never_answers(dir.path());
+        after_two_crashes(dir.path());
+        let (app, mut time) = HeldTime::paused(dir.path());
+        let deletion = app.sync_action(SyncAction::Stop { delete_data: true });
+        let looking_for_the_key = hold_the_load_at_its_key(dir.path());
+        time.pass(&app, 240);
+        assert!(!tried(dir.path()), "tried while sync was being deleted");
+        drop(looking_for_the_key);
+        let refused = answer_to(&app, deletion);
+        assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
+        for _ in 0..10 {
+            time.pass(&app, 60);
+        }
+        let held = hold_the_load_while(dir.path(), || {
+            app.pump();
+        });
+        assert!(tried(dir.path()));
+        drop(held);
+        app.begin_shutdown();
+    }
+
+    #[test]
+    fn the_try_is_noted_before_anything_of_sync_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_is_on(dir.path());
+        key_that_never_answers(dir.path());
+        after_two_crashes(dir.path());
+        let (app, mut time) = HeldTime::paused(dir.path());
+        assert!(!tried(dir.path()));
+        time.pass(&app, 120);
+        let held = hold_the_load_while(dir.path(), || {
+            app.pump();
+        });
+        assert!(tried(dir.path()), "a crash now would be tried again");
+        assert!(ui_bridge::running(&app).is_none(), "sync is still loading");
+        drop(held);
+        app.begin_shutdown();
     }
 
     #[test]

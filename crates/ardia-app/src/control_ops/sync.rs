@@ -156,7 +156,9 @@ fn syncing(c: &AppCoordinator, what: &str) -> Result<SyncStatus, ControlError> {
         SyncState::Locked => Err(refused(
             "Sync is locked; enter the recovery phrase in Settings › General first.",
         )),
-        SyncState::Paused => Err(refused(PAUSED_AFTER_CRASHES)),
+        SyncState::Paused => Err(refused(
+            s.engine.error.as_deref().unwrap_or(PAUSED_AFTER_CRASHES),
+        )),
         _ => Ok(s),
     }
 }

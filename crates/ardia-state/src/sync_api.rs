@@ -232,6 +232,8 @@ pub const NOT_SYNCING: &str = "Not syncing";
 
 pub const PAUSED_AFTER_CRASHES: &str = "Sync is paused because Ardia closed unexpectedly twice while sync was starting. To start it again, choose Sync Now under Advanced.";
 
+pub const PAUSED_UNTIL_ITS_TRY: &str = "Sync is paused because Ardia closed unexpectedly twice while sync was starting. It starts again by itself within two minutes, or right away with Sync Now under Advanced.";
+
 pub const KEPT_WITHOUT_ITS_KEY: &str =
     "The synced data wasn't deleted, because Ardia couldn't find its sync key.";
 

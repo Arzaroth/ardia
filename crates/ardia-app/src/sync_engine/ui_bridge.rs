@@ -13,6 +13,7 @@ use crate::coordinator::AppCoordinator;
 use crate::shared_folders::SharedFolders;
 
 mod folders;
+mod own_try;
 mod paused;
 pub(crate) use folders::start_shared_folders;
 use paused::Load;
@@ -66,6 +67,7 @@ impl Drop for FinishColdStart {
 #[derive(Default)]
 pub struct SyncInit {
     load: Load,
+    own_try: own_try::OwnTry,
     status_wanted: bool,
     building: bool,
     pub(crate) closed: bool,
@@ -313,7 +315,7 @@ fn warm(coordinator: &AppCoordinator) {
                 folder_watch.start(&engine);
             });
             if engine.status().state == SyncState::Off {
-                loads.forget();
+                paused::forget(&me);
             }
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
