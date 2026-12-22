@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { memoryStop } from "./memory-stop.ts";
+import { memoryStop, shortName } from "./memory-stop.ts";
 
 const STOP = ["partition_alloc::internal::OnNoMemoryInternal(unsigned long)", "partition_alloc::TerminateBecauseOutOfMemory(unsigned long)", "partition_alloc::internal::OnNoMemory(unsigned long)"];
 const SCRIPT = [...STOP, "blink::ReportV8OOMError(char const*, v8::OOMDetails const&)", "v8::Utils::ReportOOMFailure(v8::internal::Isolate*, char const*, v8::OOMDetails const&)", "v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&)"];
@@ -28,4 +28,19 @@ test("a crash that isn't out of memory is left alone, even when an allocator is 
 test("an unnamed caller is never replaced by a frame further down", () => {
   assert.deepEqual(memoryStop([...STOP, null, "main"]), { at: 3, cause: "" });
   assert.deepEqual(memoryStop(STOP), { at: 3, cause: "" });
+});
+
+test("a hostile frame name costs milliseconds, whatever it repeats", () => {
+  const hostile = ["<".repeat(250_000) + ">".repeat(250_000), "<>".repeat(250_000), "_R" + "s".repeat(500_000), "_R" + "7".repeat(500_000), "a ".repeat(250_000), "decltype(" + "(".repeat(500_000), "a::".repeat(170_000)];
+  for (const name of hostile) {
+    const started = performance.now();
+    for (let i = 0; i < 20; i++) shortName(name);
+    const took = performance.now() - started;
+    assert.ok(took < 1000, `${name.slice(0, 12)}: ${took} ms`);
+  }
+});
+
+test("operators keep the brackets that aren't templates", () => {
+  assert.equal(shortName("a::B<c::D<int>, e>::operator->()"), "a::B::operator->");
+  assert.equal(shortName("a::operator<<(std::ostream&, a::B<int> const&)"), "a::operator<<");
 });
