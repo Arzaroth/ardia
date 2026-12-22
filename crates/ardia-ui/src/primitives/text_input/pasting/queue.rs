@@ -129,13 +129,21 @@ impl<K: Copy> PasteQueue<K> {
         !self.waiting.is_empty()
     }
 
+    pub fn is_full(&self) -> bool {
+        self.waiting.len() >= MOST_WAITING
+    }
+
+    pub fn how_many_wait(&self) -> usize {
+        self.waiting.len()
+    }
+
     pub fn has(&self, id: u64) -> bool {
         self.waiting.iter().any(|waiting| waiting.id == id)
     }
 
     pub fn ask(&mut self, text: &str, place: Range<usize>, now: Instant) -> Option<u64> {
         self.held = None;
-        if self.waiting.len() >= MOST_WAITING {
+        if self.is_full() {
             return None;
         }
         self.asked += 1;

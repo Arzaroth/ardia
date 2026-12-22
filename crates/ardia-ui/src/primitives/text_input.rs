@@ -5173,6 +5173,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_reset_reports_every_waiting_paste_once_even_if_the_field_then_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let board = Pasteboard::install(cx);
+        let (_, cx) = field(cx, false);
+        let spare = cx.update(|_, cx| cx.new(|cx| TextInput::new("", cx)));
+        let paste = |cx: &mut VisualTestContext| {
+            spare.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        };
+        paste(cx);
+        paste(cx);
+        cx.run_until_parked();
+        spare.update(cx, |i, cx| i.reset_text("", cx));
+        assert_eq!(board.told(), [PasteProblem::FieldGone; 2]);
+        paste(cx);
+        paste(cx);
+        paste(cx);
+        cx.run_until_parked();
+        drop(spare);
+        cx.update(|_, _| {});
+        cx.run_until_parked();
+        assert_eq!(board.told(), [PasteProblem::FieldGone; 3]);
+        while board.answer(PasteRead::Text("late".into()), cx) {}
+        cx.executor().advance_clock(PASTE_GIVES_UP_AFTER);
+        cx.run_until_parked();
+        assert!(board.told().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_ready_paste_takes_the_return_back_from_one_waiting_behind_a_composition(
+        cx: &mut TestAppContext,
+    ) {
+        let board = Pasteboard::install(cx);
+        let (input, cx) = field(cx, false);
+        let submitted = submissions(&input, cx);
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| {
+            i.replace_and_mark_text_in_range(None, "に", None, window, cx)
+        });
+        board.answer(PasteRead::Text("[1]".into()), cx);
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        cx.update(|_, cx| {
+            cx.set_global(PasteboardLater(std::sync::Arc::new(|| {
+                futures::FutureExt::boxed(std::future::ready(PasteRead::Nothing))
+            })))
+        });
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.run_until_parked();
+        input.update_in(cx, |i, window, cx| i.unmark_text(window, cx));
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "[1]に");
+        assert!(submitted.borrow().is_empty());
+    }
+
+    #[gpui::test]
     fn a_ready_paste_lands_at_once_behind_a_read_that_never_answers(cx: &mut TestAppContext) {
         let _board = Pasteboard::install(cx);
         let (input, cx) = field(cx, false);
@@ -5319,11 +5374,10 @@ mod tests {
                 read(false, cx);
             }
             told += board.told().len();
-            assert!(landed.len() + told <= pasted, "{history:?}: told twice");
-            let resets = history.iter().any(|step| matches!(step, Act::Reset));
-            assert!(
-                landed.len() + told == pasted || (resets && told > 0),
-                "{history:?}: {landed:?} landed, {told} told of {pasted}"
+            assert_eq!(
+                landed.len() + told,
+                pasted,
+                "{history:?}: {landed:?} landed, {told} told"
             );
         }
     }

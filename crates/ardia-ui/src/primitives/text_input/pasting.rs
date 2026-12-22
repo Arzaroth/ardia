@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
-use gpui::{App, AsyncApp, Context, Window};
+use gpui::{App, Context, Window};
 
 use super::{
     EngineClipboard, InlineText, Paste, SubmitKind, TextInput, clamp_to_boundary, clipboard_text,
@@ -62,6 +62,7 @@ pub(super) struct Pasting {
     arrived: VecDeque<(u64, Option<String>)>,
     reading: bool,
     called_off: u64,
+    reports_closing: bool,
     landing: bool,
 }
 
@@ -75,6 +76,11 @@ fn read_text(text: String) -> PasteRead {
 
 impl TextInput {
     pub(super) fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.pasting.queue.is_full() {
+            self.pasting.queue.drop_return();
+            tell(PasteProblem::TooManyWaiting, cx);
+            return;
+        }
         let mut reading: Reading = if let Some(engine) = cx.try_global::<EngineClipboard>() {
             let answer = (engine.0)();
             async move { answer.await.map(read_text) }.boxed_local()
@@ -87,6 +93,7 @@ impl TextInput {
             return;
         };
         if !self.pasting.reading
+            && !self.pasting.queue.is_waiting()
             && let Some(answer) = (&mut reading).now_or_never()
         {
             match Self::settled_read(answer, cx) {
@@ -99,9 +106,12 @@ impl TextInput {
         let place = self.selection.clone();
         let now = cx.background_executor().now();
         let Some(id) = self.pasting.queue.ask(&self.text, place, now) else {
-            tell(PasteProblem::TooManyWaiting, cx);
             return;
         };
+        if !std::mem::replace(&mut self.pasting.reports_closing, true) {
+            cx.on_release(|input, cx| input.report_called_off(cx))
+                .detach();
+        }
         self.pasting.readings.push_back((id, reading));
         if !std::mem::replace(&mut self.pasting.reading, true) {
             self.read_waiting_pastes(window, cx);
@@ -147,8 +157,14 @@ impl TextInput {
                     input.paste_was_read(id, answer, window, cx)
                 });
                 if settled.is_err() {
-                    let app: &mut AsyncApp = cx;
-                    app.update(|cx| tell(PasteProblem::FieldGone, cx));
+                    input
+                        .update(cx, |input, cx| {
+                            if input.pasting.called_off == called_off {
+                                input.call_off_pastes(cx);
+                            }
+                        })
+                        .ok();
+                    return;
                 }
             }
         })
@@ -249,10 +265,14 @@ impl TextInput {
         }
     }
 
-    pub(super) fn call_off_pastes(&mut self, cx: &mut Context<Self>) {
-        if self.pasting.queue.is_waiting() {
+    fn report_called_off(&self, cx: &mut App) {
+        for _ in 0..self.pasting.queue.how_many_wait() {
             tell(PasteProblem::FieldGone, cx);
         }
+    }
+
+    pub(super) fn call_off_pastes(&mut self, cx: &mut Context<Self>) {
+        self.report_called_off(cx);
         self.pasting.queue.call_off();
         self.pasting.called_off += 1;
         self.pasting.reading = false;
