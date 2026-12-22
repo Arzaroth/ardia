@@ -10,6 +10,7 @@ import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import baseline from "./gpui-invariants-baseline.json" with { type: "json" };
 import windowReaders from "./gpui-window-readers.json" with { type: "json" };
+import appThreadTests from "./gpui-app-thread-tests.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const readCache = new Map();
@@ -1644,6 +1645,21 @@ test("a page-started or adopted-popup WebKit navigation waits for the content-ru
   ]) {
     assert.match(sample, pageDecisionBypass, `the page decision scan must see ${sample}`);
   }
+});
+
+test("sidebar_part never wraps a folding group container", () => {
+  const offenders = [];
+  for (const path of rust(ui)) {
+    const code = maskLiterals(production(read(path)));
+    for (const call of code.matchAll(/\bsidebar_part\s*\(/g)) {
+      const args = expressionAt(code, call.index + call[0].length - 1);
+      if (/\b(?:GroupBlock|group_block|live_folder_block|stack_block|CompletedFold|CompletingRow)\b/.test(args)) {
+        const line = code.slice(0, call.index).split("\n").length;
+        offenders.push(`${path}:${line}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], "sidebar_part caches fixed row bounds and isolates request_animation_frame from the sidebar pane");
 });
 
 test("a WebKit notification worker page loads only behind the content-rules gate and answers WebKit once", () => {
@@ -5249,6 +5265,13 @@ test("only a worker asks a folder watcher whether it is live, because the answer
     assert.ok(body, `SyncFolderWatch::${name} exists`);
     assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
   }
+  assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
+});
+
+test("quit hands the theme's folder watcher over instead of waiting for it", () => {
+  const theme = [`${app}/config_theme.rs`, `${app}/config_theme/watching.rs`].map((path) => production(read(path))).join("\n");
+  assert.match(theme, /\bwatcher\.stop_by\(/, "the theme stops its watcher with stop_by");
+  assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
 });
 
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
@@ -6218,6 +6241,52 @@ test("the window reader check rejects raw reads and accepts the shown state", ()
   assert.deepEqual(check(`${open}fn go(&self) { open(&self.shown_state()); }`, given).handedRawState, []);
 });
 
+function appThreadOptIns(source) {
+  const code = maskLiterals(source);
+  const fns = fnBodies(code);
+  const holds = (pattern) => fns.filter((fn) => pattern.test(fn.body) && !fns.some((inner) => inner !== fn && fn.start < inner.at && inner.end <= fn.end && pattern.test(inner.body)));
+  const isGpuiTest = (fn) => /#\[gpui::test(?:\([^\]]*\))?\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?$/.test(code.slice(0, fn.at));
+  const impls = [...code.matchAll(/\bimpl\s+(\w+)\s*\{/g)].map((match) => ({ type: match[1], start: match.index, end: closingBrace(code, match.index + match[0].length - 1) }));
+  const calls = (fn) => {
+    const owner = impls.find((block) => block.start < fn.at && fn.end <= block.end);
+    return owner ? new RegExp(`\\b(?:${owner.type}|Self)::${fn.name}\\(|\\.${fn.name}\\(`) : new RegExp(`(?<![:.\\w])${fn.name}\\(`);
+  };
+  const starters = new Set(holds(/\b\w+\.start\(\);/));
+  for (let size = -1; size !== starters.size;) {
+    size = starters.size;
+    for (const fn of fns) if (!starters.has(fn) && [...starters].some((starter) => calls(starter).test(fn.body))) starters.add(fn);
+  }
+  const names = (found) => found.map((fn) => fn.name).sort();
+  return {
+    startsTheApp: names(fns.filter((fn) => isGpuiTest(fn) && starters.has(fn))),
+    optedIn: names(holds(/\bAppThreads::may_wake_windows\(cx\)/)),
+    waitsForRealThreads: names(holds(/\.allow_parking\(\)/)),
+  };
+}
+
+test("only the listed gpui tests let app threads wake their windows, and every test that starts the app is listed (#13763)", () => {
+  const helper = `${app}/test_fixtures.rs`;
+  const found = { startsTheApp: {}, optedIn: {}, waitsForRealThreads: {} };
+  for (const path of crateRustPaths) {
+    const source = read(path);
+    if (!/gpui::test|allow_parking|may_wake_windows/.test(source)) continue;
+    const optIns = appThreadOptIns(source);
+    if (path === helper) optIns.waitsForRealThreads = optIns.waitsForRealThreads.filter((name) => name !== "may_wake_windows");
+    for (const [kind, names] of Object.entries(optIns)) if (names.length) found[kind][path] = names;
+  }
+  assert.deepEqual(found.optedIn, appThreadTests.startsTheApp, "a gpui test opts in by name: call AppThreads::may_wake_windows(cx) first and list it in scripts/gpui-app-thread-tests.json");
+  const { [helper]: ownTests, ...listed } = appThreadTests.startsTheApp;
+  assert.ok(ownTests.length > 0);
+  assert.deepEqual(found.startsTheApp, listed, "a gpui test that starts the whole app also starts its threads, so it must opt in, and no other test may");
+  assert.deepEqual(found.waitsForRealThreads, appThreadTests.waitsForRealThreads, "allow_parking() turns GPUI's thread check off for the rest of the test, so list the test under waitsForRealThreads");
+  assert.match(functionBody(read(helper), "may_wake_windows"), /allow_parking\(\);\s*cx\.executor\(\)\.forbid_parking\(\);/, "only the thread check is relaxed: waiting stays forbidden");
+});
+
+test("the app thread check finds tests that start the app through a helper", () => {
+  const source = "fn opened(cx: &mut TestAppContext) { app.start(); }\n#[gpui::test]\nfn a(cx: &mut TestAppContext) { opened(cx); }\n#[gpui::test(iterations = 3)]\nfn b(cx: &mut TestAppContext) { let _threads = AppThreads::may_wake_windows(cx); }\n#[test]\nfn c() { opened(cx); }\n#[gpui::test]\nfn d(cx: &mut TestAppContext) { cx.executor().allow_parking(); plugin.start(id); }\nimpl Desk { fn new() { app.start(); } }\n#[gpui::test]\nfn e(cx: &mut TestAppContext) { Rc::new(1); Other::new(); new(); }\n#[gpui::test]\nfn f(cx: &mut TestAppContext) { Desk::new(); }\n#[gpui::test]\nasync fn g(cx: &mut TestAppContext) { opened(cx); }\n#[gpui::test]\n#[ignore = \"slow\"]\n#[cfg(unix)]\nfn h(cx: &mut TestAppContext) { opened(cx); }";
+  assert.deepEqual(appThreadOptIns(source), { startsTheApp: ["a", "f", "g", "h"], optedIn: ["b"], waitsForRealThreads: ["d"] });
+});
+
 test("nothing between the engine and the first window waits for the control pipe list or the crash guard to reach the disk (#13496)", () => {
   const pipes = production(read(`${app}/ipc_pipe.rs`));
   const publish = pipes.split("fn publish_slots(")[1]?.split("\n}\n")[0] ?? "";
@@ -6268,4 +6337,19 @@ test("X11 pointer icons are read from disk by a worker, never inside mouse handl
   assert.match(functionBody(client, "restore_cursor_after_hide"), /PointerIcons::Loading\) \{\s*self\.cursor_styles\.insert\(hidden_window, style\);\s*self\.show_cursor\(hidden_window, x11rb::NONE\);/, "a pointer hidden while typing comes back even before the shapes are loaded");
   assert.match(client, /if \*current_style != style \{\s*state\.cursor_styles\.insert\(window\.x_window, style\);\s*if let Some\(cursor\) = state\.get_cursor_icon\(style\)/, "a blocked window remembers its arrow even before the shapes are loaded");
   assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
+});
+
+const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+
+test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
+  const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
+    .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
+    .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
+  assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+    assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
+  }
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+    assert.equal(call.match(writesStateUnchecked), null, call);
+  }
 });
