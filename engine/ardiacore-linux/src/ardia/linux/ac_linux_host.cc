@@ -6203,7 +6203,7 @@ content::WebContents* ShellHostView::InsertClone(Profile* profile, const std::st
     TabBinding* found = host->BindingForKey(source);
     if (found && found->contents() && found->contents()->GetBrowserContext() == profile) original = found->contents();
   }
-  if (original && !ardia::IsInRequestedPartition(profile, container, original)) return nullptr;
+  if (original && !ardia::ClaimPageForContainer(profile, container, original)) return nullptr;
   BrowserWindowInterface* member = original ? EnsureMember(profile) : nullptr;
   if (!member) return nullptr;
   std::unique_ptr<content::WebContents> copy = original->Clone();
@@ -6302,7 +6302,7 @@ void ShellHostView::CreateTabIn(
   }
   TabBinding* binding = BindingForKey(key);
   if (binding && binding->contents()->GetBrowserContext() == profile &&
-      !ardia::IsInRequestedPartition(profile, container, binding->contents())) {
+      !ardia::ClaimPageForContainer(profile, container, binding->contents())) {
     return std::move(done).Run(false, base::Value("The tab belongs to another container"));
   }
   if (binding && !ardiacore::linux_contract::CanReclaim(binding->claim, String(args, "previousClaim"))) {
@@ -6337,7 +6337,7 @@ void ShellHostView::CreateTabIn(
       if (!existing || !existing->contents()) continue;
       const bool same_profile = existing->contents()->GetBrowserContext() == profile;
       if (!ardiacore::linux_contract::CanTransfer(existing->transferable, existing->temporary, same_profile)) return std::move(done).Run(false, base::Value("This tab has not been offered for transfer"));
-      if (!ardia::IsInRequestedPartition(profile, container, existing->contents())) {
+      if (!ardia::ClaimPageForContainer(profile, container, existing->contents())) {
         return std::move(done).Run(false, base::Value("The tab belongs to another container"));
       }
       const int id = TabId(existing->contents());
@@ -6399,7 +6399,7 @@ void ShellHostView::CreateTabIn(
       if (!contents) {
         return std::move(done).Run(false, base::Value("The offered tab is no longer available"));
       }
-      if (!ardia::IsInRequestedPartition(profile, container, contents)) {
+      if (!ardia::ClaimPageForContainer(profile, container, contents)) {
         return std::move(done).Run(false, base::Value("The offered tab belongs to another container"));
       }
       for (const auto& [window, host] : Hosts()) {
@@ -6411,7 +6411,7 @@ void ShellHostView::CreateTabIn(
       for (int index = 0; index < model->count(); ++index) {
         content::WebContents* candidate = model->GetWebContentsAt(index);
         if (Binding(TabId(candidate)) && Binding(TabId(candidate))->contents()) continue;
-        if (!ardia::IsInRequestedPartition(profile, container, candidate)) continue;
+        if (!ardia::ClaimPageForContainer(profile, container, candidate)) continue;
         const GURL& initial = candidate->GetVisibleURL();
         const bool blank = BlankTabUrl(initial);
         if (initial == url || (bindings_.empty() && blank)) {

@@ -116,9 +116,9 @@ HWND ParentOfId(uint64_t window_handle) {
   return reinterpret_cast<HWND>(static_cast<uintptr_t>(window_handle));
 }
 
-bool InPartition(content::WebContents* contents, const std::string& container) {
+bool ClaimPage(content::WebContents* contents, const std::string& container) {
   return contents &&
-         ardia::IsInRequestedPartition(
+         ardia::ClaimPageForContainer(
              Profile::FromBrowserContext(contents->GetBrowserContext()),
              container, contents);
 }
@@ -884,7 +884,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
   std::string container = Text(args, "container");
   const bool names_partition = args.Find("container") != nullptr;
   content::WebContents* existing = Find(key);
-  if (existing && names_partition && !InPartition(existing, container)) {
+  if (existing && names_partition && !ClaimPage(existing, container)) {
     std::move(reply).Run(Error("the tab belongs to another container"));
     return;
   }
@@ -894,7 +894,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
       std::move(reply).Run(Error("the offered tab is gone"));
       return;
     }
-    if (names_partition && !InPartition(existing, container)) {
+    if (names_partition && !ClaimPage(existing, container)) {
       std::move(reply).Run(Error("the offered tab belongs to another container"));
       return;
     }
@@ -969,7 +969,7 @@ void Host::CreateTabInProfile(std::string key,
   }
   profile_names_[profile] = profile_name;
   if (content::WebContents* existing = Find(key)) {
-    if (names_partition && !InPartition(existing, container)) {
+    if (names_partition && !ClaimPage(existing, container)) {
       std::move(reply).Run(Error("the tab belongs to another container"));
       return;
     }

@@ -1094,7 +1094,7 @@ inline scoped_refptr<content::SiteInstance> ContainerSiteInstance(Profile*, cons
   g_last_container_requested = container;
   return g_container_site_available ? scoped_refptr<content::SiteInstance>(std::make_shared<content::SiteInstance>(container)) : nullptr;
 }
-inline bool IsInRequestedPartition(Profile*, const std::string& container, content::WebContents*) {
+inline bool ClaimPageForContainer(Profile*, const std::string& container, content::WebContents*) {
   g_last_container_requested = container;
   return g_in_requested_partition;
 }
