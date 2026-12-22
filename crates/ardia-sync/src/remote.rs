@@ -1,9 +1,24 @@
 use std::collections::{BTreeMap, HashSet};
-use std::time::SystemTime;
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
 
 use ardia_state::sync_engine::scope::TransportError;
 
 use super::drive;
+
+pub(super) static HTTP: LazyLock<Option<(tokio::runtime::Runtime, reqwest::Client)>> =
+    LazyLock::new(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let client = reqwest::Client::builder()
+            .redirect_policy(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        Some((runtime, client))
+    });
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Entry {
