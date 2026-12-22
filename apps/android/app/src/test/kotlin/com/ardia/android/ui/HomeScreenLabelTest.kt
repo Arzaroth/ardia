@@ -35,6 +35,11 @@ class HomeScreenLabelTest {
     }
 
     @Test
+    fun halfAnEmojiIsReplacedAndAWholeOneIsKept() {
+        assertEquals("a\uFFFDb 😀", HomeScreenLabel.of("a\ud83db 😀", page))
+    }
+
+    @Test
     fun aLongTitleIsCutBetweenCharacters() {
         assertEquals("😀".repeat(79) + "…", HomeScreenLabel.of("😀".repeat(81), page))
         assertEquals("😀".repeat(80), HomeScreenLabel.of("😀".repeat(80), page))
