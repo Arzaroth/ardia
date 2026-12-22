@@ -4,6 +4,7 @@ pub mod model;
 pub mod parts;
 pub mod prompts;
 pub mod render;
+pub mod seat;
 pub mod selection;
 pub mod spec;
 
@@ -100,6 +101,10 @@ impl SiteUi {
             guarded,
             ..SiteUi::default()
         }
+    }
+
+    pub(crate) fn zoom_target(&self) -> Option<&TabId> {
+        self.zoom_target.as_ref()
     }
 
     pub(crate) fn zoom_bubble(&self) -> bool {

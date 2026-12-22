@@ -190,7 +190,7 @@ fn listener(hub: &Arc<EventHub>, omnibox: &Arc<OmniboxState>) -> ardia_mobile_st
         if let StoreEvent::Problem { .. } = &event {
             log(LogLevel::Error, "store.problem", None);
         }
-        if let Some(event) = CoreEvent::from_store(event) {
+        for event in CoreEvent::announced(event) {
             hub.send(event);
         }
     })

@@ -113,7 +113,7 @@ PACKAGE_IGNORED = MOBILE_ONLY_PATHS + (
 ALL_OS = frozenset(BACKENDS)
 ALL_BUILDS = frozenset((os_name, test) for os_name in ALL_OS for test in (False, True))
 MACOS_CLIPPY_CRATES = frozenset({"ardia-webkit", "ardia-engine", "ardia-app", "ardia-hotpatch"})
-LINUX_SHARDS = 12
+LINUX_SHARDS = 8
 WINDOWS_SHARDS = 5
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
@@ -913,11 +913,11 @@ def lint_crates_csv(names):
     return ",".join(sorted(name for name in names if not name.startswith("gpui"))) or "none"
 
 
-def warm_lint_crates_csv(names, main):
+def warm_lint_crates_csv(names, main, *, unify_with_test_features=True):
     scoped = lint_crates_csv(names)
     if scoped == "none" or scoped == main:
         return scoped
-    if "ardia-app" not in names:
+    if not unify_with_test_features or "ardia-app" not in names:
         return main
     return scoped + ",ardia-test-features"
 
@@ -1041,7 +1041,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
         "main_lint_crates_csv": main_lint,
         "main_macos_lint_crates_csv": main_macos_lint,
         "warm_linux_lint_crates_csv": warm_lint_crates_csv(linux_lint_names, main_lint),
-        "warm_macos_lint_crates_csv": warm_lint_crates_csv(macos_lint, main_macos_lint),
+        "warm_macos_lint_crates_csv": warm_lint_crates_csv(macos_lint, main_macos_lint, unify_with_test_features=False),
         "warm_windows_lint_crates_csv": warm_lint_crates_csv(windows_lint_names, main_lint),
         "macos_lint_crates_csv": ",".join(macos_lint) or "none",
         "macos_crates_csv": ",".join(sorted(names_for("macos", macos_test_scope))),
@@ -1085,7 +1085,7 @@ def package_rules(platform):
         "packages/core-rs/Cargo.toml", "packages/core-rs/Cargo.lock", "packages/core-rs/rust-toolchain.toml",
         "packages/core-rs/crates/ardia-update-verify/*", "packages/core-rs/crates/ardia-update-core/*",
         "packages/core-rs/crates/ardia-crypto/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/ci/rustup.sh",
+        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/lib/control-start.mjs", "scripts/ci/rustup.sh",
         f"crates/*/{platform}_*",
     )
     if platform == "linux":

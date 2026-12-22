@@ -105,6 +105,7 @@ pub mod ipc;
 mod keep_on_top_tests;
 mod last_tab_policy;
 pub mod last_window;
+pub mod launch_guard;
 pub mod launch_journey;
 pub mod launch_open;
 pub mod layout_write_counts;
@@ -116,6 +117,7 @@ pub mod links;
 pub mod linux_page_keys;
 #[cfg(test)]
 mod little_ardia_prompts_tests;
+mod little_downloads;
 pub mod little_handoff;
 pub mod live;
 pub mod load_focus;
@@ -228,6 +230,7 @@ pub use platform::spawn;
 #[path = "spawn.rs"]
 mod spawn_shared;
 pub mod state_files;
+mod stopped_loads;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;
