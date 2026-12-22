@@ -5,7 +5,7 @@ use gpui::{Context, Task, Window};
 use super::BrowserWindowView;
 use crate::sidebar::active_indicator::{GLIDE_MS, glide_deadline};
 use crate::sidebar::motion_clock;
-use crate::window::switch_hold::{LOST_DRAW_GRACE, SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
+use crate::window::switch_hold::{LOST_DRAW_TIMEOUT, SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
 
 pub(super) const MOTION_END_GUARD: Duration = Duration::from_millis(50);
 
@@ -89,7 +89,7 @@ impl BrowserWindowView {
         let glide_limit = glide_limit(hold_limit);
         self.switch_redraw.task = Some(cx.spawn_in(window, async move |view, cx| {
             let mut deadline = first_wake;
-            let lost_draw = hold_limit + LOST_DRAW_GRACE;
+            let lost_draw = hold_limit + LOST_DRAW_TIMEOUT;
             loop {
                 motion_clock::sleep_until(cx.background_executor().clone(), deadline).await;
                 if motion_clock::now() >= lost_draw

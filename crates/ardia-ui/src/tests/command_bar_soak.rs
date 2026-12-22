@@ -7,7 +7,7 @@ use ardia_state::windows::Popover;
 use gpui::{AnyWindowHandle, AppContext as _, TestAppContext};
 
 use super::support::{Browser, SteppedClock, activate, bar_open, handle_of, other_window};
-use crate::window::switch_hold::{LOST_DRAW_GRACE, SWITCH_HOLD_MAX};
+use crate::window::switch_hold::{LOST_DRAW_TIMEOUT, SWITCH_HOLD_MAX};
 
 const HOURS: u64 = 8;
 
@@ -149,7 +149,7 @@ impl Soak {
         self.press_new_tab(cx);
         assert!(!bar_open(&self.browser, cx), "and closes it: {path:?}");
         self.pass(cx, SWITCH_HOLD_MAX);
-        self.pass(cx, LOST_DRAW_GRACE);
+        self.pass(cx, LOST_DRAW_TIMEOUT);
         assert!(
             self.browser.view(cx, |view| !view.holds_a_switch()),
             "no hold outlives its limit: {path:?}"

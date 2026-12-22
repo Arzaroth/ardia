@@ -4,7 +4,7 @@ use gpui::{NativeViewId, TestAppContext};
 
 use super::support::{Browser, InWindow, handle_of};
 use crate::host::UiHost;
-use crate::window::switch_hold::{LOST_DRAW_GRACE, SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
+use crate::window::switch_hold::{LOST_DRAW_TIMEOUT, SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
 
 fn cold(mark: u64) -> Option<PageFrame> {
     Some(PageFrame {
@@ -215,7 +215,7 @@ fn a_switch_whose_draws_are_all_lost_gives_input_back(cx: &mut TestAppContext) {
         None,
         "the draw at the limit is lost"
     );
-    elapse_without_frame(cx, LOST_DRAW_GRACE);
+    elapse_without_frame(cx, LOST_DRAW_TIMEOUT);
     assert_eq!(cx.hit_test_native_view(window, middle), Some(target));
     assert_eq!(
         browser.host.take_finished_tab_switches(),
