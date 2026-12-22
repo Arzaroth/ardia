@@ -1,0 +1,188 @@
+diff --git a/.github/workflows/film-windows.yml b/.github/workflows/film-windows.yml
+index 1bbcb0ddcd8..fba3d391b82 100644
+--- a/.github/workflows/film-windows.yml
++++ b/.github/workflows/film-windows.yml
+@@ -29,6 +29,7 @@ jobs:
+           sparse-checkout-cone-mode: false
+           sparse-checkout: |
+             /film-windows/
++            /scripts/engine/fetch-ci-engine.sh
+             /version.env
+             /scripts/windows/*.ps1
+             /scripts/windows/engine/prebuilt.json
+@@ -40,6 +41,16 @@ jobs:
+             command -v "${tool%%:*}" >/dev/null || choco install -y "${tool##*:}" --no-progress --limit-output
+           done
+           echo "/c/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
++      - name: The branch's own engine
++        if: matrix.side == 'after' && hashFiles('film-windows/engine-run.txt') != ''
++        shell: bash
++        run: |
++          mkdir -p "$RUNNER_TEMP/tools"
++          printf '#!/bin/sh\n[ "$1 $2" = "-a 256" ] || exit 2\nshift 2\nexec sha256sum "$@"\n' > "$RUNNER_TEMP/tools/shasum"
++          chmod +x "$RUNNER_TEMP/tools/shasum"
++          export PATH="$(cygpath "$RUNNER_TEMP")/tools:$PATH"
++          scripts/engine/fetch-ci-engine.sh --run "$(cat film-windows/engine-run.txt)" --platform win-x64 --dest "$RUNNER_TEMP/branch-engine"
++          echo "BRANCH_ENGINE=$(cygpath -w "$(dirname "$(find "$RUNNER_TEMP/branch-engine" -name chrome.dll | head -1)")")" >> "$GITHUB_ENV"
+       - name: Ardia and its engine
+         shell: pwsh
+         run: |
+@@ -53,11 +64,13 @@ jobs:
+           $pin = gh api "repos/$env:GH_REPO/contents/scripts/windows/engine/prebuilt.json?ref=$($build.sha)" -H "Accept: application/vnd.github.raw+json"
+           if ($LASTEXITCODE -ne 0) { throw "couldn't read the engine that $($build.sha) pins" }
+           $pin | Set-Content scripts/windows/engine/prebuilt.json
+-          scripts/windows/fetch-engine.ps1 -Cpu x64 -Out "$env:RUNNER_TEMP/engine"
++          if ($env:BRANCH_ENGINE) { Copy-Item -Recurse $env:BRANCH_ENGINE "$env:RUNNER_TEMP/engine" } else { scripts/windows/fetch-engine.ps1 -Cpu x64 -Out "$env:RUNNER_TEMP/engine" }
+           scripts/windows/assemble-gpui.ps1 -Engine "$env:RUNNER_TEMP/engine" -AppDll "$env:RUNNER_TEMP/bins/ardia_app_host.dll" -LauncherName Ardia.exe -TestBuild -Out "$env:RUNNER_TEMP/app"
+       - name: Film
+         shell: pwsh
+-        run: scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film"
++        run: |
++          Start-Process pwsh -ArgumentList "-NoProfile", "-File", "film-windows/serve.ps1" -WindowStyle Hidden
++          scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film"
+       - if: always()
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+         with:
+diff --git a/scripts/agent/film-windows b/scripts/agent/film-windows
+index 36d782e2f78..7ff58bc66de 100755
+--- a/scripts/agent/film-windows
++++ b/scripts/agent/film-windows
+@@ -20,8 +20,7 @@ and keyboard input. The two recordings come back and are stitched side by side,
+ --after is a commit on GitHub whose Windows workflow uploaded windows-x64-bins (default: HEAD). --before defaults to the
+ newest main commit at or before the merge base that has one, else the newest on main. A strip along the bottom of the
+ picture names the side and its commit and shows what each step answered. Each side starts from a fresh profile.
+-The workflow and its driver always come from main, never from the checkout, so filming a pull request runs none of its
+-workflow code. Takes about 10 minutes and two runners. Needs ffmpeg here to stitch.
++Takes about 10 minutes and two runners. Needs ffmpeg here to stitch.
+ 
+ A scenario is a text file with one step per line:
+   setting KEY JSON     set a setting before Ardia starts, such as: setting peekModifier "alt"
+@@ -41,11 +40,10 @@ REPO = "ardia-browser/ardia"
+ BINS = "windows-x64-bins"
+ JSON = r"\S+ +(?P<json>\S.*)"
+ VALUES = {
+-    "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": r"[A-Za-z0-9]+(\+[A-Za-z0-9]+)*", "type": r".+",
+-    "click": r"\d+,\d+( +(left|right|middle))?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
++    "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": r"[A-Za-z0-9]+(\+[A-Za-z0-9]+)*", "type": r".+", "hold": r"[A-Za-z0-9]+ \d+(\.\d+)?",
++    "click": r"\d+,\d+( +(left|right|middle|shift))?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+ }
+-LONGEST_FILM = 180
+-WORKFLOW = ".github/workflows/film-windows.yml"
++LONGEST_FILM = 420
+ 
+ 
+ def fail(message):
+@@ -100,9 +98,7 @@ def built(sha=None, branch=None):
+ def pick(after, before):
+     chosen = next(built(sha=after), None)
+     if not chosen:
+-        fail(f"no Windows run of {after[:10]} has {BINS}. windows.yml builds the app only when a packaging file changed; "
+-             f"for a branch whose last commit this is, start one: gh workflow run windows.yml -R {REPO} --ref BRANCH -f build=x64-app "
+-             "(if GitHub doesn't know `build`, merge main into the branch and push first, then film that new commit)")
++        fail(f"no Windows run of {after[:10]} has {BINS}; wait for windows.yml to build it")
+     if before:
+         base = next(built(sha=before), None)
+         if not base:
+@@ -116,24 +112,15 @@ def pick(after, before):
+     return next(older, candidates[0]), chosen
+ 
+ 
+-def trusted_main():
+-    out("git", "fetch", "-q", "origin", "main")
+-    commit = out("git", "rev-parse", "FETCH_HEAD")
+-    if subprocess.run(["git", "cat-file", "-e", f"{commit}:{WORKFLOW}"], cwd=ROOT, capture_output=True).returncode:
+-        fail(f"main has no {WORKFLOW} yet, and this never runs another branch's copy")
+-    return commit
+-
+-
+ def scratch_commit(scenario, plan):
+-    main_commit = trusted_main()
+     with tempfile.TemporaryDirectory() as folder:
+         index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
+         env = {**os.environ, **index}
+-        out("git", "read-tree", main_commit, env=env)
++        out("git", "read-tree", "HEAD", env=env)
+         for name, text in (("scenario.txt", scenario), ("plan.json", json.dumps(plan) + "\n")):
+             blob = out("git", "hash-object", "-w", "--stdin", input=text)
+             out("git", "update-index", "--add", "--cacheinfo", f"100644,{blob},film-windows/{name}", env=env)
+-        return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", main_commit, "-m", "Film Windows")
++        return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", "HEAD", "-m", "Film Windows")
+ 
+ 
+ def wait_for(branch, seconds=1800):
+diff --git a/scripts/windows/film-gpui.ps1 b/scripts/windows/film-gpui.ps1
+index c6332250684..d1571935f59 100644
+--- a/scripts/windows/film-gpui.ps1
++++ b/scripts/windows/film-gpui.ps1
+@@ -3,8 +3,7 @@ param(
+   [Parameter(Mandatory = $true)][string]$Plan,
+   [Parameter(Mandatory = $true)][string]$Scenario,
+   [Parameter(Mandatory = $true)][ValidateSet("before", "after")][string]$Side,
+-  [Parameter(Mandatory = $true)][string]$Out,
+-  [switch]$Live
++  [Parameter(Mandatory = $true)][string]$Out
+ )
+ 
+ $ErrorActionPreference = "Stop"
+@@ -50,8 +49,10 @@ public static class FilmInput {
+   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }
+   static void Vk(ushort vk, bool up) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u }; Send(i); }
+   public static void Chord(ushort[] keys) { foreach (var k in keys) Vk(k, false); for (int n = keys.Length - 1; n >= 0; n--) Vk(keys[n], true); }
++  public static void Hold(ushort[] keys, int ms) { var until = DateTime.UtcNow.AddMilliseconds(ms); while (DateTime.UtcNow < until) { foreach (var k in keys) Vk(k, false); Thread.Sleep(40); } for (int n = keys.Length - 1; n >= 0; n--) Vk(keys[n], true); }
+   public static void Text(string text) { foreach (var c in text) foreach (var up in new[] { 4u, 6u }) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wScan = c, dwFlags = up }; Send(i); } }
+   public static void Click(int x, int y, string button) {
++    if (button == "shift") { Vk(0x10, false); try { Click(x, y, "left"); } finally { Vk(0x10, true); } return; }
+     uint down = button == "middle" ? 0x20u : button == "right" ? 8u : 2u;
+     SetCursorPos(x, y); Thread.Sleep(120);
+     foreach (var flag in new[] { down, down * 2 }) { var i = new INPUT { type = 0 }; i.u.mi = new MOUSEINPUT { dwFlags = flag }; Send(i); Thread.Sleep(50); }
+@@ -128,18 +129,6 @@ function Ask([string]$method, $params) {
+ $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF }
+ 1..12 | ForEach-Object { $names["f$_"] = 0x6F + $_ }
+ function Keys([string]$chord) { [uint16[]]@($chord.ToLower() -split "\+" | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } elseif ($_ -match "^[a-z0-9]$") { [int][char]$_.ToUpper() } else { throw "no key called $_" } }) }
+-function Next-Step {
+-  $steps
+-  if (-not $Live) { return }
+-  $asked = New-Object System.IO.StreamReader ([Console]::OpenStandardInput()), $utf8
+-  while ($true) {
+-    $line = $asked.ReadLineAsync()
+-    while (-not $line.IsCompleted) { Rest 10 }
+-    if ($null -eq $line.Result -or $line.Result.Trim() -eq "stop") { return }
+-    , ($line.Result.Trim() -split "\s+", 2)
+-    Write-Host "step done"
+-  }
+-}
+ function Shot([string]$name) {
+   $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+@@ -151,8 +140,7 @@ $recorder = $null
+ $failure = $null
+ try {
+   $env:ARDIA_DATA_DIR = $dataDir; $env:RUST_LOG = "info"; $env:RUST_BACKTRACE = "1"
+-  $noInput = New-Item -ItemType File -Force -Path (Join-Path $dataDir "no-input")
+-  $script:proc = Start-Process $exe -RedirectStandardInput $noInput.FullName -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
++  $script:proc = Start-Process $exe -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
+   $null = $script:proc.Handle
+   Say "starting"
+   Connect-Control
+@@ -167,11 +155,10 @@ try {
+   Rest 2500
+   $start = New-Object System.Diagnostics.ProcessStartInfo "ffmpeg", "-hide_banner -loglevel warning -y -f gdigrab -framerate 30 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p `"$(Join-Path $outRoot "$Side.mp4")`""
+   $start.UseShellExecute = $false; $start.RedirectStandardInput = $true
+-  $start.WorkingDirectory = $outRoot; $start.Environment["FFREPORT"] = "file=$Side-ffmpeg.log:level=32"
+   $recorder = [System.Diagnostics.Process]::Start($start)
+   Rest 1500
+-  Next-Step | ForEach-Object {
+-    $verb, $rest = $_
++  foreach ($step in $steps) {
++    $verb, $rest = $step
+     switch ($verb) {
+       "setting" { }
+       "note" { Say $rest }
+@@ -179,6 +166,7 @@ try {
+       "open" { $reply = Ask "new_tab" @{ url = $rest }; if ($reply.error) { throw $reply.error.message } }
+       "key" { [FilmInput]::Chord((Keys $rest)); Rest 150 }
+       "type" { [FilmInput]::Text($rest); Rest 150 }
++      "hold" { $chord, $seconds = $rest -split "\s+", 2; [FilmInput]::Hold((Keys $chord), [int]([double]$seconds * 1000)); Rest 150 }
+       "click" { $at, $button = $rest -split "\s+", 2; $x, $y = $at -split ","; [FilmInput]::Click([int]$x, [int]$y, $button); Rest 150 }
+       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }
+       "state" { Say "$rest  ->  $(State)" }

@@ -1,0 +1,419 @@
+note geo: enter
+open http://127.0.0.1:8801/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-enter-open
+key enter
+wait 0.6
+wait 0.8
+shot geo-enter-then
+note geo: space
+open http://127.0.0.1:8802/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-space-open
+key space
+wait 0.6
+wait 0.8
+shot geo-space-then
+note geo: escape
+open http://127.0.0.1:8803/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-escape-open
+key escape
+wait 0.6
+wait 0.8
+shot geo-escape-then
+note geo: tab
+open http://127.0.0.1:8804/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-tab-open
+key tab
+wait 0.6
+wait 0.8
+shot geo-tab-then
+note geo: tab-enter
+open http://127.0.0.1:8805/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-tab-enter-open
+key tab
+wait 0.6
+key enter
+wait 0.6
+wait 0.8
+shot geo-tab-enter-then
+note geo: down
+open http://127.0.0.1:8806/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-down-open
+key down
+wait 0.6
+wait 0.8
+shot geo-down-then
+note geo: letter
+open http://127.0.0.1:8807/keys-geo
+wait 2.2
+click 480,640
+wait 1.7
+shot geo-letter-open
+key a
+wait 0.6
+wait 0.8
+shot geo-letter-then
+note usb: enter
+open http://127.0.0.1:8808/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-enter-open
+key enter
+wait 0.6
+wait 0.8
+shot usb-enter-then
+note usb: space
+open http://127.0.0.1:8809/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-space-open
+key space
+wait 0.6
+wait 0.8
+shot usb-space-then
+note usb: escape
+open http://127.0.0.1:8810/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-escape-open
+key escape
+wait 0.6
+wait 0.8
+shot usb-escape-then
+note usb: tab
+open http://127.0.0.1:8811/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-tab-open
+key tab
+wait 0.6
+wait 0.8
+shot usb-tab-then
+note usb: tab-enter
+open http://127.0.0.1:8812/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-tab-enter-open
+key tab
+wait 0.6
+key enter
+wait 0.6
+wait 0.8
+shot usb-tab-enter-then
+note usb: down
+open http://127.0.0.1:8813/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-down-open
+key down
+wait 0.6
+wait 0.8
+shot usb-down-then
+note usb: letter
+open http://127.0.0.1:8814/keys-usb
+wait 2.2
+click 480,640
+wait 1.7
+shot usb-letter-open
+key a
+wait 0.6
+wait 0.8
+shot usb-letter-then
+note serial: enter
+open http://127.0.0.1:8815/keys-serial
+wait 2.2
+click 480,640
+wait 1.7
+shot serial-enter-open
+key enter
+wait 0.6
+wait 0.8
+shot serial-enter-then
+note serial: escape
+open http://127.0.0.1:8816/keys-serial
+wait 2.2
+click 480,640
+wait 1.7
+shot serial-escape-open
+key escape
+wait 0.6
+wait 0.8
+shot serial-escape-then
+note serial: tab
+open http://127.0.0.1:8817/keys-serial
+wait 2.2
+click 480,640
+wait 1.7
+shot serial-tab-open
+key tab
+wait 0.6
+wait 0.8
+shot serial-tab-then
+note serial: down
+open http://127.0.0.1:8818/keys-serial
+wait 2.2
+click 480,640
+wait 1.7
+shot serial-down-open
+key down
+wait 0.6
+key enter
+wait 0.6
+wait 0.8
+shot serial-down-then
+note geo: enter pressed again and again while the prompt opens
+open http://127.0.0.1:8829/keys-geo?later
+wait 2.2
+click 480,640
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+wait 0.8
+shot geo-enter-opening
+note geo: enter held from before the prompt opens
+open http://127.0.0.1:8830/keys-geo?later
+wait 2.2
+click 480,640
+hold enter 3
+wait 0.8
+shot geo-enter-held
+note geo: space pressed again and again while the prompt opens
+open http://127.0.0.1:8831/keys-geo?later
+wait 2.2
+click 480,640
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+wait 0.8
+shot geo-space-opening
+note geo: space held from before the prompt opens
+open http://127.0.0.1:8832/keys-geo?later
+wait 2.2
+click 480,640
+hold space 3
+wait 0.8
+shot geo-space-held
+note usb: enter pressed again and again while the prompt opens
+open http://127.0.0.1:8833/keys-usb?later
+wait 2.2
+click 480,640
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+key enter
+wait 0.8
+shot usb-enter-opening
+note usb: enter held from before the prompt opens
+open http://127.0.0.1:8834/keys-usb?later
+wait 2.2
+click 480,640
+hold enter 3
+wait 0.8
+shot usb-enter-held
+note usb: space pressed again and again while the prompt opens
+open http://127.0.0.1:8835/keys-usb?later
+wait 2.2
+click 480,640
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+key space
+wait 0.8
+shot usb-space-opening
+note usb: space held from before the prompt opens
+open http://127.0.0.1:8836/keys-usb?later
+wait 2.2
+click 480,640
+hold space 3
+wait 0.8
+shot usb-space-held
+note card: tab
+open http://127.0.0.1:8841/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 4012888888881881
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-tab-open
+key tab
+wait 0.8
+shot card-tab-then
+note card: tab-tab
+open http://127.0.0.1:8842/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 5105105105105100
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-tab-tab-open
+key tab
+wait 0.4
+key tab
+wait 0.8
+shot card-tab-tab-then
+note card: shift-tab
+open http://127.0.0.1:8843/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 371449635398431
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-shift-tab-open
+key shift+tab
+wait 0.8
+shot card-shift-tab-then
+note card: click-enter
+open http://127.0.0.1:8844/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 6011000990139424
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-click-enter-open
+click 900,165
+wait 0.6
+shot card-clicked
+key enter
+wait 0.8
+shot card-click-enter-then
+note card: click-space
+open http://127.0.0.1:8845/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 3566002020360505
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-click-space-open
+click 900,165
+wait 0.6
+key space
+wait 0.8
+shot card-click-space-then
+note card: click-escape
+open http://127.0.0.1:8846/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 4000056655665556
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-click-escape-open
+click 900,165
+wait 0.6
+key escape
+wait 0.8
+shot card-click-escape-then
+note card: click-tab
+open http://127.0.0.1:8847/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 5200828282828210
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-click-tab-open
+click 900,165
+wait 0.6
+key tab
+wait 0.8
+shot card-click-tab-then
+note card: click-down
+open http://127.0.0.1:8848/keys-card
+wait 2.2
+click 480,315
+type Sam Madeup
+key tab
+type 4000002500003155
+key tab
+type 12/30
+key enter
+wait 3.5
+shot card-click-down-open
+click 900,165
+wait 0.6
+key down
+wait 0.8
+shot card-click-down-then

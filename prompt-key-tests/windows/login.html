@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sign in</title>
+<style>
+  body { margin: 0; background: #f4f0ff; color: #1c1c1f; font: 600 22px system-ui, sans-serif; }
+  form { position: absolute; left: 220px; top: 330px; width: 360px; display: grid; gap: 14px; }
+  input, button { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #8a7fb0; }
+</style>
+<form action="/welcome" method="get">
+  <input name="name" autocomplete="username" placeholder="Name" autofocus>
+  <input name="secret" type="password" autocomplete="current-password" placeholder="Password">
+  <button>Sign in</button>
+</form>
