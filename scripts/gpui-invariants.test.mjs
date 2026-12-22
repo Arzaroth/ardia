@@ -5120,7 +5120,7 @@ test("only a worker asks a folder watcher whether it is live, because the answer
 });
 
 test("quit hands the theme's folder watcher over instead of waiting for it", () => {
-  const theme = production(read(`${app}/config_theme.rs`));
+  const theme = [`${app}/config_theme.rs`, `${app}/config_theme/watching.rs`].map((path) => production(read(path))).join("\n");
   assert.match(theme, /\bwatcher\.stop_by\(/, "the theme stops its watcher with stop_by");
   assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
 });

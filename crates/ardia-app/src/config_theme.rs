@@ -8,7 +8,10 @@ use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
-use crate::folder_watch::FolderWatcher;
+
+mod watching;
+
+use watching::{UsedWatcher, Watch};
 
 pub const MAX_FILE: usize = 1 << 20;
 pub const CONFIG_FILE: &str = "config.json";
@@ -94,14 +97,6 @@ pub fn read_regular(path: &Path) -> Read {
 }
 
 #[derive(Default)]
-enum Watch {
-    #[default]
-    Idle,
-    Live(Arc<FolderWatcher>),
-    Stopped,
-}
-
-#[derive(Default)]
 struct Shown {
     choice: Option<(ThemeName, PathBuf)>,
     last_good: HashMap<PathBuf, ThemeRoles>,
@@ -116,6 +111,8 @@ pub struct ConfigTheme {
     reconciling: Mutex<()>,
     watch: Mutex<Watch>,
     watched: Mutex<Vec<String>>,
+    #[cfg(test)]
+    meanwhile: Mutex<Option<watching::Meanwhile>>,
     problems_hook: Mutex<Option<ProblemsHook>>,
     width_hook: Mutex<Option<WidthHook>>,
     settings_hook: Mutex<Option<SettingsHook>>,
@@ -140,6 +137,8 @@ impl ConfigTheme {
             reconciling: Mutex::new(()),
             watch: Mutex::new(Watch::default()),
             watched: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            meanwhile: Mutex::new(None),
             problems_hook: Mutex::new(None),
             width_hook: Mutex::new(None),
             settings_hook: Mutex::new(None),
@@ -300,11 +299,16 @@ impl ConfigTheme {
     }
 
     pub fn reconcile(&self) -> bool {
-        let _one_at_a_time = self.reconciling.lock();
-        self.reconcile_held()
+        let mut used = UsedWatcher::default();
+        let changed = {
+            let _one_at_a_time = self.reconciling.lock();
+            self.reconcile_held(&mut used)
+        };
+        drop(used);
+        changed
     }
 
-    fn reconcile_held(&self) -> bool {
+    fn reconcile_held(&self, used: &mut UsedWatcher) -> bool {
         if self.stopped() {
             return false;
         }
@@ -331,7 +335,7 @@ impl ConfigTheme {
             (choice, std::mem::take(&mut shown.last_good))
         };
         let roles = Self::roles_of(&dir, &name, &mut last_good, &mut problems);
-        self.follow_links(&name);
+        self.follow_links(&name, used);
         let key = name.key();
         let mut shown = self.shown.lock();
         shown.last_good = last_good;
@@ -417,62 +421,6 @@ impl ConfigTheme {
         paths.sort();
         paths.dedup();
         paths
-    }
-
-    fn follow_links(&self, name: &ThemeName) {
-        let paths = self.watch_paths(name);
-        let mut watched = self.watched.lock();
-        if *watched == paths {
-            return;
-        }
-        if let Some(watcher) = self.live_watcher() {
-            watcher.watch(paths.clone());
-            *watched = paths;
-        }
-    }
-
-    pub fn watch(self: &Arc<Self>) {
-        let _one_at_a_time = self.reconciling.lock();
-        if self.stopped() {
-            return;
-        }
-        let me = Arc::downgrade(self);
-        let watcher = Arc::new(FolderWatcher::new(Box::new(move |_| {
-            if let Some(me) = me.upgrade() {
-                me.reconcile();
-                me.tell_folder_changed();
-            }
-        })));
-        let paths = self.watch_paths(&self.shown_name().unwrap_or(ThemeName::Own));
-        watcher.watch(paths.clone());
-        *self.watched.lock() = paths;
-        let replaced = {
-            let mut watch = self.watch.lock();
-            if matches!(*watch, Watch::Stopped) {
-                Watch::Live(watcher)
-            } else {
-                std::mem::replace(&mut *watch, Watch::Live(watcher))
-            }
-        };
-        drop(replaced);
-    }
-
-    fn stopped(&self) -> bool {
-        matches!(*self.watch.lock(), Watch::Stopped)
-    }
-
-    fn live_watcher(&self) -> Option<Arc<FolderWatcher>> {
-        match &*self.watch.lock() {
-            Watch::Live(watcher) => Some(Arc::clone(watcher)),
-            Watch::Idle | Watch::Stopped => None,
-        }
-    }
-
-    pub fn stop(&self) {
-        let watch = std::mem::replace(&mut *self.watch.lock(), Watch::Stopped);
-        if let Watch::Live(watcher) = watch {
-            watcher.stop_by(std::time::Instant::now());
-        }
     }
 }
 
@@ -731,6 +679,9 @@ mod tests {
             inside.store(false, Ordering::SeqCst);
             Vec::new()
         });
+        let told = Arc::new(AtomicBool::new(false));
+        let tell = Arc::clone(&told);
+        theme.on_folder_changed(move || tell.store(true, Ordering::SeqCst));
         theme.watch();
         crate::folder_watch::write_until_seen(
             |touch| {
@@ -749,12 +700,28 @@ mod tests {
             "stopping waited for the folder's reader"
         );
         let _ = release.send(());
-        drop(theme.reconciling.lock());
-        theme.watch();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(&theme) > 1 {
+            assert!(std::time::Instant::now() < deadline, "the reader ends");
+            std::thread::yield_now();
+        }
         assert!(
-            theme.live_watcher().is_none(),
-            "a stopped theme watches nothing"
+            !told.load(Ordering::SeqCst),
+            "a stopped theme reports no folder change"
         );
+        theme.watch();
+        assert!(!theme.watches(), "a stopped theme watches nothing");
+    }
+
+    #[test]
+    fn a_stop_while_the_watch_is_installed_leaves_nothing_watching() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = std::fs::canonicalize(dir.path()).unwrap();
+        let theme = Arc::new(ConfigTheme::new(config, || {}));
+        let stopping = Arc::clone(&theme);
+        theme.once_a_watcher_is_used(move |_| stopping.stop());
+        theme.watch();
+        assert!(!theme.watches());
     }
 
     #[test]
