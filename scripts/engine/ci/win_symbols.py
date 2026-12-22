@@ -5,16 +5,17 @@
 
 Writes <dest>/<zip name>-symbols.tar.xz and its .sha256. The archive holds chrome.dll.pdb/<ID>/chrome.dll.pdb, the layout
 of a symbol store. Refuses a .pdb whose ID isn't the one the zip's chrome.dll names, one with a path that holds a person's
-name, and an archive over 100 MB.
+name, and an archive over 100 MB. The engine doesn't wait for its symbols: whatever goes wrong here is a warning with the
+reason, also in the run's summary, no archive is left behind, and the exit code stays 0.
 """
 
 import argparse
 import hashlib
 import mmap
+import os
 import pathlib
 import re
 import struct
-import sys
 import tarfile
 import uuid
 import zipfile
@@ -113,12 +114,17 @@ def pack(engine_zip, out, dest):
             tar.addfile(info, pdb)
         size = len(pdb)
     if archive.stat().st_size > LARGEST_ARCHIVE:
-        packed_size = archive.stat().st_size
-        archive.unlink()
-        raise Refused(f"the archive would be {packed_size >> 20} MB")
+        raise Refused(f"the archive would be {archive.stat().st_size >> 20} MB")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n")
     print(f"{archive.name}: {archive.stat().st_size / 1048576:.1f} MB, {size / 1048576:.1f} MB unpacked, ID {guid.hex.upper()}{age:X}")
+
+
+def warn(engine, reason):
+    print(f"::warning title=Windows engine without symbols::{engine} has no symbols: {reason}")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as page:
+            page.write(f"**{engine} has no symbols:** {reason}. The engine itself is complete.\n")
 
 
 def main():
@@ -129,8 +135,10 @@ def main():
     arguments = parser.parse_args()
     try:
         pack(arguments.zip, arguments.out, arguments.dest)
-    except Refused as reason:
-        sys.exit(f"win_symbols: {reason}")
+    except Exception as problem:
+        for left in arguments.dest.glob(f"{arguments.zip.stem}-symbols.tar.xz*"):
+            left.unlink()
+        warn(arguments.zip.name, str(problem) if isinstance(problem, Refused) else f"packing them failed ({type(problem).__name__})")
 
 
 if __name__ == "__main__":

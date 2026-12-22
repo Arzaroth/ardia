@@ -1,4 +1,5 @@
 import hashlib
+import os
 import pathlib
 import struct
 import subprocess
@@ -71,19 +72,24 @@ class WindowsSymbolsTests(unittest.TestCase):
         if symbols is not None:
             (self.tmp / "chrome.dll.pdb").write_bytes(symbols)
         return subprocess.run([sys.executable, "-I", CI / "win_symbols.py", "--zip", zipped, "--out", self.tmp, "--dest", self.tmp],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=dict(os.environ, GITHUB_STEP_SUMMARY=str(self.tmp / "summary")))
 
     def refused(self, library, symbols, why):
+        (self.tmp / "summary").unlink(missing_ok=True)
         done = self.pack(library, symbols)
-        self.assertNotEqual(done.returncode, 0, why)
-        self.assertIn(why, done.stderr)
+        self.assertEqual(done.returncode, 0, "the engine doesn't wait for its symbols")
+        summary = (self.tmp / "summary").read_text()
+        self.assertIn(why, summary)
+        self.assertIn("::warning title=Windows engine without symbols::ardia-chromium-win-arm64.zip has no symbols: ", done.stdout)
+        self.assertIn(why, done.stdout)
         self.assertEqual(list(self.tmp.glob("*-symbols.tar.xz*")), [])
-        return done.stderr
+        return done.stdout + done.stderr + summary
 
     def test_the_archive_holds_the_file_under_its_id(self):
         symbols = pdb(names=b"names " * 700, missing_stream=True)
         done = self.pack(dll(), symbols)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((done.returncode, "::warning" in done.stdout), (0, False), done.stdout)
+        self.assertFalse((self.tmp / "summary").exists())
         archive = self.tmp / "ardia-chromium-win-arm64-symbols.tar.xz"
         with tarfile.open(archive) as tar:
             member, = tar.getmembers()
@@ -105,20 +111,43 @@ class WindowsSymbolsTests(unittest.TestCase):
         self.refused(dll(), pdb(names=split), "home folder")
 
     def test_the_build_machines_own_account_is_fine(self):
-        self.assertEqual(self.pack(dll(), pdb(names=b"\0/home/runner/work/a\0C:\\Users\\runneradmin\\a\0src/home/page.cc")).returncode, 0)
+        self.assertNotIn("::warning", self.pack(dll(), pdb(names=b"\0/home/runner/work/a\0C:\\Users\\runneradmin\\a\0src/home/page.cc")).stdout)
 
     def test_a_missing_or_broken_file_is_refused(self):
         self.refused(dll(), None, "left no")
         self.refused(dll(), b"not symbols", "isn't a symbols file")
         self.refused(dll(), pdb()[:-BLOCK], "cut short")
         self.refused(dll(symbols=False), pdb(), "names no symbols")
+        self.refused(dll()[:0x90], pdb(), "packing them failed")
 
     def test_packing_and_publishing_both_use_it(self):
-        tree, publish = (CI / "tree.sh").read_text(), (CI / "publish.sh").read_text()
+        tree = (CI / "tree.sh").read_text()
         self.assertIn('ci/win_symbols.py" --zip "$dest/ardia-chromium-win-$WIN_CPU.zip"', tree)
-        windows = publish.split("symbols=ardia-chromium-win-$cpu-symbols.tar.xz\n", 1)[1]
-        self.assertTrue(windows.lstrip().startswith('companions=("$asset.sha256" "$symbols" "$symbols.sha256")'))
-        self.assertIn('"$zip" "$zip.sha256" "$dest/$symbols" "$dest/$symbols.sha256" >&2', windows)
+
+    def test_an_engine_is_published_with_or_without_its_symbols(self):
+        source = (CI / "publish.sh").read_text()
+        block = source[source.index("    uploads=("):source.index("    row=$(printf")]
+        zipped, symbols = "ardia-chromium-win-arm64.zip", "ardia-chromium-win-arm64-symbols.tar.xz"
+        (self.tmp / zipped).write_text("engine")
+        script = ('set -euo pipefail\ngh() { echo "gh $*"; }\ntag_has_key() { :; }\nrepo=. key=k tag=t gh_repo=o/r\n'
+                  f'dest={self.tmp} asset={zipped} symbols={symbols}\nzip=$dest/$asset\ncompanions=("$asset.sha256")\n'
+                  + block + '\necho "companions ${companions[*]}" >&2\n')
+        env = dict(os.environ, GITHUB_STEP_SUMMARY=str(self.tmp / "summary"))
+        for there in (False, True):
+            if there:
+                (self.tmp / symbols).write_text("symbols")
+                (self.tmp / f"{symbols}.sha256").write_text("sum")
+                (self.tmp / "summary").unlink()
+            with self.subTest(symbols=there):
+                done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                upload, = (line for line in done.stderr.splitlines() if line.startswith("gh release upload"))
+                self.assertIn(f"/{zipped} ", upload)
+                self.assertEqual(symbols in upload, there)
+                self.assertEqual(f"companions {zipped}.sha256 {symbols} {symbols}.sha256" in done.stderr, there)
+                self.assertEqual("::warning title=Windows engine without symbols::" in done.stderr, not there)
+                self.assertEqual((self.tmp / "summary").exists(), not there)
+                self.assertNotIn("::warning", done.stdout)
 
 
 if __name__ == "__main__":

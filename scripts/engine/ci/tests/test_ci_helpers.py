@@ -1554,11 +1554,9 @@ esac
         out = run(*locked, env=env).stdout
         self.assertIn("row-win-arm64=", out)
         self.assertIn("needed=false", out)
-        without = [asset for asset in assets if asset["name"] != "ardia-chromium-win-arm64-symbols.tar.xz"]
+        without = [asset for asset in assets if "win-arm64-symbols" not in asset["name"]]
         write(self.tmp / "release", "HTTP/2 200 OK\r\n\r\n" + json.dumps({"prerelease": True, "draft": False, "assets": without}))
-        unfinished = run(*locked, env=env, check=False)
-        self.assertNotEqual(unfinished.returncode, 0)
-        self.assertNotIn("row-", unfinished.stdout)
+        self.assertIn("row-win-arm64=", run(*locked, env=env).stdout, "an engine whose symbols were refused is finished too")
         write(self.tmp / "release", "HTTP/2 200 OK\r\n\r\n" + release)
         write(self.tmp / "marker", '{"sha256":"wrong"}')
         bad = run(*locked, env=env, check=False)
