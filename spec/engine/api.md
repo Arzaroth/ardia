@@ -602,7 +602,8 @@ Good to know:
 
 - Services run on Chromium's UI thread and reply there. Do file work on `base::ThreadPool`.
 - A service may reply later, so its Rust method returns `Reply<T>`. A method that returns `EngineResult` needs a service
-  that always replies inline, as `ac_tab_resolve_password` does.
+  that sends its reply inside the call, as `ac_adaptive_dark_set` does. On Linux and Windows its profile must be loaded
+  already, because loading one makes the reply late.
 - Without a profile, the Mac calls the function directly. Linux and Windows load the Default profile first, and answer
   `profile not loaded` when they can't.
 - `TabWithId` finds only tabs in a browser window's tab strip, not extension popups.
