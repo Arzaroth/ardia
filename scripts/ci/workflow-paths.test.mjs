@@ -2269,7 +2269,7 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
   const { jobs } = YAML.parse(workflow("release.yml"));
   const checkout = (id) => jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   const selected = sparseSelection(t, checkout);
-  const shared = ["scripts/lib/releases.sh", "scripts/lib/launchservices.sh", "scripts/lib/instance.mjs", "scripts/lib/launchEnv.mjs", "scripts/lib/pid.mjs"];
+  const shared = ["scripts/lib/releases.sh", "scripts/lib/launchservices.sh", "scripts/lib/control-start.mjs", "scripts/lib/instance.mjs", "scripts/lib/launchEnv.mjs", "scripts/lib/pid.mjs"];
   const launch = [...shared, "version.env", "scripts/release.sh", "scripts/lib/paths.sh", "scripts/release/lib.sh", "scripts/release/engine-checks.sh",
     "scripts/release/launch-check.sh", "scripts/release/artifact-entry-fetch.mjs", "scripts/release/gpui-premain-dylibs.mjs", "scripts/verify-packaged-features.mjs", relative(REPO, CHECK_CLIENT_SOURCE).replaceAll("\\", "/")];
   const smoke = [...shared, ".claude/skills", ".github/release/signing.sh", "scripts/ci/ensure-timeout.sh", "scripts/release/keychains.sh",
@@ -5628,6 +5628,53 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
 });
 
 
+test("a restored PDD Kit cache starts without a reinstall and a partial one reinstalls", (t) => {
+  const { steps } = YAML.parse(workflow("verus.yml")).jobs["trust-gate"];
+  const install = steps.find((s) => s.name === "Install PDD Kit and its pinned Verus");
+  const cached = steps.find((s) => s.id === "pdd-cache").with.path.trim().split("\n");
+  const dir = mkdtempSync(join(tmpdir(), "verus-pdd-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  const saved = join(dir, "saved");
+  const downloads = join(dir, "downloads");
+  const installer = join(dir, "install.sh");
+  writeFileSync(installer, [
+    'mkdir -p "$HOME/.local/bin" "$HOME/.pdd-kit/app/bin"',
+    `printf '#!/bin/sh\\nexec sh "%s" "$@"\\n' "$HOME/.pdd-kit/app/bin/pdd-kit.mjs" >"$HOME/.local/bin/pdd-kit"`,
+    'chmod +x "$HOME/.local/bin/pdd-kit"',
+    `cat >"$HOME/.pdd-kit/app/bin/pdd-kit.mjs" <<'APP'`,
+    'case "$*" in',
+    '  --version) echo test ;;',
+    '  "tool verus ready") [ -f "$HOME/.pdd-kit/tools/verus" ] ;;',
+    '  "tool verus install") echo verus >>"$DOWNLOADS"; mkdir -p "$HOME/.pdd-kit/tools" && touch "$HOME/.pdd-kit/tools/verus" ;;',
+    '  *) exit 64 ;;',
+    'esac',
+    'APP',
+    '',
+  ].join("\n"));
+  const stubs = 'rustup() { echo rust-src; }\ncurl() { echo "$*" >>"$DOWNLOADS"; cat "$INSTALLER"; }\n';
+  const start = (paths) => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(downloads, { force: true });
+    mkdirSync(home);
+    for (const path of paths) {
+      const from = path.replace("~", saved);
+      if (existsSync(from)) cpSync(from, path.replace("~", home), { recursive: true });
+    }
+    const run = spawnSync("bash", ["--norc", "-ec", stubs + install.run], {
+      cwd: dir, encoding: "utf8",
+      env: { ...process.env, HOME: home, RUNNER_TEMP: dir, DOWNLOADS: downloads, INSTALLER: installer, PDD_KIT_VERSION: "test", VERUS_RUST_TOOLCHAIN: "test" },
+    });
+    assert.equal(run.status, 0, `${paths.join(", ")}: ${run.stdout}${run.stderr}`);
+    assert.ok(existsSync(join(home, ".pdd-kit/tools/verus")), `${paths.join(", ")} leaves Verus installed`);
+    return existsSync(downloads);
+  };
+  assert.equal(start([]), true, "an empty cache installs PDD Kit");
+  renameSync(home, saved);
+  assert.equal(start(cached), false, `the cached paths hold everything the pdd-kit launcher runs: ${cached.join(", ")}`);
+  for (const missing of cached) start(cached.filter((path) => path !== missing));
+});
+
 test("Verus and Kani use parallel checkouts and Verus caches tools with blobless sparse checkout", (t) => {
   const kani = YAML.parse(workflow("kani.yml"));
   assert.match(kani.jobs.plan.steps[0].run ?? "", /checkout\.workers 0/);
@@ -5688,49 +5735,33 @@ test("Verus and Kani use parallel checkouts and Verus caches tools with blobless
   assert.match(verify.run, /\[ ! -f "\$manifest" \]/);
 });
 
-test("a restored PDD Kit cache starts without a reinstall and a partial one reinstalls", (t) => {
-  const { steps } = YAML.parse(workflow("verus.yml")).jobs["trust-gate"];
-  const install = steps.find((s) => s.name === "Install PDD Kit and its pinned Verus");
-  const cached = steps.find((s) => s.id === "pdd-cache").with.path.trim().split("\n");
-  const dir = mkdtempSync(join(tmpdir(), "verus-pdd-cache-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const home = join(dir, "home");
-  const saved = join(dir, "saved");
-  const downloads = join(dir, "downloads");
-  const installer = join(dir, "install.sh");
-  writeFileSync(installer, [
-    'mkdir -p "$HOME/.local/bin" "$HOME/.pdd-kit/app/bin"',
-    `printf '#!/bin/sh\\nexec sh "%s" "$@"\\n' "$HOME/.pdd-kit/app/bin/pdd-kit.mjs" >"$HOME/.local/bin/pdd-kit"`,
-    'chmod +x "$HOME/.local/bin/pdd-kit"',
-    `cat >"$HOME/.pdd-kit/app/bin/pdd-kit.mjs" <<'APP'`,
-    'case "$*" in',
-    '  --version) echo test ;;',
-    '  "tool verus ready") [ -f "$HOME/.pdd-kit/tools/verus" ] ;;',
-    '  "tool verus install") echo verus >>"$DOWNLOADS"; mkdir -p "$HOME/.pdd-kit/tools" && touch "$HOME/.pdd-kit/tools/verus" ;;',
-    '  *) exit 64 ;;',
-    'esac',
-    'APP',
-    '',
-  ].join("\n"));
-  const stubs = 'rustup() { echo rust-src; }\ncurl() { echo "$*" >>"$DOWNLOADS"; cat "$INSTALLER"; }\n';
-  const start = (paths) => {
-    rmSync(home, { recursive: true, force: true });
-    rmSync(downloads, { force: true });
-    mkdirSync(home);
-    for (const path of paths) {
-      const from = path.replace("~", saved);
-      if (existsSync(from)) cpSync(from, path.replace("~", home), { recursive: true });
+test("a job that checks out only listed files gets every module its scripts import", () => {
+  const importsOf = (path) => [...repoFile(path).matchAll(/^(?:import|export) (?:[^;"'`]*? from )?"(\.{1,2}\/[^"]+)"/gm)].map((match) => posix.join(posix.dirname(path), match[1]));
+  const missing = new Set();
+  let checked = 0;
+  for (const name of readdirSync(join(REPO, ".github/workflows")).filter((file) => file.endsWith(".yml"))) {
+    for (const [job, { steps = [] }] of Object.entries(YAML.parse(workflow(name), { merge: true }).jobs ?? {})) {
+      const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+      const lists = checkouts.map((step) => step.with?.["sparse-checkout"]).filter(Boolean);
+      if (!lists.length || lists.length < checkouts.length || checkouts.some((step) => step.with["sparse-checkout-cone-mode"] !== false)) continue;
+      const entries = lists.join("\n").split("\n").map((line) => line.trim().replace(/^\//, "")).filter(Boolean);
+      const has = (path) => entries.some((entry) => globToRegExp(entry.endsWith("/") ? `${entry}**` : entry).test(path));
+      const run = steps.map((step) => step.run ?? "").join("\n");
+      const started = [...run.matchAll(/\bnode (?:--test )?(scripts\/[\w./-]+\.mjs)/g)].map((match) => match[1]);
+      const scripts = new Set([...entries.filter((entry) => /^[\w./-]+(?<!\.test)\.mjs$/.test(entry)), ...started].filter((path) => has(path) && existsSync(join(REPO, path))));
+      const seen = new Set();
+      const follow = (path) => {
+        if (seen.has(path) || !statSync(join(REPO, path), { throwIfNoEntry: false })?.isFile()) return;
+        seen.add(path);
+        for (const next of importsOf(path)) {
+          if (!has(next)) missing.add(`${name} ${job}: ${path} imports ${next}`);
+          follow(next);
+        }
+      };
+      for (const path of scripts) follow(path);
+      checked += scripts.size;
     }
-    const run = spawnSync("bash", ["--norc", "-ec", stubs + install.run], {
-      cwd: dir, encoding: "utf8",
-      env: { ...process.env, HOME: home, RUNNER_TEMP: dir, DOWNLOADS: downloads, INSTALLER: installer, PDD_KIT_VERSION: "test", VERUS_RUST_TOOLCHAIN: "test" },
-    });
-    assert.equal(run.status, 0, `${paths.join(", ")}: ${run.stdout}${run.stderr}`);
-    assert.ok(existsSync(join(home, ".pdd-kit/tools/verus")), `${paths.join(", ")} leaves Verus installed`);
-    return existsSync(downloads);
-  };
-  assert.equal(start([]), true, "an empty cache installs PDD Kit");
-  renameSync(home, saved);
-  assert.equal(start(cached), false, `the cached paths hold everything the pdd-kit launcher runs: ${cached.join(", ")}`);
-  for (const missing of cached) start(cached.filter((path) => path !== missing));
+  }
+  assert.ok(checked > 10, `only ${checked} scripts were followed`);
+  assert.deepEqual([...missing].sort(), []);
 });

@@ -29,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -139,13 +140,23 @@ class ArdiaRustApp : Application(), SyncOwner {
         syncState.value = sync
         SyncProcessWatch(sync).attach()
         SystemEntryPoints.watch(this, store, sync, scope)
+        scope.launch(Dispatchers.Default) { dropUnlistedIcons(browser, sync) }
         scope.launch {
             sync.received.collect { notices -> browser.notice(if (notices.size == 1) "Tab from ${notices[0].device}" else "${notices.size} tabs from your devices") }
         }
         scope.launch { store.maintain() }
-        scope.launch(Dispatchers.IO) { browser.runAutoArchive() }
+        browser.runAutoArchive()
         browser.engine.prepareNewWebView()
         AppUpdates.start(this, scope, browser::openSettings)
+    }
+
+    private suspend fun dropUnlistedIcons(browser: Browser, sync: AndroidSync) {
+        combine(sync.loaded, sync.state) { loaded, state -> loaded || state.view != null }.first { it }
+        FaviconCache.followDeletes(browser.store) {
+            val profiles = sync.state.value.view?.profiles.orEmpty()
+            val shownHere = profiles.flatMap { it.history }.map { it.url } + browser.sitePermissions.grants.value.map { it.origin }
+            browser.store.history.listedIcons(profiles, shownHere)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
