@@ -14,6 +14,8 @@ The owner's own words:
 4. never hide a main button without asking me
 5. never change how the sidebar looks without asking me
 
+These rules are for changes after 0.2.53-nightly.5. What that nightly already does stays as it is.
+
 - "me" is the owner of Ardia personally, not whoever is driving the session.
 - Only the owner can change or remove a rule.
 - Under rules 3, 4 and 5, an agent asks the owner in chat and waits for their answer.
