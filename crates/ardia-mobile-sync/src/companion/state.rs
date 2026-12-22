@@ -1,3 +1,4 @@
+use super::view::View;
 use crate::clock;
 use crate::host::Host;
 use crate::js;
@@ -525,7 +526,8 @@ impl Companion {
         true
     }
 
-    pub(crate) fn view_is_new(&mut self, json: String) -> bool {
+    pub(crate) fn view_is_new(&mut self, view: &View) -> bool {
+        let json = view.fingerprint();
         if json == self.view_json {
             return false;
         }

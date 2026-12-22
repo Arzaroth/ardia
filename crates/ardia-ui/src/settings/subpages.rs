@@ -2189,8 +2189,7 @@ pub fn engine_patch_with_color(
     url: &str,
     brand_color: &str,
 ) -> Result<ardia_state::settings::SettingsPatch, String> {
-    use ardia_state::omnibox::engines::all_engines;
-    use ardia_state::omnibox::site_search::validate_custom_engine;
+    use ardia_state::omnibox::engines::{all_engines, validate_custom_engine};
     let mut list = settings.custom_search_engines.clone();
     if let Some(id) = id
         && !list.iter().any(|e| e.id == id)

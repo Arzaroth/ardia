@@ -6,7 +6,7 @@ use super::theme::{ViewTheme, theme_of};
 use crate::collate::locale_compare;
 use crate::js;
 use ardia_sync_merge::order::folder_children;
-use ardia_sync_merge::{IndexMap, ScopeState};
+use ardia_sync_merge::{IndexMap, ScopeState, js_json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -139,6 +139,15 @@ pub struct View {
     pub logins_truncated: bool,
     pub search: Option<ViewSearch>,
     pub look: Option<ViewLook>,
+}
+
+impl View {
+    pub(crate) fn fingerprint(&self) -> String {
+        let search = self.search.as_ref();
+        let deleted = search.map(|search| (search.url_cleared, search.engines_complete));
+        let shown = serde_json::to_value(self).unwrap_or(Value::Null);
+        format!("{}{deleted:?}", js_json(&shown))
+    }
 }
 
 pub fn visible<'a>(
@@ -577,5 +586,28 @@ pub fn build_view(scopes: &IndexMap<String, ScopeState>, me: &str) -> View {
         logins_truncated,
         search: search_of(app),
         look: look_of(app),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deletion_the_phone_can_not_see_in_the_lists_is_still_a_new_view() {
+        let view = |url_cleared, engines_complete| View {
+            search: Some(ViewSearch {
+                engine_id: "google".into(),
+                custom_url: None,
+                custom_engines: Vec::new(),
+                url_cleared,
+                engines_complete,
+            }),
+            ..View::default()
+        };
+        let before = view(false, false).fingerprint();
+        assert_eq!(before, view(false, false).fingerprint());
+        assert_ne!(before, view(true, false).fingerprint());
+        assert_ne!(before, view(false, true).fingerprint());
     }
 }

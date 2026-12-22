@@ -1,3 +1,5 @@
+use ardia_mobile_store::{SettingKey, SettingValue};
+
 use super::*;
 use crate::Core;
 use crate::tests::config;

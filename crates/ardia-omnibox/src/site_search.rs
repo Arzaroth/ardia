@@ -1,6 +1,5 @@
 use super::engines::{
-    CustomSearchEngine, SearchEngine, normalize_brand_color, search_template_error,
-    valid_search_template, validate_engine_with_color,
+    SearchEngine, normalize_brand_color, search_template_error, valid_search_template,
 };
 use super::url::{host_of, search_url_for};
 use serde::{Deserialize, Serialize};
@@ -328,23 +327,6 @@ pub fn validate_site_search(
         url: url.into(),
         brand_color,
     })
-}
-
-pub fn validate_custom_engine(
-    name: &str,
-    keyword: &str,
-    url: &str,
-    brand_color: &str,
-    sites: &[CustomSiteSearch],
-    engines: &[SearchEngine],
-    ignore_id: Option<&str>,
-) -> Result<CustomSearchEngine, String> {
-    let engine = validate_engine_with_color(name, keyword, url, brand_color, engines, ignore_id)?;
-    let keyword = &engine.keyword;
-    if sites.iter().any(|s| same_shortcut(&s.keyword, keyword)) {
-        return Err(format!("“{keyword}” is already used by a site search."));
-    }
-    Ok(engine)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
