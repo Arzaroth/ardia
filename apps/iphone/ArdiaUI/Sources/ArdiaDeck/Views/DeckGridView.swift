@@ -43,11 +43,6 @@ struct DeckGridView: View {
       .padding(.top, DeckGridLayout.topPadding)
       .padding(.bottom, slack)
       .scrollTargetLayout()
-      .frame(minHeight: max(geometry.height - layout.top - layout.bottom, 0), alignment: .top)
-      .contentShape(.rect)
-      .gesture(SpatialTapGesture().onEnded { tap in
-        if layout.isBackground(tap.location, count: deck.tabs.count, contentTop: deck.gridContentTop, geometry: geometry) { onBackgroundTap() }
-      })
     }
     .scrollPosition($position, anchor: .center)
     .contentMargins(.top, layout.top, for: .scrollContent)
@@ -61,6 +56,12 @@ struct DeckGridView: View {
     .modifier(DeckGridFade(layout: layout))
     .scrollIndicators(.hidden)
     .scrollDismissesKeyboard(.immediately)
+    .contentShape(.rect)
+    .gesture(SpatialTapGesture().onEnded { tap in
+      let contentTop = deck.gridContentTop
+      let point = CGPoint(x: tap.location.x, y: tap.location.y - contentTop)
+      if layout.isBackground(point, count: deck.tabs.count, contentTop: contentTop, geometry: geometry) { onBackgroundTap() }
+    })
     .onAppear {
       if let selected = deck.snapshot.selectedId, deck.tabs.contains(where: { $0.id == selected }) {
         position.scrollTo(id: selected, anchor: .center)
