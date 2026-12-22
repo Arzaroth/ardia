@@ -15,15 +15,16 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "rustfmt.toml"
-      - "scripts/build-gpui-macos*"
-      - "scripts/release/gpui-*"
+      - "scripts/build-gpui-macos.sh"
+      - "scripts/release/gpui-premain-dylibs.mjs"
       - "scripts/ci/gpui-cache-times.py"
       - "scripts/ci/gpui-linux-*"
-      - "scripts/ci/linux-*"
+      - "scripts/ci/linux-node24.sh"
       - "scripts/linux/apt-install.sh"
       - "scripts/linux/install.sh"
       - "scripts/linux/package.py"
       - "scripts/linux/linux_formats.py"
+      - "scripts/linux/ardia-launch"
       - "scripts/linux/rpm/*.repo"
       - "scripts/windows/sign-update.mjs"
       - "scripts/release/windows-feeds.sh"
@@ -37,7 +38,6 @@ on:
       - "engine/chromium/**/resources/**"
       - "engine/patches/build/chromium-originals/**/resources/**"
       - "clippy.toml"
-      - ".github/workflows/agent-check.yml"
       - ".github/actions/rust-env/**"
       - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
@@ -58,7 +58,6 @@ on:
       - "scripts/ci/metal-toolchain.sh"
       - "scripts/ci/rustup.sh"
       - "scripts/ci/free-disk.sh"
-      - "scripts/ci/gpui-film-tools.sh"
       - "scripts/ci/gpui-rustdoc.rs"
       - "scripts/ci/gpui-tests.py"
       - "scripts/ci/gpui-tests.test.py"
@@ -95,8 +94,8 @@ env:
   GIT_CONFIG_VALUE_1: "30"
 
 concurrency:
-  group: gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
+  group: gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
@@ -125,7 +124,7 @@ jobs:
             await vouch.gate({ github, context, core });
 
   plan:
-    name: GPUI test scope
+    name: GPUI test scope${{ github.event.pull_request.draft && ' (draft)' || '' }}
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
@@ -1614,6 +1613,7 @@ jobs:
             /engine/ardiacore/src/ardia/core/**/*.cc
             /engine/ardiacore/src/ardia/core/**/*.mm
             /engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js
+            /scripts/linux/ardia-launch
             /scripts/linux/rpm/*.repo
             /scripts/release/windows-feeds.sh
             /scripts/windows/sign-update.mjs

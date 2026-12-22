@@ -130,6 +130,8 @@ ac_passwords_replace.cc
 ac_permission_prompts.cc
 ac_permission_prompts.h
 ac_process.cc
+ac_profile_deletion.cc
+ac_profile_deletion.h
 ac_reauth.cc
 ac_reauth.h
 ac_registrable_domains.cc
@@ -149,5 +151,6 @@ ac_tab_restore.h
 ac_tab_restore_history.cc
 ac_tab_restore_internal.h
 ac_tabs.cc
+ac_tracing.cc
 ac_zoom.cc
 public/ac_engine.h

@@ -9,7 +9,8 @@ use ardia_theme::IconTheme;
 use ardia_ui::host_data::{
     CastPanel, ExtensionList, ExtensionPopupView, HostSignal, ImportProgress, SyncStatus,
 };
-use ardia_ui::{HostCommand, HostTabView, UiHost, UtilityWindowKind};
+use ardia_ui::{Confirmation, HostCommand, HostTabView, UiHost, UtilityWindowKind};
+use futures::channel::oneshot::Receiver;
 use gpui::AnyWindowHandle;
 
 use super::{AppCoordinator, PAGE_DRAW_STATE_SCRIPT, ShellEffect, platform, top_app};
@@ -515,9 +516,9 @@ impl UiHost for AppCoordinator {
     fn search_suggestions(
         &self,
         profile_id: ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        self.fetch_search_suggestions(&profile_id, url)
+        self.fetch_search_suggestions(&profile_id, request)
     }
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
@@ -818,12 +819,12 @@ impl UiHost for AppCoordinator {
         self.export_bookmarks_of(&window_id, &profile_id);
     }
 
-    fn confirm_in_window(
-        &self,
-        window_id: WindowId,
-        question: ardia_ui::Confirmation,
-    ) -> futures::channel::oneshot::Receiver<bool> {
+    fn confirm_in_window(&self, window_id: WindowId, question: Confirmation) -> Receiver<bool> {
         self.ask_in_window(&window_id, question)
+    }
+
+    fn profile_data_stays(&self, profile: &ProfileId) -> Receiver<bool> {
+        self.profile_data_stays(profile)
     }
 
     fn confirm_attached(
@@ -987,10 +988,10 @@ impl UiHost for AppCoordinator {
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
         let engine_tab = self.engine_tabs.left(tab_id)?;
         let engine = self.engine()?;
-        let side = self.side()?.borrow();
-        let view = side.views.get(&engine_tab)?;
+        self.forget_gone_views();
+        let view = self.side()?.borrow().views.get(&engine_tab)?.clone();
         engine
-            .page_view(view, ardia_engine::PageViewQuery::IsEditingText)
+            .page_view(&view, ardia_engine::PageViewQuery::IsEditingText)
             .ok()
     }
 
@@ -1344,7 +1345,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn video_tour(&self) -> bool {
-        crate::app_commands::video_tour_url().is_some()
+        ardia_state::commands::offers_video_tour()
     }
 
     fn navigation_steps(
@@ -1793,8 +1794,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn settings_pane_shown(&self, pane: Option<&'static str>) {
-        crate::webui_pages::settings_shown(pane);
-        platform::settings_pane_shown(pane);
+        self.note_settings_pane(pane);
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
