@@ -601,8 +601,8 @@ It covers profiles that share another's data (tabs are each profile's own).
     that profile's first sync. A tab that aged out at this launch, was closed elsewhere more than a day ago and
     brought back there, opens here; if someone then closes that window and turns sync off and on in the same launch,
     `aged_out` is read again and the tab stays away. If someone restores a tab and closes its window before the store
-    watcher starts, about a second after launch, the tab stays away. With a single computer the list only grows, as
-    the live records behind it already did; nothing deletes either yet
+    watcher starts, shortly after launch, the tab stays away. With a single computer the list only grows, as the live
+    records behind it already did; nothing deletes either yet
     ([#14105](https://github.com/ardia-browser/ardia/issues/14105)).
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
