@@ -1,0 +1,9 @@
+id: pasteboard-shared-by-name
+valid:
+  - "fn f(name: &NSString) { let own = OwnBoard::named(name); }"
+  - "fn f() { let board: *mut AnyObject = unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }; }"
+  - "fn f() { let board: *mut AnyObject = unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] }; }"
+invalid:
+  - "fn f(name: &NSString) { let board: *mut AnyObject = unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: name] }; }"
+  - "fn f(name: &NSString) { let board = NSPasteboard::pasteboardWithName(name); }"
+  - "fn f(name: &str) { let item = gpui_macos::read_pasteboard_with_name(name); }"

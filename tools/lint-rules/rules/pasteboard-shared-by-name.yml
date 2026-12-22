@@ -1,0 +1,16 @@
+id: pasteboard-shared-by-name
+language: rust
+severity: error
+message: "AppKit gives every caller of pasteboardWithName the same object for a name, and two threads using one object can crash"
+note: "Off the main thread, read through text_services::remote_paste::own_board::OwnBoard, which gives each reader an object of its own. On the main thread, use the board you already have."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/ardia-app/src/private_pasteboard/macos.rs
+rule:
+  any:
+    - kind: macro_invocation
+      regex: '(?s)^(objc2::)?msg_send!.*\bpasteboardWithName\b'
+    - pattern: $CLASS::pasteboardWithName($$$)
+    - pattern: gpui_macos::read_pasteboard_with_name($$$)
