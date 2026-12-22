@@ -79,6 +79,23 @@
       "detected": false
     },
     {
+      "id": "native-crash:minidump",
+      "source": "native",
+      "guard": "Linux and Windows crash dumps, read only from inside the profile the engine reports it opened. Linux also needs the crash handler to have been given that same folder by ardia-launch, which picks it by the app's own rule, and Windows reads only with an engine that keeps every launch's dumps in its own profile and nothing when dumps were sent elsewhere, so no launch reads another profile's crashes. Each scan opens at most 512 files and 256 MiB, skips any over 32 MiB, keeps the newest five browser and five helper crashes and resumes after the last file it finished with, separately for each folder; a file it can't read yet holds the rest for at most five scans. Every offset, count, text length and stack step is bounded, and so is the text read from all annotations together. Only the module and offset of a frame, the signal or exception code, process kind, uptime, version and build IDs are kept: never memory, folders, annotations or an unknown library's name. It is sent once, through the same consent as a Mac crash report, and never for a crash from while sharing was off.",
+      "checks": [
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#every_cut_and_every_damaged_byte_is_read_without_a_panic",
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#a_chain_of_repeated_return_addresses_stops_at_the_step_limit",
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#notes_shared_by_every_module_are_read_only_up_to_the_budget",
+        "crates/ardia-app/src/hosted_desktop/linux.rs#the_launcher_and_the_app_agree_on_the_crash_folder_for_every_way_to_name_one",
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#nothing_from_memory_folders_or_annotations_leaves_with_a_crash",
+        "crates/ardia-telemetry/src/native_crash/dump_scan/tests.rs#malformed_dumps_and_helper_crashes_never_hide_a_browser_crash",
+        "crates/ardia-telemetry/src/native_crash/dump_folder.rs#linux_reads_only_the_folder_the_launcher_gave_this_profile",
+        "crates/ardia-telemetry/tests/integration/consent.rs#no_launch_sends_a_crash_from_another_profile_on_linux_or_windows",
+        "crates/ardia-telemetry/tests/integration/consent.rs#a_crash_dump_written_while_sharing_was_off_is_never_sent"
+      ],
+      "detected": false
+    },
+    {
       "id": "chromium-page-message:appBadge",
       "source": "frame",
       "guard": "Main frame only, browser-verified origin; sets the badge for that origin's installed app",
@@ -659,9 +676,10 @@
     {
       "id": "search-engine:customEngineFrom",
       "source": "sync",
-      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host",
+      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host. The desktop app can send only a SuggestRequest, which an engine or an approved provider builds from its own template with a host the typed text can't change",
       "checks": [
-        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error"
+        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed"
       ],
       "findings": [
         "C2",
@@ -1586,12 +1604,13 @@
     {
       "id": "android-media-card:artwork",
       "source": "page",
-      "guard": "Android's system media card shows artwork whose address a page sets. PageMediaMessage.artwork keeps only plain https addresses, and the card carries none for an Incognito tab. PageMediaSessionService gives media3 its own BitmapLoader (PageMediaArtwork), so media3 never opens a connection: the bytes come from HttpFaviconFetcher, which checks every redirect hop and DNS answer against ResearchAddressPolicy and stops at 1 MiB, and FaviconPixels.decode scales them to 512 px",
+      "guard": "Android's system media card shows artwork whose address a page sets. PageMediaMessage.artwork keeps only plain https addresses, and the card carries none for an Incognito tab. PageMediaSessionService gives media3 its own BitmapLoader (PageMediaArtwork), so media3 never opens a connection: the bytes come from HttpFaviconFetcher in its HTTPS-only mode, so no redirect can move the request to plain HTTP, and it checks every redirect hop and DNS answer against ResearchAddressPolicy and stops at 1 MiB, and FaviconPixels.decode scales them to 512 px",
       "checks": [
         "packages/phone/android/src/main/java/com/ardia/browser/PageMediaSessionService.kt#setBitmapLoader(CacheBitmapLoader(artwork))",
         "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun artwork",
         "apps/android/app/src/main/kotlin/com/ardia/android/media/NowPlaying.kt#PageMediaSessionHub.artwork = ",
-        "apps/android/app/src/test/kotlin/com/ardia/android/media/MediaCardArtworkTest.kt#fun everyMediaSessionLoadsArtworkThroughArdia"
+        "apps/android/app/src/test/kotlin/com/ardia/android/media/MediaCardArtworkTest.kt#fun everyMediaSessionLoadsArtworkThroughArdia",
+        "apps/android/app/src/test/kotlin/com/ardia/android/media/MediaCardArtworkTest.kt#fun cardArtworkNeverLeavesHttps"
       ],
       "detected": false
     },
@@ -1695,6 +1714,18 @@
       "guard": "The page media script selects an attached fullscreen video before audible media, including muted, silent, short and paused video. WebKit fullscreen events keep only a weak element reference. Native frame selection also prioritizes fullscreen video; commands go only to that frame, and Android carries its playback identity as well. The button shares the media script's page world so its fixed player flags are visible on iPhone; these are page-owned presentation hints, never permissions. Removed and hidden button targets are released. Assistant usage comes only from native fullscreen interactions and maps three fixed actions to consent-gated daily counts, with private or unknown-privacy pages excluded and no media identity, positions or adjustment values",
       "checks": [
         "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#fullscreenVideoKeepsCommandsAndStateWhenAnotherFrameStartsAudio"
+      ],
+      "detected": false
+    },
+    {
+      "id": "iphone-favicons:siteIcon",
+      "source": "page",
+      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, over an ephemeral session with no cookies or credentials and its own 8 MB cache in Caches/SiteIcons. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. Files over 512 KiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded. Redirects and DNS answers are not checked yet (#6321)",
+      "checks": [
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#nonisolated static func siteHost",
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#public func load",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#incognitoNeverAsksForAnIcon",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#onlyTheSiteItselfIsAsked"
       ],
       "detected": false
     },
