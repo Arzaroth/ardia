@@ -321,7 +321,6 @@
     "crates/ardia-ui/src/window/browser_window.rs sidebar_drawn",
     "crates/ardia-ui/src/window/browser_window.rs viewport_report",
     "crates/ardia-ui/src/window/browser_window.rs watches_page_focus",
-    "crates/ardia-ui/src/window/caption_buttons.rs strip_body_right",
     "crates/ardia-ui/src/window/capture/model.rs is_up",
     "crates/ardia-ui/src/window/layout.rs strip_peek_at",
     "crates/ardia-ui/src/window/native_views.rs hole_of",

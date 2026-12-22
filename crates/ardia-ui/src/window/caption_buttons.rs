@@ -893,6 +893,8 @@ pub fn strip_corner_room(layout: &crate::window::layout::ChromeLayout, platform:
             )
             .len(),
         )
+    } else if layout.strip_hidden() {
+        strip_body_right(layout, platform)
     } else {
         0.0
     }
@@ -1405,13 +1407,8 @@ pub fn strip_peek_window_controls(
     )
 }
 
-pub fn strip_body_right(
-    layout: &crate::window::layout::ChromeLayout,
-    platform: Platform,
-    body_right: f32,
-    pad: f32,
-) -> f32 {
-    corner_left(layout, platform).map_or(pad, |left| pad.max(body_right - left + CORNER_GAP))
+fn strip_body_right(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> f32 {
+    corner_left(layout, platform).map_or(0.0, |left| layout.width - left + CORNER_GAP)
 }
 
 fn draw_controls(
@@ -2713,17 +2710,12 @@ mod tests {
         use ardia_state::model::EffectiveLayout;
         let layout = hidden_layout(EffectiveLayout::TopStrip, 0.0, 0.0, false);
         let left = corner_left(&layout, Platform::Windows).expect("a corner");
-        let body_right = layout.resting_strip_peek().right();
-        let pad = strip_body_right(&layout, Platform::Windows, body_right, 8.0);
+        let items_end = layout.width - strip_corner_room(&layout, Platform::Windows);
         assert!(
-            body_right - pad <= left - CORNER_GAP + 0.01,
-            "the strip's items end left of minimize at {left}: {}",
-            body_right - pad
+            items_end <= left - CORNER_GAP + 0.01,
+            "the strip's items end left of minimize at {left}: {items_end}"
         );
-        assert_eq!(
-            strip_body_right(&layout, Platform::Mac, body_right, 8.0),
-            8.0
-        );
+        assert_eq!(strip_corner_room(&layout, Platform::Mac), 0.0);
     }
 
     #[test]
