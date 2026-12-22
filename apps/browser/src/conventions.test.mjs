@@ -1405,13 +1405,17 @@ if (ARGS.includes("--expired")) {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
     const users = files.map((path) => ({ path, text: readFileSync(REPO + path, "utf8") })).filter(({ text }) => /^import com\.ardia\.mobile\.Core$/m.test(text));
     assert.ok(users.length > 5);
-    const unsaved = users.flatMap(({ path, text }) => {
-      const cores = new Set([...text.matchAll(/\bval (\w+)(?:: Core)? = (?:try \{\s*)?(?:Core\.\w+|core)\(/g)].map((match) => match[1]));
-      return [...text.matchAll(/\b(\w+)\??\.close\(\)/g)]
-        .filter(({ 1: name, index }) => cores.has(name) && !new RegExp(`\\b${name}\\??\\.shutdown\\(\\)`).test(text.slice(0, index)))
-        .map(({ 1: name }) => `${path}: call ${name}.shutdown() before ${name}.close()`);
-    });
-    assert.deepEqual(unsaved, []);
+    const unsaved = (text) => {
+      const opened = [...text.matchAll(/\bval (\w+)(?:: Core)? = (?:try \{\s*)?(?:Core\.\w+|core)\(/g)];
+      return [...text.matchAll(/\b(\w+)\??\.close\(\)/g)].flatMap(({ 1: name, index }) => {
+        const core = opened.findLast((match) => match[1] === name && match.index < index);
+        return core && !new RegExp(`\\b${name}\\??\\.shutdown\\(\\)`).test(text.slice(core.index, index)) ? [name] : [];
+      });
+    };
+    const saved = "val core = core()\ncore.shutdown()\ncore.close()\n";
+    assert.deepEqual(unsaved(saved), []);
+    assert.deepEqual(unsaved(`${saved}val core = core()\ncore.close()\n`), ["core"], "another core's shutdown() doesn't count");
+    assert.deepEqual(users.flatMap(({ path, text }) => unsaved(text).map((name) => `${path}: call ${name}.shutdown() before ${name}.close()`)), []);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
