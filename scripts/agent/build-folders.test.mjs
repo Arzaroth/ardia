@@ -66,7 +66,7 @@ test("incremental caches nothing used for 6 h go, for every profile, and nothing
   const kept = [unitIn("debug", "incremental", "state-2def"), unitIn("debug", "build", "incremental", "0123456789abcdef"), unitIn("notes", "incremental", "mine")];
   used(kept[0]);
   fs.symlinkSync(kept[2], path.join(target, "debug", "incremental", "link"));
-  for (const dir of idle) fs.utimesSync(dir, 1, 1);
+  for (const dir of idle) for (const part of ["s-1/dep-graph.bin", "s-1", "."]) fs.utimesSync(path.join(dir, part), 1, 1);
   assert.equal(pruneIncremental(target, { measure: () => null }).folders, 0, "a clone of an old snapshot counts from when it was made, whatever its times say");
   assert.deepEqual(pruneIncremental(target, { now: Date.now() + 7 * HOUR, measure: () => null }), { folders: 2, unique: null });
   assert.deepEqual([...idle, ...kept].map((dir) => fs.existsSync(path.join(dir, "s-1", "dep-graph.bin"))), [false, false, true, true, true]);
