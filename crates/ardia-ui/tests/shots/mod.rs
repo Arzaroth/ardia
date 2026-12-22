@@ -11,6 +11,7 @@ mod handoff;
 mod input;
 mod link_drop;
 mod little_ardia;
+mod live_cost;
 mod media_pill;
 mod overlay_stage;
 mod plugin_tabs;
@@ -294,6 +295,10 @@ fn roll(shot: &mut Shot, film: Film) {
 }
 
 pub fn main() {
+    if let Ok(what) = std::env::var("LIVE_COST") {
+        live_cost::run(&what);
+        return;
+    }
     if let Ok(mode) = std::env::var("ARDIA_GOLDENS") {
         golden::run(&mode);
         return;
