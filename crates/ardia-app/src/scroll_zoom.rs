@@ -354,6 +354,7 @@ fn note_user_zoom(queue: &mut UserZooms, tab: TabId) {
 
 pub(crate) fn document_committed(tab: &TabId) {
     if let Ok(mut wheel) = wheel().lock() {
+        wheel.armed.remove(tab);
         wheel.forget_document(tab);
     }
 }

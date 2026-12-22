@@ -2439,8 +2439,8 @@
       if (!withCommand(e)) return disarm();
       const dy = deltaY(e);
       if (!dy) return;
-      const prevented = defaultPrevented(e);
-      const handled = prevented || !cancelable(e);
+      const handled = defaultPrevented(e) || !cancelable(e);
+      const prevented = e.isTrusted === true && defaultPrevented(e);
       if (!handled) apply(cancel, e, []);
       send("commandWheel", { document: wheelDocument, handled, prevented, dy });
     });

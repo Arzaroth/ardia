@@ -2135,8 +2135,8 @@
     };
     const onCommandWheel = guard((e) => {
       if (!withCommand(e)) return disarm();
-      const prevented = defaultPrevented(e);
-      const handled = prevented || !cancelable(e);
+      const handled = defaultPrevented(e) || !cancelable(e);
+      const prevented = e.isTrusted === true && defaultPrevented(e);
       if (!handled) apply(cancel, e, []);
       send("commandWheel", { handled, prevented, dy: deltaY(e) });
     });
