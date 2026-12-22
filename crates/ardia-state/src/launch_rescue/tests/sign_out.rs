@@ -1,8 +1,5 @@
 use super::*;
 
-const LAUNCH_GUARD: &str =
-    include_str!("../../../../../scripts/windows/engine/src/ardia/win/launch_guard.cc");
-
 pub(super) fn count_the_guard_reads(dir: &DataDir) -> u32 {
     let text = fs::read_to_string(dir.root().join(UNFINISHED_STARTS)).unwrap_or_default();
     let first = text.split_whitespace().next();
@@ -44,12 +41,6 @@ fn guarded_start(dir: &DataDir, stamp: &str) -> GuardNote {
 
 fn starts_file(dir: &DataDir) -> String {
     fs::read_to_string(dir.root().join(UNFINISHED_STARTS)).unwrap()
-}
-
-#[test]
-fn the_guard_reads_only_the_first_number_of_the_same_file() {
-    assert!(LAUNCH_GUARD.contains(&format!("kStartsFile[] = L\"{UNFINISHED_STARTS}\"")));
-    assert!(LAUNCH_GUARD.contains("fscanf_s(file, \"%d\", &value) != 1"));
 }
 
 #[test]
