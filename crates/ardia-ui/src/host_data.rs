@@ -172,11 +172,12 @@ impl HostLink {
             let _ = sender.unbounded_send(topics);
         });
         let task = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(mut topics) = receiver.next().await {
                 while let Ok(more) = receiver.try_recv() {
                     topics |= more;
                 }
-                if !crate::store_link::deliver(&view, cx, |view, window, cx| {
+                if !crate::store_link::deliver(&view, cx, &mut missed_one, |view, window, cx| {
                     on_change(view, topics, window, cx)
                 }) {
                     break;

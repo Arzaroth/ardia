@@ -33,8 +33,9 @@ impl SidebarEdge {
             let _ = sender.unbounded_send(event);
         });
         let events = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(event) = receiver.next().await {
-                if !crate::store_link::deliver(&view, cx, |view, window, cx| {
+                if !crate::store_link::deliver(&view, cx, &mut missed_one, |view, window, cx| {
                     view.native_sidebar_edge(event, window, cx)
                 }) {
                     break;

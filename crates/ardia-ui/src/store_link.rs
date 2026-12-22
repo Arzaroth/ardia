@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use ardia_state::store::Update;
@@ -22,17 +21,16 @@ pub(crate) fn utility_snapshot(store: &BrowserStore) -> Arc<BrowserState> {
     snapshot
 }
 
-static MISSED_A_CHANGE: AtomicBool = AtomicBool::new(false);
-
 pub(crate) fn deliver<V: 'static>(
     view: &WeakEntity<V>,
     cx: &mut AsyncWindowContext,
+    missed_one: &mut bool,
     update: impl FnOnce(&mut V, &mut Window, &mut Context<V>),
 ) -> bool {
     let told = cx.update(|window, cx| view.update(cx, |view, cx| update(view, window, cx)).is_ok());
     told.unwrap_or_else(|problem| {
         let open = view.upgrade().is_some();
-        if open && !MISSED_A_CHANGE.swap(true, Ordering::Relaxed) {
+        if open && !std::mem::replace(missed_one, true) {
             log::warn!("an open window missed a change: {problem:#}");
         }
         open
@@ -59,11 +57,12 @@ impl StoreLink {
         });
         let _ = first.unbounded_send(Topics::ALL);
         let task = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(mut topics) = receiver.next().await {
                 while let Ok(more) = receiver.try_recv() {
                     topics = topics | more;
                 }
-                if !deliver(&view, cx, |view, window, cx| {
+                if !deliver(&view, cx, &mut missed_one, |view, window, cx| {
                     on_change(view, topics, window, cx)
                 }) {
                     break;
@@ -257,8 +256,9 @@ impl StoreLink {
     ) -> Self {
         let (subscription, mut receiver) = scoped_changes_after(store, interest, applied_revision);
         let task = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(change) = receiver.next().await {
-                if !deliver(&view, cx, |view, window, cx| {
+                if !deliver(&view, cx, &mut missed_one, |view, window, cx| {
                     on_change(view, change, window, cx)
                 }) {
                     break;
