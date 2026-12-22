@@ -9,9 +9,10 @@ import { SCRATCH_GIT_CONFIG } from "./scratch-git.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const HELPER = "scratch-git.mjs";
+const UPKEEP = new Set(["maintenance", "gc"]);
 const WRITES_A_REPOSITORY = /["'`](?:commit|push|fetch|merge|rebase|am|pull|cherry-pick)["'`]|\bgit (?:-C \S+ )?(?:commit|push|fetch|merge|rebase|pull)\b/;
 
-function maintenanceStarts(t, config) {
+function upkeepStarts(t, config) {
   const root = mkdtempSync(join(tmpdir(), "scratch-git-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const trace = join(root, "trace");
@@ -22,20 +23,20 @@ function maintenanceStarts(t, config) {
   git("-C", "work", "commit", "-q", "--allow-empty", "-m", "one");
   git("-C", "work", "push", "-q", join(root, "origin.git"), "HEAD:refs/heads/main");
   git("-C", "work", "fetch", "-q", join(root, "origin.git"), "main");
-  const started = (event) => event.event === "start" && event.argv.includes("maintenance");
+  const started = (event) => event.event === "start" && UPKEEP.has(event.argv[1]);
   return readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter(started).length;
 }
 
-test("git starts no maintenance in a scratch repository, nor in the one that receives a push", (t) => {
+test("git starts no upkeep in a scratch repository, nor in the one that receives a push", (t) => {
   assert.equal(process.env.GIT_CONFIG_GLOBAL, SCRATCH_GIT_CONFIG);
-  assert.equal(maintenanceStarts(t, SCRATCH_GIT_CONFIG), 0);
+  assert.equal(upkeepStarts(t, SCRATCH_GIT_CONFIG), 0);
 });
 
 test("without the helper git does start it, so the check above can fail", (t) => {
   const plain = join(mkdtempSync(join(tmpdir(), "scratch-git-plain-")), "config");
   t.after(() => rmSync(join(plain, ".."), { recursive: true, force: true }));
   writeFileSync(plain, "");
-  assert.ok(maintenanceStarts(t, plain) >= 3);
+  assert.ok(upkeepStarts(t, plain) >= 3);
 });
 
 const SETS_ANOTHER_CONFIG = /GIT_CONFIG_GLOBAL["']?\s*(?::|=(?!=))(?!\s*SCRATCH_GIT_CONFIG\b)/;

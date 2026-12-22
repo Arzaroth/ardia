@@ -133,7 +133,6 @@ function tapWith(t, files) {
   writeFileSync(join(work, "bin/gh"), gh);
   chmodSync(join(work, "bin/gh"), 0o755);
   mkdirSync(join(work, "dist"));
-  writeFileSync(join(work, "gitconfig"), "");
   return work;
 }
 
