@@ -517,7 +517,6 @@ impl AppCoordinator {
                     ahead.pop_front();
                 }
             }
-            let event = self.keep_stopped_address(event);
             self.note_reader_event(&event);
             self.note_page_overlay(&event);
             self.note_media_event(&event);
@@ -534,6 +533,7 @@ impl AppCoordinator {
             self.note_typed_redirect_event(&event);
             self.note_resize_ack_event(&event);
             crate::pointer_hold::forget_ended(&event);
+            let event = self.keep_stopped_address(event);
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
