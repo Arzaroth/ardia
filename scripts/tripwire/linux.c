@@ -67,6 +67,12 @@ static long raw(long number, long a, long b, long c, long d) {
 
 static uint64_t this_thread(void) { return (uint64_t)raw(SYS_gettid, 0, 0, 0, 0); }
 
+static uint64_t this_moment(void) {
+  struct timespec now;
+  raw(SYS_clock_gettime, CLOCK_MONOTONIC, (long)&now, 0, 0);
+  return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+
 static uint64_t this_process(void) { return (uint64_t)raw(SYS_getpid, 0, 0, 0, 0); }
 
 static struct tripwire_table *map_table(const char *path, size_t bytes) {
@@ -219,6 +225,7 @@ static uint32_t backtrace_here(uintptr_t *into, uint32_t room, uint32_t *unwound
 static void code_unloaded(void) { atomic_store(&code_changed, 1); }
 
 static const struct tripwire_platform linux_calls = {
+  .now = this_moment,
   .thread = this_thread,
   .process = this_process,
   .module = find_module,
@@ -389,6 +396,7 @@ DEFINE(long, syscall, (long number, ...)) {
   va_start(rest, number);
   for (int index = 0; index < 6; index += 1) a[index] = va_arg(rest, long);
   va_end(rest);
-  if (tripwire_watching()) note_syscall(number, a);
+  TIMED;
+  if (tripwire_watching()) RECORD(note_syscall(number, a));
   return REAL(syscall)(number, a[0], a[1], a[2], a[3], a[4], a[5]);
 }

@@ -164,6 +164,7 @@ int main(int count, char **arguments) {
   wait_for_a_lock();
 #endif
   wait_for_a_program();
+  usleep(20000);
   wait_for_a_semaphore();
   if (stat("/no/such/file", &info) == 0) return 66;
   call_library(arguments[2], "first_site");

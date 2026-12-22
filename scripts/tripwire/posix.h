@@ -132,11 +132,19 @@ static void note_poll(const char *call, const struct pollfd *polled, nfds_t coun
   note(TRIPWIRE_POLL, call, count ? target : "timer");
 }
 
+#define TIMED __attribute__((cleanup(tripwire_finish))) struct tripwire_span span = {0, 0}
+
+#define RECORD(...) \
+  do { \
+    tripwire_begin(); \
+    __VA_ARGS__; \
+    tripwire_started(&span); \
+  } while (0)
+
 #define HOOK(type, name, parameters, arguments, record) \
   DEFINE(type, name, parameters) { \
-    if (tripwire_watching()) { \
-      record; \
-    } \
+    TIMED; \
+    if (tripwire_watching()) RECORD(record); \
     return REAL(name) arguments; \
   }
 
@@ -156,14 +164,16 @@ static void note_poll(const char *call, const struct pollfd *polled, nfds_t coun
 #define OPEN(name) \
   DEFINE(int, name, (const char *path, int flags, ...)) { \
     OPEN_MODE \
-    if (tripwire_watching()) note(TRIPWIRE_FILE, #name, path); \
+    TIMED; \
+    if (tripwire_watching()) RECORD(note(TRIPWIRE_FILE, #name, path)); \
     return REAL(name)(path, flags, mode); \
   }
 
 #define OPENAT(name) \
   DEFINE(int, name, (int folder, const char *path, int flags, ...)) { \
     OPEN_MODE \
-    if (tripwire_watching()) note_at(#name, folder, path); \
+    TIMED; \
+    if (tripwire_watching()) RECORD(note_at(#name, folder, path)); \
     return REAL(name)(folder, path, flags, mode); \
   }
 
@@ -221,18 +231,20 @@ DEFINE(int, dlclose, (void *library)) {
 }
 
 DEFINE(void, sync, (void)) {
-  if (tripwire_watching()) note(TRIPWIRE_FLUSH, "sync", "");
+  TIMED;
+  if (tripwire_watching()) RECORD(note(TRIPWIRE_FLUSH, "sync", ""));
   REAL(sync)();
 }
 
 DEFINE(int, connect, (int fd, const struct sockaddr *to, socklen_t length)) {
+  TIMED;
   if (tripwire_watching() && to && fd_blocks(fd)) {
     char target[TRIPWIRE_TARGET_BYTES] = "socket:inet";
     if (to->sa_family == AF_UNIX) {
       const char *path = ((const struct sockaddr_un *)to)->sun_path;
       snprintf(target, sizeof target, "socket:%s%.100s", *path ? "" : "@", *path ? path : path + 1);
     }
-    note(TRIPWIRE_SOCKET, "connect", target);
+    RECORD(note(TRIPWIRE_SOCKET, "connect", target));
   }
   return REAL(connect)(fd, to, length);
 }
@@ -256,7 +268,8 @@ DEFINE(int, pthread_mutex_lock, (pthread_mutex_t *mutex)) {
   if (!tripwire_watching()) return REAL(pthread_mutex_lock)(mutex);
   int result = pthread_mutex_trylock(mutex);
   if (result != EBUSY) return result;
-  note(TRIPWIRE_LOCK, "pthread_mutex_lock", "contended");
+  TIMED;
+  RECORD(note(TRIPWIRE_LOCK, "pthread_mutex_lock", "contended"));
   return REAL(pthread_mutex_lock)(mutex);
 }
 

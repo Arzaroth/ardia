@@ -42,6 +42,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/app" "$work/symbols" "$work/data"
 mkdir -m 700 "$work/runtime"
+export ARDIA_SECOND="$work/second" ARDIA_WAITS="$work/second-waits"
 export XDG_DATA_HOME="$work/data" XDG_RUNTIME_DIR="$work/runtime"
 tar -xJf "$package" -C "$work/app"
 if grep -rlaE 'ardia_tripwire|ARDIA_TRIPWIRE|libtripwire' "$work/app"; then
@@ -66,7 +67,25 @@ smoke_status=0
 scripts/linux/keyring-session node scripts/ci/tripwire.mjs run --out "$work/waits" --program ardia -- \
   node scripts/linux/smoke-gpui.mjs --package "$package" --out "$work/smoke" --no-features ${smoke[@]+"${smoke[@]}"} 2>&1 | tee "$out/$display.log" || smoke_status=$?
 node scripts/ci/tripwire.mjs report --out "$work/waits" --symbols "$work/symbols" --program ardia --top 0 --json "$out/$display.jsonl"
+node scripts/ci/tripwire.mjs times --top 400 "$out/$display.jsonl" >"$out/$display-times.txt"
+echo "== First launch and use, slowest first"
+head -n 21 "$out/$display-times.txt"
 node scripts/ci/tripwire.mjs check --baseline "$out/$display.txt" --write "$out/$display.jsonl"
+root=$(find "$work/app" -path '*/lib/ardia' -type d)
+root=${root%/lib/ardia}
+second=(node scripts/linux/launch-and-quit.mjs --app "$root" --data "$work/second")
+[[ "$display" == x11 ]] || second+=(--wayland)
+mkdir "$work/second-data"
+mkdir -m 700 "$work/second-runtime"
+if XDG_DATA_HOME="$work/second-data" XDG_RUNTIME_DIR="$work/second-runtime" scripts/linux/keyring-session bash -c '"$@" && test -s "$ARDIA_SECOND/Cache/font-index" && exec node scripts/ci/tripwire.mjs run --out "$ARDIA_WAITS" --program ardia -- "$@"' second "${second[@]}" 2>&1 | tee "$out/$display-second.log" && ! grep SystemPrompter "$out/$display-second.log" >/dev/null; then
+  node scripts/ci/tripwire.mjs report --out "$work/second-waits" --symbols "$work/symbols" --program ardia --top 0 --json "$out/$display-second.jsonl"
+  node scripts/ci/tripwire.mjs times --top 400 "$out/$display-second.jsonl" >"$out/$display-second-times.txt"
+  echo "== Second launch on the same data folder, slowest first"
+  head -n 21 "$out/$display-second-times.txt"
+  gzip -kf "$out/$display-second.jsonl"
+else
+  echo "::warning::the second launch wasn't recorded: it failed, its keyring was locked, or the first one saved no font index"
+fi
 gzip -kf "$out/$display.jsonl"
 if (( smoke_status )); then
   echo "::error::the recorded smoke run failed ($smoke_status). Its waits are in the artifact, but the list isn't compared"

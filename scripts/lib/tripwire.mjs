@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAGIC = 0x3230455249575254n;
+const MAGIC = 0x3330455249575254n;
 const HEADER_BYTES = 312;
 const UNKNOWN_MODULE = 0xffff;
 export const RECORDER = process.platform === "darwin" ? "libtripwire.dylib" : "libtripwire.so";
@@ -100,12 +100,15 @@ class Table {
     const depth = raw.readUInt32LE(20);
     return {
       kind: KINDS[raw.readUInt32LE(16)] ?? "unknown",
-      call: text(raw, 32, 32),
-      target: text(raw, 64, 120),
+      nanos: Number(raw.readBigUInt64LE(32)),
+      longest: Number(raw.readBigUInt64LE(40)),
+      first: Number(raw.readBigUInt64LE(48)),
+      call: text(raw, 56, 32),
+      target: text(raw, 88, 120),
       count: Number(raw.readBigUInt64LE(8)),
       unwound: raw.readUInt32LE(24),
       frames: Array.from({ length: depth }, (_, index) => {
-        const packed = raw.readBigUInt64LE(184 + index * 8);
+        const packed = raw.readBigUInt64LE(208 + index * 8);
         return { module: Number(packed >> 48n), offset: Number(packed & 0xffffffffffffn) };
       }),
     };

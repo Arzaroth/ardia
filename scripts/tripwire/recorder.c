@@ -14,6 +14,8 @@ static int every_thread;
 static atomic_flag writing = ATOMIC_FLAG_INIT;
 static atomic_int unloaded;
 static uint8_t gone[TRIPWIRE_MAX_MODULES];
+static uint64_t began;
+static __thread uint32_t noted_entry __attribute__((tls_model("initial-exec")));
 static __thread int inside __attribute__((tls_model("initial-exec")));
 
 static void copy_text(char *into, size_t room, const char *from) {
@@ -49,6 +51,7 @@ void tripwire_start(const struct tripwire_platform *platform, const char *folder
   system_calls = platform;
   owner = process;
   every_thread = all_threads;
+  began = platform->now();
   atomic_thread_fence(memory_order_release);
   table = mapped;
 }
@@ -92,6 +95,7 @@ static void journal(uint32_t entry) {
   struct tripwire_step *step = &table->journal[table->noted % TRIPWIRE_MAX_JOURNAL];
   step->entry = entry;
   step->thread = (uint32_t)system_calls->thread();
+  noted_entry = entry + 1;
   __atomic_store_n(&table->noted, table->noted + 1, __ATOMIC_RELEASE);
 }
 
@@ -120,6 +124,7 @@ static void store(enum tripwire_kind kind, const char *call, const char *target,
     entry->count = 1;
     entry->frame_count = depth;
     entry->unwound = unwound;
+    entry->first = system_calls->now() - began;
     copy_text(entry->call, sizeof entry->call, call);
     copy_text(entry->target, sizeof entry->target, target);
     memcpy(entry->frames, frames, depth * sizeof *frames);
@@ -142,6 +147,23 @@ void tripwire_note(enum tripwire_kind kind, const char *call, const char *target
   store(kind, call, wanted, stack, depth, unwound);
   atomic_flag_clear_explicit(&writing, memory_order_release);
   inside = 0;
+}
+
+void tripwire_begin(void) { noted_entry = 0; }
+
+void tripwire_started(struct tripwire_span *span) {
+  span->entry = noted_entry;
+  if (span->entry) span->started = system_calls->now();
+}
+
+void tripwire_finish(struct tripwire_span *span) {
+  if (!span->entry || system_calls->process() != owner) return;
+  uint64_t took = system_calls->now() - span->started;
+  struct tripwire_entry *entry = &table->entries[span->entry - 1];
+  while (atomic_flag_test_and_set_explicit(&writing, memory_order_acquire)) continue;
+  entry->nanos += took;
+  if (took > entry->longest) entry->longest = took;
+  atomic_flag_clear_explicit(&writing, memory_order_release);
 }
 
 __attribute__((visibility("default"))) uint64_t ardia_tripwire_mark(void) {

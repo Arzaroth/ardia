@@ -7,6 +7,7 @@
 //   scripts/ci/tripwire.mjs run --out DIR [--program NAME] [--all-threads] -- <command> [args…]
 //   scripts/ci/tripwire.mjs report --out DIR [--symbols DIR]… [--program NAME] [--under TEXT] [--top N] [--json FILE]
 //   scripts/ci/tripwire.mjs compare FILE FILE…
+//   scripts/ci/tripwire.mjs times [--top N] FILE
 //   scripts/ci/tripwire.mjs count --at TEXT [--at TEXT]… FILE…
 //   scripts/ci/tripwire.mjs check --baseline FILE [--write] FILE
 //
@@ -15,6 +16,8 @@
 // run preloads it into the command and every program it starts; --program keeps one executable's recordings.
 // report --under keeps programs whose path contains TEXT. compare takes report's --json files of the same commit and
 // names every line that wasn't in all of them; it fails when there is one.
+// times lists each line of report's --json file with its total and longest time, its count, and the second it first
+// happened in, slowest first. Times are for ranking on one machine; no check may depend on them.
 // count adds up, for each of those files, the waits whose stack has a function containing every TEXT; guessed frames
 // don't count.
 // check takes one such file and fails on a wait the baseline doesn't list, and on a listed one that is gone, so the
@@ -28,7 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { checkBaseline, compareRuns, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
+import { checkBaseline, compareRuns, isIdle, lineOf, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { Namer, RECORDER, kindOf, namedWaits, openTripwire, readTripwire, recordings } from "../lib/tripwire.mjs";
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../tripwire");
@@ -88,6 +91,8 @@ export function selftestProblems(waits, [before, afterWorker, end], platform = p
   expect("file", "stat", "look_inside_a_callback", "/no/such/callback");
   if (platform === "darwin" && !waits.some((wait) => wait.target === "/no/such/callback" && wait.stack[1]?.name.includes("sort"))) problems.push("a system library's frame has no name");
   if (platform === "darwin" && waits.some((wait) => wait.stack.some(({ module, name }) => module === "dyld" && !name.startsWith("dyld+")))) problems.push("a frame of the system loader has a guessed name");
+  const pause = waits.find((wait) => wait.kind === "sleep");
+  if (!(pause?.longest >= 20e6 && pause.nanos >= pause.longest)) problems.push("a pause of 20 ms was not timed");
   if (before < 3) problems.push(`three calls came before the first point, but it reads ${before}`);
   if (afterWorker !== before) problems.push("a worker's file read was recorded as the main thread's");
   if (end <= afterWorker) problems.push("the points don't move");
@@ -186,8 +191,11 @@ export function group(waits) {
   for (const wait of waits) {
     const stack = wait.stack.map(({ name, guessed }) => (guessed ? `~${name}` : name));
     const key = JSON.stringify([serviceOf(wait), wait.kind, wait.call, whyLeftOut(wait) ?? "", stack]);
-    const held = groups.get(key) ?? { service: serviceOf(wait), kind: wait.kind, call: wait.call, count: 0, targets: [], stack, modules: wait.stack.map(({ module }) => module) };
+    const held = groups.get(key) ?? { service: serviceOf(wait), kind: wait.kind, call: wait.call, count: 0, nanos: 0, longest: 0, first: Infinity, targets: [], stack, modules: wait.stack.map(({ module }) => module) };
     held.count += wait.count;
+    held.nanos += wait.nanos ?? 0;
+    held.longest = Math.max(held.longest, wait.longest ?? 0);
+    held.first = Math.min(held.first, wait.first ?? Infinity);
     if (held.targets.length < 5 && !held.targets.includes(wait.target)) held.targets.push(wait.target);
     groups.set(key, held);
   }
@@ -231,6 +239,28 @@ function compare({ files }) {
 }
 
 const readReport = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean).map(fromReport);
+
+export function timesOf(waits) {
+  const lines = new Map();
+  for (const wait of waits) {
+    if (isIdle(wait)) continue;
+    const line = `${whyLeftOut(wait) ? "(not checked) " : ""}${lineOf(wait)}`;
+    const held = lines.get(line) ?? { line, count: 0, nanos: 0, longest: 0, first: Infinity };
+    held.count += wait.count;
+    held.nanos += wait.nanos;
+    held.longest = Math.max(held.longest, wait.longest);
+    held.first = Math.min(held.first, wait.first);
+    lines.set(line, held);
+  }
+  return [...lines.values()].sort((a, b) => b.nanos - a.nanos);
+}
+
+function printTimes({ files: [file], top }) {
+  console.log("total ms\tlongest ms\tcount\tfirst at s\twait");
+  for (const { line, count, nanos, longest, first } of timesOf(readReport(file)).slice(0, top)) {
+    console.log(`${(nanos / 1e6).toFixed(2)}\t${(longest / 1e6).toFixed(2)}\t${count}\t${(first / 1e9).toFixed(2)}\t${line}`);
+  }
+}
 
 export function countAt(waits, texts) {
   const under = ({ stack }) => texts.every((text) => stack.some(({ name, guessed }) => !guessed && name.includes(text)));
@@ -285,14 +315,15 @@ export function parseArgs(argv) {
       if (arg === "--symbols") options.symbols.push(value);
       else if (arg === "--at") options.at.push(value);
       else options[valued[arg]] = arg === "--top" ? Number(value) : value;
-    } else if (["compare", "check", "count"].includes(action) && !arg.startsWith("-")) options.files.push(arg);
+    } else if (["compare", "check", "count", "times"].includes(action) && !arg.startsWith("-")) options.files.push(arg);
     else throw new UsageError(`unknown option ${arg}`);
   }
-  if (!["build", "selftest", "symbols", "run", "report", "compare", "check", "count"].includes(action)) throw new UsageError("choose build, selftest, symbols, run, report, compare, check or count");
+  if (!["build", "selftest", "symbols", "run", "report", "compare", "check", "count", "times"].includes(action)) throw new UsageError("choose build, selftest, symbols, run, report, compare, check, count or times");
   if (action === "compare" && options.files.length < 2) throw new UsageError("compare needs two files or more");
+  if (action === "times" && options.files.length !== 1) throw new UsageError("times needs one file");
   if (action === "count" && !(options.at.length && options.files.length)) throw new UsageError("count needs --at and a file");
   if (action === "check" && !(options.baseline && options.files.length === 1)) throw new UsageError("check needs --baseline and one file");
-  if (!["selftest", "compare", "check", "count"].includes(action) && !options.out) throw new UsageError(`${action} needs --out`);
+  if (!["selftest", "compare", "check", "count", "times"].includes(action) && !options.out) throw new UsageError(`${action} needs --out`);
   if (action === "symbols" && !(options.manifest && options.target)) throw new UsageError("symbols needs --manifest and --target");
   if (action === "run" && options.command.length === 0) throw new UsageError("run needs -- and a command");
   return options;
@@ -311,6 +342,7 @@ async function main(argv) {
   else if (options.action === "symbols") keepSymbols(options);
   else if (options.action === "compare") return compare(options);
   else if (options.action === "check") return check(options);
+  else if (options.action === "times") printTimes(options);
   else if (options.action === "count") {
     for (const file of options.files) console.log(`${countAt(readReport(file), options.at)}\t${file}`);
   }

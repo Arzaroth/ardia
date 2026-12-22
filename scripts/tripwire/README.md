@@ -14,7 +14,9 @@ The recorder is a small library loaded from outside (`LD_PRELOAD` on Linux, `DYL
 
 ## Read the results
 
-- It counts waits that were entered, not how long they took.
+- `check` compares which waits were entered, never how long they took. `times` ranks them by time, with the longest one, the count and the second each first happened in. Use times to choose what to fix, on one machine, never in a test.
+- A call's time includes the calls made inside it, and the recorder adds a little to each.
+- `<display>.txt` is the first launch and use on an empty data folder. `<display>-second-times.txt` is a second launch on the same folder, which is what people have every day.
 - Frames marked `~` are guesses: the engine is built without unwind tables.
 - Some waits depend on timing and are left out by name, each with its reason, in `scripts/lib/tripwire-list.mjs`. All locks are among them, so a main thread stuck behind a lock doesn't show in the check.
 - The list depends on the installed graphics packages and on an unlocked keyring. Start `scripts/linux/keyring-session` outside the recorder, with fresh `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` folders.

@@ -8,17 +8,17 @@ import { test } from "node:test";
 import { KINDS, Namer, RECORDER, kindOf, namedWaits, nearestSymbols, openTripwire, plainName, readTripwire } from "../lib/tripwire.mjs";
 import { checkBaseline, compareRuns, isIdle, listOf, readBaseline, siteOf, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { UsageError, countAt, fromReport, graphicsLibraries, group, parseArgs, recorderEnv, selftestProblems, testBinaries } from "./tripwire.mjs";
+import { UsageError, countAt, fromReport, graphicsLibraries, group, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf } from "./tripwire.mjs";
 
 const HEADER = 312;
 const MODULE = 280;
-const ENTRY = 1464;
+const ENTRY = 1488;
 
 function recording({ modules = [], entries = [], steps = [], noted = steps.length, dropped = 0, journal = 16, allThreads = 0, pid = 7 } = {}) {
   const entriesAt = HEADER + MODULE * 4;
   const journalAt = entriesAt + ENTRY * 8;
   const file = Buffer.alloc(journalAt + journal * 8);
-  file.writeBigUInt64LE(0x3230455249575254n, 0);
+  file.writeBigUInt64LE(0x3330455249575254n, 0);
   [HEADER, MODULE, ENTRY, 4, 8, 160, journal, 0, modules.length, entries.length].forEach((value, index) => file.writeUInt32LE(value, 8 + index * 4));
   [dropped, noted, pid, allThreads].forEach((value, index) => file.writeBigUInt64LE(BigInt(value), 48 + index * 8));
   file.write("/opt/ardia/ardia", 80);
@@ -28,14 +28,15 @@ function recording({ modules = [], entries = [], steps = [], noted = steps.lengt
     file.write(id, at + 28, "hex");
     file.write(path, at + 48);
   });
-  entries.forEach(({ kind, call, target = "", count = 1, frames = [], unwound = frames.length }, index) => {
+  entries.forEach(({ kind, call, target = "", count = 1, nanos = 0, longest = 0, first = 0, frames = [], unwound = frames.length }, index) => {
     const at = entriesAt + index * ENTRY;
     file.writeBigUInt64LE(BigInt(index + 1), at);
     file.writeBigUInt64LE(BigInt(count), at + 8);
     [KINDS.indexOf(kind), frames.length, unwound].forEach((value, field) => file.writeUInt32LE(value, at + 16 + field * 4));
-    file.write(call, at + 32);
-    file.write(target, at + 64);
-    frames.forEach(([module, offset], frame) => file.writeBigUInt64LE((BigInt(module) << 48n) | BigInt(offset), at + 184 + frame * 8));
+    [nanos, longest, first].forEach((value, field) => file.writeBigUInt64LE(BigInt(value), at + 32 + field * 8));
+    file.write(call, at + 56);
+    file.write(target, at + 88);
+    frames.forEach(([module, offset], frame) => file.writeBigUInt64LE((BigInt(module) << 48n) | BigInt(offset), at + 208 + frame * 8));
   });
   steps.forEach(([slot, thread], number) => {
     file.writeUInt32LE(slot, journalAt + (number % journal) * 8);
@@ -124,7 +125,7 @@ test("kinds and layout match the recorder's header", () => {
   const header = readFileSync(new URL("../tripwire/recorder.h", import.meta.url), "utf8");
   const listed = [...header.matchAll(/^ {2}TRIPWIRE_([A-Z]+)(?: = 1)?,$/gm)].map(([, name]) => name.toLowerCase());
   assert.deepEqual(KINDS.slice(1), listed);
-  assert.match(header, /TRIPWIRE_MAGIC 0x3230455249575254ull/);
+  assert.match(header, /TRIPWIRE_MAGIC 0x3330455249575254ull/);
 });
 
 test("the recorder goes before anything already preloaded", () => {
@@ -285,4 +286,14 @@ test("help after -- belongs to the recorded command", () => {
   const forwarded = run("run", "--", "program", "--help");
   assert.equal(forwarded.status, 64);
   assert.match(forwarded.stderr, /run needs --out/);
+});
+
+test("times add up per line, keep the longest and the first, and rank the slowest first", () => {
+  const wait = (name, nanos, longest, first, target = "/a") => ({ kind: "file", call: "read", target, count: 2, nanos, longest, first, stack: frames(name) });
+  const rows = group([wait("ardia_app::fast", 10, 9, 5), wait("ardia_app::slow", 40, 30, 7), wait("ardia_app::slow", 50, 20, 6, "/b")]).map((row) => fromReport(JSON.stringify(row)));
+  assert.deepEqual(timesOf(rows), [
+    { line: "disk\tfile\tardia_app::slow", count: 4, nanos: 90, longest: 30, first: 6 },
+    { line: "disk\tfile\tardia_app::fast", count: 2, nanos: 10, longest: 9, first: 5 },
+  ]);
+  assert.match(timesOf([{ ...wait("ardia_app::x", 1, 1, 1), kind: "lock", target: "" }])[0].line, /^\(not checked\) /);
 });

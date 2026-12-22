@@ -1207,7 +1207,7 @@ jobs:
           logs="$RUNNER_TEMP/script-test-logs"
           mkdir -p "$logs"
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/keyring-session.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs scripts/ci/tripwire.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/keyring-session.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs scripts/ci/tripwire.test.mjs scripts/linux/launch-and-quit.test.mjs
           ) >"$logs/node.log" 2>&1 &
           node_pid=$!
           (
@@ -1584,7 +1584,7 @@ jobs:
       - name: Main-thread waits (${{ matrix.display }}, prints only)
         if: ${{ success() && env.CPU == 'x64' && steps.prep.outputs.has_loader == 'true' && steps.prep.outputs.engine_exact == 'true' && (matrix.display == 'X11' || steps.prep.outputs.has_wayland == 'true') }}
         continue-on-error: true
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           kind=$(tr '[:upper:]' '[:lower:]' <<<"${{ matrix.display }}")

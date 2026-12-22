@@ -15,11 +15,14 @@
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
 #define CREATES(flags) ((flags) & O_CREAT)
 #define ADDRESS_MASK 0x00007fffffffffffull
+
+static uint64_t this_moment(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 static uint64_t this_process(void) { return (uint64_t)getpid(); }
 
@@ -81,6 +84,7 @@ static uint32_t backtrace_here(uintptr_t *into, uint32_t room, uint32_t *unwound
 }
 
 static const struct tripwire_platform macos_calls = {
+  .now = this_moment,
   .thread = this_thread,
   .process = this_process,
   .module = find_module,

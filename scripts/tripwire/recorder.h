@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TRIPWIRE_MAGIC 0x3230455249575254ull
+#define TRIPWIRE_MAGIC 0x3330455249575254ull
 #define TRIPWIRE_MAX_FRAMES 160
 #define TRIPWIRE_MAX_MODULES 768
 #define TRIPWIRE_MAX_ENTRIES 32768
@@ -47,6 +47,9 @@ struct tripwire_entry {
   uint32_t frame_count;
   uint32_t unwound;
   uint32_t reserved;
+  uint64_t nanos;
+  uint64_t longest;
+  uint64_t first;
   char call[TRIPWIRE_CALL_BYTES];
   char target[TRIPWIRE_TARGET_BYTES];
   uint64_t frames[TRIPWIRE_MAX_FRAMES];
@@ -79,7 +82,13 @@ struct tripwire_table {
   struct tripwire_step journal[TRIPWIRE_MAX_JOURNAL];
 };
 
+struct tripwire_span {
+  uint64_t started;
+  uint32_t entry;
+};
+
 struct tripwire_platform {
+  uint64_t (*now)(void);
   uint64_t (*thread)(void);
   uint64_t (*process)(void);
   int (*module)(uintptr_t address, struct tripwire_module *into);
@@ -91,6 +100,9 @@ struct tripwire_platform {
 void tripwire_start(const struct tripwire_platform *platform, const char *folder, const char *program, int all_threads);
 int tripwire_watching(void);
 void tripwire_unloaded(void);
+void tripwire_begin(void);
+void tripwire_started(struct tripwire_span *span);
+void tripwire_finish(struct tripwire_span *span);
 void tripwire_note(enum tripwire_kind kind, const char *call, const char *target);
 
 #endif
