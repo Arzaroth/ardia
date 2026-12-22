@@ -893,11 +893,7 @@ fn a_rollback_leaves_a_launcher_another_installer_replaced_alone() {
     assert!(put_back_launcher(&bin, "undone", &undone, None));
     assert_eq!(bin.exists("undone"), Some(false));
     assert!(!put_back_launcher(&bin, "undone", &undone, None));
-    assert!(
-        hidden_leftovers(&s).is_empty(),
-        "{:?}",
-        hidden_leftovers(&s)
-    );
+    assert_eq!(leftovers_once_released(&s), Vec::<String>::new());
 }
 
 fn hidden_leftovers(s: &Scratch) -> Vec<String> {
@@ -906,6 +902,17 @@ fn hidden_leftovers(s: &Scratch) -> Vec<String> {
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name.starts_with('.') && !name.ends_with(".lock"))
         .collect()
+}
+
+fn leftovers_once_released(s: &Scratch) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let left = hidden_leftovers(s);
+        if left.is_empty() || std::time::Instant::now() >= deadline {
+            return left;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -928,20 +935,12 @@ fn a_launcher_replaced_between_the_check_and_the_swap_is_never_overwritten() {
     });
     assert_eq!(swapped, Swapped::Changed);
     assert_eq!(std::fs::read(&ours).unwrap(), b"swapped in");
-    assert!(
-        hidden_leftovers(&s).is_empty(),
-        "{:?}",
-        hidden_leftovers(&s)
-    );
+    assert_eq!(leftovers_once_released(&s), Vec::<String>::new());
     std::fs::remove_file(&ours).unwrap();
     let swapped = bin.swap_after("kit", &checked, &target, || {});
     assert_eq!(swapped, Swapped::Changed);
     assert!(!ours.exists());
-    assert!(
-        hidden_leftovers(&s).is_empty(),
-        "{:?}",
-        hidden_leftovers(&s)
-    );
+    assert_eq!(leftovers_once_released(&s), Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -1072,7 +1071,7 @@ fn concurrent_readers_always_find_the_launcher_and_both_version_pointers() {
                 }
             }
         });
-        let crowd: Vec<_> = (0..3)
+        let crowd: Vec<_> = (0..if cfg!(windows) { 3 } else { 13 })
             .map(|_| {
                 scope.spawn(|| {
                     while swapping.load(Ordering::Acquire) {
@@ -1096,7 +1095,7 @@ fn concurrent_readers_always_find_the_launcher_and_both_version_pointers() {
             reader.join().unwrap();
         }
     });
-    assert!(hidden_leftovers(&s).is_empty());
+    assert_eq!(leftovers_once_released(&s), Vec::<String>::new());
 }
 
 #[test]
@@ -1114,18 +1113,10 @@ fn a_checked_launcher_is_swapped_in_place_with_nothing_left_behind() {
     );
     assert_eq!(bin.swap("kit", &checked, &target), Swapped::Done);
     assert_eq!(bin.target_bytes("kit"), Some(target.clone()));
-    assert!(
-        hidden_leftovers(&s).is_empty(),
-        "{:?}",
-        hidden_leftovers(&s)
-    );
+    assert_eq!(leftovers_once_released(&s), Vec::<String>::new());
     assert_eq!(bin.swap("kit", &checked, &target), Swapped::Changed);
     assert_eq!(bin.target_bytes("kit"), Some(target));
-    assert!(
-        hidden_leftovers(&s).is_empty(),
-        "{:?}",
-        hidden_leftovers(&s)
-    );
+    assert_eq!(leftovers_once_released(&s), Vec::<String>::new());
 }
 
 #[cfg(unix)]

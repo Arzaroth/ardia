@@ -4595,11 +4595,16 @@ test("Unix pointer creation is exclusive and rollback verifies the displaced lin
   assert.match(swap, /Published::Replaced\s*=>\s*return\s+Swapped::Done/);
 });
 
-test("macOS publishes a live plugin pointer with one rename over it, never RENAME_SWAP", () => {
-  const publish = functionBody(maskLiterals(production(read(`${app}/plugins/os_fs/macos.rs`))), "publish_staged");
-  assert.match(publish, /\blibc::renameat\s*\(/);
-  assert.match(publish, /Published::Replaced/);
-  assert.doesNotMatch(publish, /RENAME_SWAP|Published::Exchanged/);
+test("macOS exchanges a live plugin link and deletes the old one only after running lookups are done (#13793)", () => {
+  const macos = maskLiterals(production(read(`${app}/plugins/os_fs/macos.rs`)));
+  const publish = functionBody(macos, "publish_staged");
+  assert.match(publish, /\blibc::renameatx_np\s*\([\s\S]*libc::RENAME_SWAP[\s\S]*Published::Exchanged/);
+  assert.match(publish, /if unsupported\s*&&\s*unsafe\s*\{\s*libc::renameat\s*\(/);
+  assert.doesNotMatch(publish, /unlink|remove_file/);
+  const discard = functionBody(macos, "discard_staged");
+  assert.match(discard, /schedule_under\(RETIRED_LINK_REMOVAL,\s*LOOKUP_GRACE,\s*move \|\|\s*\{[\s\S]*unlink_at\(/);
+  assert.equal(macos.match(/\bunlink_at\s*\(|\bunlinkat\s*\(|\bremove_file\s*\(/g)?.length, 1);
+  assert.match(macos, /const LOOKUP_GRACE: Duration = Duration::from_secs\(1\);/);
 });
 
 test("Linux exchanges a live link only in its adapter and frees the displaced link after in-flight path walks", () => {

@@ -1,11 +1,12 @@
 id: no-rename-swap
 language: rust
 severity: error
-message: "RENAME_SWAP is not atomic for concurrent lookups on APFS: a reader resolving the live name can get ENOENT while it runs, and more often once the swapped-out entry is unlinked"
-note: "Publish a live name with a plain rename over it (renameat), which keeps the name resolvable for every reader; on Linux go through the RENAME_EXCHANGE adapter in plugins/os_fs/linux.rs, which releases the displaced link only after in-flight path walks finish."
+message: "RENAME_SWAP is safe for concurrent lookups on APFS only while the swapped-out entry stays: deleting it at once makes readers of the live name fail with ENOENT or EINVAL"
+note: "Replace a live link through os_fs::pointer (swap or replace_at), whose adapters in plugins/os_fs/macos.rs and linux.rs let go of the displaced link only after running lookups finish. A plain rename over a live symlink fails for readers on macOS 26 (#13793)."
 files:
   - crates/**/*.rs
 ignores:
+  - crates/ardia-app/src/plugins/os_fs/macos.rs
   - third_party/**
 rule:
   any:
