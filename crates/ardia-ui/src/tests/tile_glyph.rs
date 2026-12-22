@@ -376,6 +376,56 @@ fn a_top_app_sent_to_a_sign_in_host_keeps_its_pinned_sites_icon(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_pinned_sheet_keeps_its_icon_while_a_document_is_open_in_it(cx: &mut TestAppContext) {
+    const SHEET: &str = "https://docs.google.com/spreadsheets/d/1/edit";
+    const DOCUMENT: &str = "https://docs.google.com/document/d/2/edit";
+    const SHEET_ICON: &str = "https://static.example/sheet.png";
+    const DOCUMENT_ICON: &str = "https://static.example/document.png";
+    let browser = Browser::open(cx);
+    let sheet = flat_icon([52, 168, 83]);
+    browser
+        .host
+        .set_favicon_image(SHEET_ICON, Arc::clone(&sheet));
+    browser
+        .host
+        .set_favicon_image(DOCUMENT_ICON, flat_icon([66, 133, 244]));
+    let other = browser.new_tab(cx, "https://example.org/");
+    let tile = browser.new_tab(cx, SHEET);
+    pin_tile(&browser, cx, &tile);
+    icon_arrives(&browser, cx, &tile, SHEET_ICON);
+    browser.activate_tab(cx, &tile);
+    commit(&browser, cx, &tile, DOCUMENT);
+    icon_arrives(&browser, cx, &tile, DOCUMENT_ICON);
+    assert_eq!(
+        selected_tile_face(&browser, cx),
+        Favicon::Image(Arc::clone(&sheet))
+    );
+    browser.activate_tab(cx, &other);
+    assert_eq!(resting_tile_face(&browser, cx), Favicon::Image(sheet));
+}
+
+#[gpui::test]
+fn a_pinned_chat_shows_the_unread_badge_of_another_channel(cx: &mut TestAppContext) {
+    const PINNED: &str = "https://chat.example/client/T1/C1";
+    const OPENED: &str = "https://chat.example/client/T1/C2";
+    const PLAIN: &str = "https://chat.example/plain.png";
+    const UNREAD: &str = "https://chat.example/unread.png";
+    let browser = Browser::open(cx);
+    let unread = flat_icon([217, 48, 37]);
+    browser
+        .host
+        .set_favicon_image(PLAIN, flat_icon([97, 31, 105]));
+    browser.host.set_favicon_image(UNREAD, Arc::clone(&unread));
+    let tile = browser.new_tab(cx, PINNED);
+    pin_tile(&browser, cx, &tile);
+    icon_arrives(&browser, cx, &tile, PLAIN);
+    browser.activate_tab(cx, &tile);
+    commit(&browser, cx, &tile, OPENED);
+    icon_arrives(&browser, cx, &tile, UNREAD);
+    assert_eq!(selected_tile_face(&browser, cx), Favicon::Image(unread));
+}
+
+#[gpui::test]
 fn a_fresh_home_icon_counts_even_when_it_matches_the_sign_in_icon(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let calendar = flat_icon([66, 133, 244]);
