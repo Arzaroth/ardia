@@ -144,14 +144,58 @@ fn a_sync_setting_without_a_thread_never_waits_for_a_cycle_that_waits_for_main()
     receiver.hooks.lock().settings_thread_refused = true;
     receiver.queue_type_synced("history", false);
     waiting(main.as_ref());
-    while !cycle.is_finished() {
-        if let Ok(job) = posted.recv_timeout(Duration::from_millis(5)) {
-            job(main.as_ref());
+    let finish = |cycle: thread::JoinHandle<()>| {
+        while !cycle.is_finished() {
+            if let Ok(job) = posted.recv_timeout(Duration::from_millis(5)) {
+                job(main.as_ref());
+            }
         }
-    }
-    cycle.join().unwrap();
+        cycle.join().unwrap();
+    };
+    finish(cycle);
     assert!(
         arrived(),
         "the cycle gave up on the main thread, which was waiting for the cycle"
     );
+    assert_ne!(history_synced(&receiver), Some(false));
+    let cycling = receiver.clone();
+    finish(thread::spawn(move || cycling.run_cycle_now(false, false)));
+    assert_eq!(
+        history_synced(&receiver),
+        Some(false),
+        "the next cycle saves the setting"
+    );
+}
+
+fn history_synced(engine: &SyncEngine) -> Option<bool> {
+    engine.doc.lock().types.get("history").copied()
+}
+
+#[test]
+fn a_sync_setting_without_a_thread_is_saved_at_quit_when_no_cycle_follows() {
+    let folder = tmp();
+    let only = mac("Only");
+    only.engine.turn_on(&pstr(folder.path())).unwrap();
+    only.cycles(1);
+    only.engine.hooks.lock().settings_thread_refused = true;
+    only.engine.queue_type_synced("history", false);
+    assert_ne!(history_synced(&only.engine), Some(false));
+    assert!(only.engine.shutdown_within(Duration::from_secs(20)));
+    assert_eq!(history_synced(&only.engine), Some(false));
+}
+
+#[test]
+fn a_later_sync_setting_that_gets_a_thread_saves_the_one_before_it() {
+    let folder = tmp();
+    let only = mac("Only");
+    only.engine.turn_on(&pstr(folder.path())).unwrap();
+    only.cycles(1);
+    only.engine.hooks.lock().settings_thread_refused = true;
+    only.engine.queue_type_synced("history", false);
+    only.engine.hooks.lock().settings_thread_refused = false;
+    only.engine.queue_type_synced("bookmarks", false);
+    assert!(only.engine.setting_edits_saved());
+    let doc = only.engine.doc.lock();
+    assert_eq!(doc.types.get("history"), Some(&false));
+    assert_eq!(doc.types.get("bookmarks"), Some(&false));
 }

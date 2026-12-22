@@ -120,6 +120,7 @@ type SettingPreview = Box<dyn Fn(&mut summary::Published) + Send>;
 struct SettingEdits {
     queue: std::collections::VecDeque<(Option<SettingEdit>, SettingPreview)>,
     draining: bool,
+    without_thread: bool,
     saved: u64,
 }
 
@@ -773,6 +774,9 @@ impl SyncEngine {
             }
             settled &= !schedule.running;
         }
+        if settled {
+            self.drain_edits_without_thread();
+        }
         while (self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire))
             && Instant::now() < deadline
         {
@@ -1144,14 +1148,24 @@ impl SyncEngine {
             if edits.queue.len() > 1 {
                 ardia_telemetry::counts::count("sync_setting_edits_queued_behind");
             }
-            !std::mem::replace(&mut edits.draining, true)
+            let retry = std::mem::take(&mut edits.without_thread);
+            !std::mem::replace(&mut edits.draining, true) || retry
         };
         self.notify_sink();
         if !start {
             return;
         }
         if let Err(problem) = self.spawn_setting_edits() {
-            log::warn!("[sync] the sync setting couldn't be saved in the background: {problem}");
+            log::warn!("[sync] the sync setting waits for the next sync to be saved: {problem}");
+            ardia_telemetry::counts::count("sync_setting_edits_without_a_thread");
+            self.setting_edits.lock().without_thread = true;
+            self.schedule(Duration::ZERO);
+        }
+    }
+
+    fn drain_edits_without_thread(&self) {
+        let waiting = std::mem::take(&mut self.setting_edits.lock().without_thread);
+        if waiting {
             self.drain_setting_edits();
         }
     }
@@ -1301,6 +1315,7 @@ impl SyncEngine {
         if self.inner.lock().writer.take_broken() == Some(CommitError::Stale) {
             self.reload_from_head();
         }
+        self.drain_edits_without_thread();
         if !self.setting_edits_saved() {
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
