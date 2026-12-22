@@ -42,7 +42,7 @@ esac
 ''')
         sudo.chmod(0o755)
         find = self.root / "find"
-        find.write_text(f'#!/bin/sh\nsleep 0.05\nexec {shutil.which("find")} "$@"\n')
+        find.write_text(f'#!/bin/sh\nset -e\ncase "$1" in "{self.cache}/debs") head -c 200000 /dev/zero ;; esac\nexec {shutil.which("find")} "$@"\n')
         find.chmod(0o755)
         query = self.root / "dpkg-query"
         query.write_text('#!/bin/sh\necho "${PACKAGE_STATUS:-installed}"\n')
