@@ -227,9 +227,20 @@ void PageNetwork() {
   Tab tab;
   Web cover = kCover;
   ExpectAnswer("artwork without a reporting origin", Fetch(tab.profile, cover, "http://nas/cover.png", tab.Page("")), false, cover, 0);
-  Web loopback = {{"http://localhost/a.png", {kLoopback, ""}}};
-  ExpectAnswer("a local page's loopback artwork, as Chromium allows the page",
-               Fetch(tab.profile, loopback, "http://localhost/a.png", tab.Page()), true, loopback, 1);
+  for (const auto& [page, artwork] : {std::pair(kLocal, kLoopback), std::pair(kLoopback, kLocal)}) {
+    Tab here("http://here", page);
+    Web direct = {{"http://there/a.png", {artwork, ""}}};
+    ExpectAnswer("the local network and this computer are one group, as Chromium allows the page",
+                 Fetch(here.profile, direct, "http://there/a.png", here.Page("http://here")), true, direct, 1);
+    Web moved = {{"http://here/a.png", {page, "http://there/a.png"}}, {"http://there/a.png", {artwork, ""}}};
+    ExpectAnswer("the local network and this computer are one group after a redirect",
+                 Fetch(here.profile, moved, "http://here/a.png", here.Page("http://here")), true, moved, 2);
+    Blocked("a public page reaches neither the local network nor this computer",
+            {{"http://there/a.png", {artwork, ""}}}, "http://there/a.png", "http://there/a.png");
+    Blocked("a public page reaches neither of them after a redirect",
+            {{"http://site/a.png", {kPublic, "http://there/a.png"}}, {"http://there/a.png", {artwork, ""}}},
+            "http://site/a.png", "http://there/a.png");
+  }
   Web downgrade = {{"https://nas/a.png", {kLocal, "http://nas/a.png"}}, {"http://nas/a.png", {kLocal, ""}}};
   ExpectAnswer("a local page's artwork never drops to http",
                Fetch(tab.profile, downgrade, "https://nas/a.png", tab.Page()), false, downgrade, 1);

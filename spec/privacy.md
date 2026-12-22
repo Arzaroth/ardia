@@ -112,9 +112,11 @@ its own icon to another host, such as its image host, and Ardia follows that, as
 - Artwork may come from the local network when the page playing it does. The engine reads that from the live page: every
   web frame in it must have come straight from a local address, or from a service worker at `localhost`, a `.local` name
   or a local IP address. A public frame, a proxy, an error page or a page that is still loading keeps the public-only
-  rule. A closed tab, a page that has moved on or a tab of another profile gets no request at all, and an answer that
-  arrives after the page has gone is dropped. The app keeps loaded artwork in memory by profile and address, so another
-  page of the same profile can show it without a request; a refusal counts only for the page that asked.
+  rule. As for the page's own requests, Chromium counts the local network and this computer as one group, so a page on
+  either can show artwork from both. A closed tab, a page that has moved on or a tab of another profile gets no request
+  at all, and an answer that arrives after the page has gone is dropped. The app keeps loaded artwork in memory by
+  profile and address, so another page of the same profile can show it without a request; a refusal counts only for the
+  page that asked.
 - A normal window drawing an icon with no profile given (the command bar, history menus) may ask any regular profile's
   local icon store. Chromium then marks that icon used in the profile that answered.
 
