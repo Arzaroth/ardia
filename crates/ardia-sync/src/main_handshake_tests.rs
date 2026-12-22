@@ -1,0 +1,157 @@
+use std::sync::mpsc;
+use std::sync::{Arc, Weak};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
+
+use ardia_engine::SecretValue;
+use ardia_state::actions::{Action, ActionError, Outcome};
+use ardia_state::settings::SettingsPatch;
+use ardia_state::{BrowserStore, ProfileId};
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use super::SyncEngine;
+use super::adapters::DeviceDetails;
+use super::host::{MainJob, MainThread};
+use super::keys::FileKeyStore;
+use super::store::RealFs;
+use super::tests::{fresh_store, mac, pstr, tmp};
+use super::vault::PlainFolders;
+
+struct MainQueue {
+    store: Arc<BrowserStore>,
+    thread: ThreadId,
+    jobs: Mutex<mpsc::Sender<MainJob>>,
+}
+
+impl MainThread for MainQueue {
+    fn is_shutting_down(&self) -> bool {
+        false
+    }
+
+    fn on_main_thread(&self) -> bool {
+        thread::current().id() == self.thread
+    }
+
+    fn post(&self, job: MainJob) {
+        let _ = self.jobs.lock().send(job);
+    }
+
+    fn store(&self) -> &BrowserStore {
+        &self.store
+    }
+
+    fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        self.store.dispatch(action)
+    }
+
+    fn profile_open(&self, _: &ProfileId) -> bool {
+        false
+    }
+
+    fn history_ready(&self, _: &ProfileId) -> bool {
+        false
+    }
+
+    fn bookmarks_read(&self, _: &str) -> bool {
+        true
+    }
+
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    fn call(&self, _: &ProfileId, _: &str, _: Value, _: mpsc::SyncSender<Option<Value>>) -> bool {
+        false
+    }
+
+    fn call_secret(
+        &self,
+        _: &ProfileId,
+        _: &str,
+        _: Value,
+        _: mpsc::SyncSender<Option<SecretValue>>,
+    ) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_sync_setting_without_a_thread_never_waits_for_a_cycle_that_waits_for_main() {
+    let folder = tmp();
+    let path = pstr(folder.path());
+    let sender = mac("Sender");
+    sender.engine.turn_on(&path).unwrap();
+    sender.cycles(1);
+
+    let data = tmp();
+    let store = fresh_store("Receiver");
+    let (post, posted) = mpsc::channel();
+    let main = Arc::new(MainQueue {
+        store: store.clone(),
+        thread: thread::current().id(),
+        jobs: Mutex::new(post),
+    });
+    let weak: Weak<dyn MainThread> = {
+        let shared: Arc<dyn MainThread> = main.clone();
+        Arc::downgrade(&shared)
+    };
+    let receiver = SyncEngine::with_fs(
+        data.path(),
+        true,
+        store.clone(),
+        Some(weak),
+        Box::new(FileKeyStore::new(data.path())),
+        Arc::new(PlainFolders),
+        "Receiver".to_owned(),
+        DeviceDetails::default(),
+        Arc::new(RealFs),
+    );
+    receiver.prepare();
+    let run_main_jobs = || {
+        while let Ok(job) = posted.try_recv() {
+            job(main.as_ref());
+        }
+    };
+    receiver.enter_phrase(&path, &sender.words()).unwrap();
+    for _ in 0..2 {
+        receiver.run_cycle_now(false, false);
+        run_main_jobs();
+        sender.cycles(1);
+    }
+    sender
+        .store
+        .dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("searchEngine", "duckduckgo"),
+            from_sync: false,
+        })
+        .unwrap();
+    sender.cycles(1);
+    let arrived = || store.snapshot().settings.get("searchEngine") == Some(json!("duckduckgo"));
+    assert!(!arrived());
+
+    let cycling = receiver.clone();
+    let cycle = thread::spawn(move || cycling.run_cycle_now(false, false));
+    let waiting = loop {
+        let job = posted
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the cycle asks the main thread for something");
+        if receiver.inner.try_lock().is_none() {
+            break job;
+        }
+        job(main.as_ref());
+    };
+    receiver.hooks.lock().settings_thread_refused = true;
+    receiver.queue_type_synced("history", false);
+    waiting(main.as_ref());
+    while !cycle.is_finished() {
+        if let Ok(job) = posted.recv_timeout(Duration::from_millis(5)) {
+            job(main.as_ref());
+        }
+    }
+    cycle.join().unwrap();
+    assert!(
+        arrived(),
+        "the cycle gave up on the main thread, which was waiting for the cycle"
+    );
+}

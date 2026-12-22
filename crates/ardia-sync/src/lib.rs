@@ -31,6 +31,8 @@ mod growth_invariants;
 #[cfg(test)]
 mod join_claims_tests;
 #[cfg(test)]
+mod main_handshake_tests;
+#[cfg(test)]
 mod phone_interop_tests;
 #[cfg(test)]
 mod pinned_home_tests;
@@ -173,6 +175,7 @@ struct TestHooks {
     vault_taken: Option<TestHook>,
     launch: Option<String>,
     monotonic: Option<fn() -> f64>,
+    settings_thread_refused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1147,16 +1150,24 @@ impl SyncEngine {
         if !start {
             return;
         }
-        let me = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("ardia-sync-settings".into())
-            .spawn(ardia_platform::scheduling::background(move || {
-                me.drain_setting_edits()
-            }));
-        if let Err(problem) = spawned {
+        if let Err(problem) = self.spawn_setting_edits() {
             log::warn!("[sync] the sync setting couldn't be saved in the background: {problem}");
             self.drain_setting_edits();
         }
+    }
+
+    fn spawn_setting_edits(self: &Arc<Self>) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.hooks.lock().settings_thread_refused {
+            return Err(std::io::Error::other("no thread"));
+        }
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("ardia-sync-settings".into())
+            .spawn(ardia_platform::scheduling::background(move || {
+                me.drain_setting_edits()
+            }))
+            .map(|_| ())
     }
 
     fn drain_setting_edits(&self) {
