@@ -5,11 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { writeInstalledStamp } from "./fixture.mjs";
 
 const script = fileURLToPath(new URL("../../crates/ardia-app/resources/ubo.sh", import.meta.url));
-const source = readFileSync(script, "utf8");
-const pinned = (name) => new RegExp(`^${name}="([^"]+)"$`, "m").exec(source)[1];
-const stamp = `${pinned("UBO_VERSION")}-${pinned("UBO_PATCH")}`;
 const unixTest = (name, run) => test(name, { skip: process.platform === "win32" && "the stand-in curl is a shell script" }, run);
 
 function vendorFolder(t) {
@@ -27,15 +25,7 @@ function vendorFolder(t) {
   return { ubo, run };
 }
 
-function contentsOf(folder) {
-  const start = source.indexOf("contents() {");
-  const body = source.slice(start, source.indexOf("\n}\n", start) + 3);
-  const made = spawnSync("bash", ["-c", `set -euo pipefail; py=python3; ${body}contents "$1"`, "contents", folder], { encoding: "utf8" });
-  assert.equal(made.status, 0, made.stderr);
-  return made.stdout.trim();
-}
-
-const record = (ubo) => writeFileSync(join(ubo, ".version"), `${stamp} ${contentsOf(join(ubo, "ext"))}\n`);
+const record = (ubo) => writeInstalledStamp(ubo);
 const keeps = (run, why) => assert.equal(run().status, 0, why);
 const refuses = (run, why) => {
   const result = run();
@@ -76,7 +66,9 @@ unixTest("a uBlock Origin folder that changed in any way is unpacked again", (t)
 
 unixTest("a stamp from before contents were recorded isn't trusted", (t) => {
   const { ubo, run } = vendorFolder(t);
-  writeFileSync(join(ubo, ".version"), `${stamp}\n`);
+  record(ubo);
+  const [version] = readFileSync(join(ubo, ".version"), "utf8").split(" ");
+  writeFileSync(join(ubo, ".version"), `${version}\n`);
   refuses(run, "old stamp");
   assert.ok(existsSync(join(ubo, "ext/manifest.json")), "the old copy stays until a new one is ready");
 });
