@@ -197,6 +197,7 @@ function GroupDetail({ group }: { group: Group }) {
             <div className="flex flex-wrap gap-x-5 gap-y-1 text-muted-foreground">
               <span className="text-foreground">{formatDateTime(o.at)}</span>
               {o.version ? <span className="font-mono">{o.version}</span> : null}
+              {o.reported ? <span>by its build ID; the report says {o.reported}</span> : null}
               {o.person && group.where !== "site" ? <PersonInline id={o.person} /> : null}
               {o.platform ? <span>{o.platform}</span> : null}
               {o.level ? <span>{o.level}</span> : null}

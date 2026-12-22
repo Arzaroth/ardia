@@ -100,6 +100,20 @@ main thread and machine processor share, commonest activities, commonest last ac
 can count in both `ended` and `still frozen`. A session sends at most 5 freezes, so a repeating one is undercounted.
 Builds up to 0.2.53-nightly.4 send no `wait`.
 
+## Which version crashed
+
+A Mac crash report can name a newer version than the one that crashed, when an update overwrote the app while it ran
+(#13967). The `Ardia` build ID in `crash_images` is always the one that ran, so every count by version goes by it and
+keeps the label only for a build it can't match:
+
+- `scripts/symbols/build-versions.mjs` reads the published `Ardia-<version>-uuids.txt` files (straight from the release,
+  no API quota, cached in `dist/frame-symbols/uuids`). `crashedVersionSql(label, builds)` puts them into a query.
+  `scripts/telemetry-causes.mjs` uses both and lists the crashes whose report named another version.
+- The dashboard takes build IDs from `app_freeze` events (`apps/dashboard/src/server/build-versions.ts`), which carry
+  both. Errors says so on a crash whose report named another version.
+
+Never use the `Chromium Framework` build ID for this: several versions share one engine.
+
 ## Out-of-memory crashes
 
 Every process that runs out of memory stops at the same address, `partition_alloc::internal::OnNoMemoryInternal`, so the
