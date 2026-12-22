@@ -10,11 +10,15 @@ use crate::system_quit::EngineAttempt;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const SAVE_LIMIT: Duration = Duration::from_secs(2);
+const SAVE_LIMIT: Duration = Duration::from_secs(2);
 const LEFT_FOR_THE_REST: Duration = Duration::from_secs(1);
 
+pub(crate) fn finish_session(store: &BrowserStore) -> bool {
+    store.flush_before_quit(SAVE_LIMIT)
+}
+
 pub(super) fn finish(store: &BrowserStore) -> bool {
-    let session = store.flush_before_quit(SAVE_LIMIT);
+    let session = finish_session(store);
     let state_files = ardia_fs::durable::flush(SAVE_LIMIT);
     session && state_files
 }

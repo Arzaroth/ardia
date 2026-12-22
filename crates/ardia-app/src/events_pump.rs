@@ -87,7 +87,9 @@ impl EngineFeed {
             }
             EngineEvent::WillShutDown => {
                 shutting_down.store(true, Ordering::Release);
-                store.flush_soon();
+                if !crate::coordinator::quit::saving::finish_session(&store) {
+                    log::warn!("the session didn't finish saving before the engine shut down");
+                }
             }
             _ => {}
         });
