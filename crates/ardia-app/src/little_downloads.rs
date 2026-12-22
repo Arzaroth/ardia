@@ -17,6 +17,7 @@ const STARTED_BEFORE_THE_PAGE_SAID_SO_MS: f64 = 1000.0;
 pub(crate) struct LittleDownload {
     urls: [String; 2],
     noted_at: f64,
+    overdue: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +87,7 @@ impl AppCoordinator {
         let download = LittleDownload {
             urls: [url, asked],
             noted_at: now_ms() as f64,
+            overdue: false,
         };
         self.bridge
             .lock()
@@ -95,9 +97,9 @@ impl AppCoordinator {
             "ardia-little-download",
             crate::counted::token(),
             UNLISTED_WAIT,
-            move |me| me.settle_little_download(engine_tab, true),
+            move |me| me.little_download_is_overdue(engine_tab),
         );
-        self.settle_little_download(engine_tab, false);
+        self.settle_little_download(engine_tab);
     }
 
     pub(crate) fn settle_little_downloads(&self) {
@@ -109,18 +111,25 @@ impl AppCoordinator {
             .copied()
             .collect();
         for engine_tab in waiting {
-            self.settle_little_download(engine_tab, false);
+            self.settle_little_download(engine_tab);
         }
     }
 
-    fn settle_little_download(&self, engine_tab: EngineTabId, overdue: bool) {
+    fn little_download_is_overdue(&self, engine_tab: EngineTabId) {
+        if let Some(waiting) = self.bridge.lock().little_downloads.get_mut(&engine_tab) {
+            waiting.get_mut().overdue = true;
+        }
+        self.settle_little_download(engine_tab);
+    }
+
+    fn settle_little_download(&self, engine_tab: EngineTabId) {
         let state = self.store().snapshot();
-        let place = {
+        let (place, overdue) = {
             let bridge = self.bridge.lock();
             let Some(waiting) = bridge.little_downloads.get(&engine_tab) else {
                 return;
             };
-            waiting.get().place(&state)
+            (waiting.get().place(&state), waiting.get().overdue)
         };
         if place == Place::Asking || (place == Place::Unlisted && !overdue) {
             return;
@@ -240,6 +249,16 @@ mod tests {
             self.app.pump();
         }
 
+        fn remove(&self, id: &str) {
+            self.engine
+                .emit(EngineEvent::Download(DownloadEvent::Removed {
+                    profile: None,
+                    id: id.into(),
+                    off_the_record: false,
+                }));
+            self.app.pump();
+        }
+
         fn little_is_open(&self) -> bool {
             self.app
                 .store()
@@ -271,7 +290,7 @@ mod tests {
             s.download("d1", "", "downloading", now());
             assert!(s.little_is_open(), "its page must be there to ask");
             assert_eq!(s.popover(), None, "nothing covers the question");
-            s.app.settle_little_download(s.page, true);
+            s.app.little_download_is_overdue(s.page);
             assert!(s.little_is_open(), "a question has no time limit");
             s.download("d1", path, state, now());
             assert!(!s.little_is_open(), "{state} with path {path:?}");
@@ -307,8 +326,44 @@ mod tests {
         let s = scene();
         s.became_download();
         assert!(s.little_is_open());
-        s.app.settle_little_download(s.page, true);
+        s.app.little_download_is_overdue(s.page);
         assert!(!s.little_is_open());
+        assert!(s.app.bridge.lock().little_downloads.is_empty());
+    }
+
+    #[test]
+    fn little_ardia_closes_when_its_question_is_removed_from_the_list() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for removed_before_the_wait_ends in [false, true] {
+            let s = scene();
+            s.became_download();
+            s.download("d1", "", "downloading", now());
+            if !removed_before_the_wait_ends {
+                s.app.little_download_is_overdue(s.page);
+                assert!(s.little_is_open(), "the question is still open");
+            }
+            s.remove("d1");
+            if removed_before_the_wait_ends {
+                s.app.little_download_is_overdue(s.page);
+            }
+            assert!(!s.little_is_open());
+            assert!(s.app.bridge.lock().little_downloads.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_page_that_loads_afterwards_keeps_little_ardia_open() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        s.became_download();
+        s.download("d1", "", "downloading", now());
+        s.engine
+            .set_committed_page(s.page, "https://dl.example/thanks")
+            .unwrap();
+        s.app.pump();
+        s.app.little_download_is_overdue(s.page);
+        s.download("d1", "/tmp/file.pdf", "downloading", now());
+        assert!(s.little_is_open());
         assert!(s.app.bridge.lock().little_downloads.is_empty());
     }
 }
