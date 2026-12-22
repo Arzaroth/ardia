@@ -103,13 +103,27 @@ export function selftestProblems(waits, [before, afterWorker, end], platform = p
   return problems;
 }
 
+export function orderProblems(table, waits, platform = process.platform) {
+  const sites = ["wait_for_a_file", "wait_for_a_condition", "wait_for_a_socket", platform === "linux" ? "wait_for_a_lock" : "wait_for_a_message", "wait_for_a_program", "wait_for_a_semaphore", "first_site", "second_site", "look_inside_a_callback"];
+  const bySlot = new Map(waits.map((wait) => [wait.slot, wait.stack.map(({ name }) => name)]));
+  const seen = table.steps(0, table.mark()).map(({ slot }) => sites.find((site) => bySlot.get(slot)?.includes(site))).filter(Boolean);
+  const order = seen.filter((site, index) => site !== seen[index - 1]);
+  return order.join() === sites.join() ? [] : [`calls were recorded in another order: ${order.join(", ")}`];
+}
+
 async function stuckProblems(library, program, folder) {
   const child = spawn(program, ["--stuck"], { env: recorderEnv(library, folder), stdio: ["ignore", "pipe", "inherit"] });
   try {
-    await Promise.race([once(child.stdout, "data"), once(child, "exit")]);
+    const late = AbortSignal.timeout(10_000);
+    try {
+      await Promise.race([once(child.stdout, "data", { signal: late }), once(child, "exit", { signal: late })]);
+    } catch {
+      return ["the stuck program never started"];
+    }
     const table = openTripwire(folder, child.pid);
     try {
-      while (child.exitCode === null && table.mark() === 0) await new Promise((next) => setTimeout(next, 10));
+      const deadline = Date.now() + 10_000;
+      while (child.exitCode === null && table.mark() === 0 && Date.now() < deadline) await new Promise((next) => setTimeout(next, 10));
       const waits = namedWaits(table, table.waits({ on: "socket:pair" }));
       const running = child.exitCode === null && child.signalCode === null;
       const found = waits.length === 1 && waits[0].stack[0].name.includes("wait_for_an_answer_that_never_comes");
@@ -146,6 +160,7 @@ async function selftest() {
     const problems = selftestProblems(waits, done.stdout.trim().split(" ").map(Number));
     const used = new Set(waits.flatMap((wait) => wait.frames.map(({ module }) => module)));
     if (table.modules().some((_, index) => !used.has(index))) problems.push("a library no stack uses takes up room in the recording");
+    problems.push(...orderProblems(table, waits));
     problems.push(...(await stuckProblems(library, program, folder)));
     for (const wait of waits) console.log(`${wait.kind} ${wait.call} ${wait.target} x${wait.count}: ${wait.stack.slice(0, 4).map(({ name }) => name).join(" < ")}`);
     if (problems.length) throw new Error(problems.join("\n"));

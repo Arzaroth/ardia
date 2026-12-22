@@ -144,7 +144,7 @@ class Table {
       counts.set(step.slot, (counts.get(step.slot) ?? 0) + 1);
     }
     return [...counts]
-      .map(([slot, count]) => ({ ...this.entry(slot), count }))
+      .map(([slot, count]) => ({ ...this.entry(slot), slot, count }))
       .filter((wait) => (on === undefined || wait.target.includes(on)) && (kind === undefined || wait.kind === kind));
   }
 }

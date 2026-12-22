@@ -70,23 +70,47 @@ void tripwire_unloaded(void) {
   atomic_store(&unloaded, 1);
 }
 
+static void lock(void) {
+  while (atomic_flag_test_and_set_explicit(&writing, memory_order_acquire)) continue;
+}
+
+static void unlock(void) { atomic_flag_clear_explicit(&writing, memory_order_release); }
+
 static void drop_unloaded(void) {
   if (!atomic_exchange(&unloaded, 0)) return;
-  for (uint32_t index = 0; index < table->module_count; index += 1) {
+  uint32_t known_modules = __atomic_load_n(&table->module_count, __ATOMIC_ACQUIRE);
+  for (uint32_t index = 0; index < known_modules; index += 1) {
     const struct tripwire_module *known = &table->modules[index];
     struct tripwire_module now;
-    if (gone[index]) continue;
+    if (__atomic_load_n(&gone[index], __ATOMIC_RELAXED)) continue;
     memset(&now, 0, sizeof now);
-    gone[index] = !system_calls->module((uintptr_t)known->start, &now) || memcmp(known, &now, sizeof now) != 0;
+    if (!system_calls->module((uintptr_t)known->start, &now) || memcmp(known, &now, sizeof now)) __atomic_store_n(&gone[index], 1, __ATOMIC_RELAXED);
   }
 }
 
+static uint32_t known_module(uintptr_t address) {
+  uint32_t known_modules = __atomic_load_n(&table->module_count, __ATOMIC_ACQUIRE);
+  for (uint32_t index = 0; index < known_modules; index += 1) {
+    if (!__atomic_load_n(&gone[index], __ATOMIC_RELAXED) && address >= table->modules[index].start && address < table->modules[index].end) return index;
+  }
+  return TRIPWIRE_MAX_MODULES;
+}
+
 static uint64_t locate(uintptr_t address) {
-  uint32_t index = 0;
-  while (index < table->module_count && (gone[index] || address < table->modules[index].start || address >= table->modules[index].end)) index += 1;
-  if (index == table->module_count) {
-    if (index == TRIPWIRE_MAX_MODULES || !system_calls->module(address, &table->modules[index])) return (UNKNOWN_MODULE << 48) | (address & FRAME_OFFSET_MASK);
-    table->module_count = index + 1;
+  uint32_t index = known_module(address);
+  if (index == TRIPWIRE_MAX_MODULES) {
+    struct tripwire_module found;
+    memset(&found, 0, sizeof found);
+    if (!system_calls->module(address, &found)) return (UNKNOWN_MODULE << 48) | (address & FRAME_OFFSET_MASK);
+    lock();
+    index = known_module(address);
+    if (index == TRIPWIRE_MAX_MODULES && table->module_count < TRIPWIRE_MAX_MODULES) {
+      index = table->module_count;
+      table->modules[index] = found;
+      __atomic_store_n(&table->module_count, index + 1, __ATOMIC_RELEASE);
+    }
+    unlock();
+    if (index == TRIPWIRE_MAX_MODULES) return (UNKNOWN_MODULE << 48) | (address & FRAME_OFFSET_MASK);
   }
   return ((uint64_t)index << 48) | ((address - table->modules[index].bias) & FRAME_OFFSET_MASK);
 }
@@ -99,16 +123,11 @@ static void journal(uint32_t entry) {
   __atomic_store_n(&table->noted, table->noted + 1, __ATOMIC_RELEASE);
 }
 
-static void store(enum tripwire_kind kind, const char *call, const char *target, const uintptr_t *stack, uint32_t depth, uint32_t unwound) {
+static void store(enum tripwire_kind kind, const char *call, const char *target, const uint64_t *frames, uint32_t depth, uint32_t unwound) {
   uint64_t hash = mix(0xcbf29ce484222325ull, (uint64_t)kind);
   for (const char *letter = call; *letter; letter += 1) hash = mix(hash, (uint8_t)*letter);
   for (const char *letter = target; *letter; letter += 1) hash = mix(hash, (uint8_t)*letter);
-  uint64_t frames[TRIPWIRE_MAX_FRAMES];
-  drop_unloaded();
-  for (uint32_t index = 0; index < depth; index += 1) {
-    frames[index] = locate(stack[index]);
-    hash = mix(hash, frames[index]);
-  }
+  for (uint32_t index = 0; index < depth; index += 1) hash = mix(hash, frames[index]);
   if (!hash) hash = 1;
   for (uint32_t probe = 0; probe < TRIPWIRE_MAX_ENTRIES; probe += 1) {
     uint32_t slot = (uint32_t)((hash + probe) % TRIPWIRE_MAX_ENTRIES);
@@ -138,14 +157,17 @@ static void store(enum tripwire_kind kind, const char *call, const char *target,
 
 void tripwire_note(enum tripwire_kind kind, const char *call, const char *target) {
   uintptr_t stack[TRIPWIRE_MAX_FRAMES];
+  uint64_t frames[TRIPWIRE_MAX_FRAMES];
   uint32_t unwound = 0;
   char wanted[TRIPWIRE_TARGET_BYTES];
   inside = 1;
   copy_text(wanted, sizeof wanted, target);
   uint32_t depth = system_calls->backtrace(stack, TRIPWIRE_MAX_FRAMES, &unwound);
-  while (atomic_flag_test_and_set_explicit(&writing, memory_order_acquire)) continue;
-  store(kind, call, wanted, stack, depth, unwound);
-  atomic_flag_clear_explicit(&writing, memory_order_release);
+  drop_unloaded();
+  for (uint32_t index = 0; index < depth; index += 1) frames[index] = locate(stack[index]);
+  lock();
+  store(kind, call, wanted, frames, depth, unwound);
+  unlock();
   inside = 0;
 }
 
@@ -160,10 +182,10 @@ void tripwire_finish(struct tripwire_span *span) {
   if (!span->entry || system_calls->process() != owner) return;
   uint64_t took = system_calls->now() - span->started;
   struct tripwire_entry *entry = &table->entries[span->entry - 1];
-  while (atomic_flag_test_and_set_explicit(&writing, memory_order_acquire)) continue;
+  lock();
   entry->nanos += took;
   if (took > entry->longest) entry->longest = took;
-  atomic_flag_clear_explicit(&writing, memory_order_release);
+  unlock();
 }
 
 __attribute__((visibility("default"))) uint64_t ardia_tripwire_mark(void) {

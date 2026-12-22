@@ -17,6 +17,7 @@ import { displayLaunch, quitOnceReady, resolveAppLayout, seedSession, startSway 
 const LIMIT_MS = 90_000;
 
 function endGroup(proc) {
+  if (!proc.pid) return;
   try {
     process.kill(-proc.pid, "SIGKILL");
   } catch {}
@@ -24,18 +25,23 @@ function endGroup(proc) {
 
 export async function launchAndQuit({ app, data, wayland, env = process.env, limit = LIMIT_MS, launch = displayLaunch }) {
   const layout = resolveAppLayout(resolve(app));
+  if (!existsSync(join(layout.runtime, "libardia_app.so"))) throw new Error(`${layout.runtime} has no libardia_app.so: such an old package ignores the data folder and would open your own profile`);
   mkdirSync(data, { recursive: true, mode: 0o700 });
+  const home = join(resolve(data), "home");
+  const homes = { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local/share"), XDG_STATE_HOME: join(home, ".local/state") };
+  for (const folder of Object.values(homes)) mkdirSync(folder, { recursive: true, mode: 0o700 });
   if (!existsSync(join(data, "session.json"))) seedSession(data);
   const runtime = wayland ? mkdtempSync(join(tmpdir(), "ardia-sway-")) : null;
   const sway = wayland ? await startSway(runtime) : null;
-  const { command, args, env: appEnv } = launch({ wayland: sway, noSandbox: true }, layout.launcher, { ...env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: resolve(data) });
+  const { command, args, env: appEnv } = launch({ wayland: sway, noSandbox: true }, layout.launcher, { ...env, ...homes, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: resolve(data) });
   const proc = spawn(command, args, { cwd: layout.runtime, env: appEnv, detached: true, stdio: ["ignore", "ignore", "inherit"] });
   const stopped = new AbortController();
-  const exited = once(proc, "exit").finally(() => stopped.abort());
+  const exited = once(proc, "exit").then(([code, signal]) => ({ code, signal }), (error) => ({ error })).finally(() => stopped.abort());
   const timer = setTimeout(() => endGroup(proc), limit);
   try {
     const asked = await quitOnceReady(resolve(data), { signal: stopped.signal, until: Date.now() + limit });
-    const [code, signal] = await exited;
+    const { code, signal, error } = await exited;
+    if (error) throw new Error(`Ardia couldn't be started: ${error.message}`);
     if (!asked) throw new Error(`Ardia ended before its window was ready (code=${code}, signal=${signal})`);
     if (code !== 0) throw new Error(`Ardia didn't quit cleanly (code=${code}, signal=${signal})`);
   } finally {

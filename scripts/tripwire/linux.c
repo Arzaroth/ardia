@@ -357,7 +357,14 @@ HOOK(int, epoll_pwait2, (int fd, struct epoll_event *events, int count, const st
 HOOK(int, pthread_cond_clockwait, (pthread_cond_t *restrict condition, pthread_mutex_t *restrict mutex, clockid_t clock, const struct timespec *restrict until), (condition, mutex, clock, until), note(TRIPWIRE_CONDITION, "pthread_cond_clockwait", ""))
 HOOK(int, sem_timedwait, (sem_t *restrict semaphore, const struct timespec *restrict until), (semaphore, until), note(TRIPWIRE_SEMAPHORE, "sem_timedwait", ""))
 HOOK(int, clock_nanosleep, (clockid_t clock, int flags, const struct timespec *wanted, struct timespec *left), (clock, flags, wanted, left), note(TRIPWIRE_SLEEP, "clock_nanosleep", ""))
-HOOK(void *, dlopen, (const char *path, int flags), (path, flags), if (path && !(flags & RTLD_NOLOAD)) note(TRIPWIRE_LIBRARY, "dlopen", path))
+DEFINE(void *, dlopen, (const char *path, int flags)) {
+  TIMED;
+  if (path && !(flags & RTLD_NOLOAD) && tripwire_watching()) RECORD(note(TRIPWIRE_LIBRARY, "dlopen", path));
+  atomic_store(&code_changed, 1);
+  void *library = REAL(dlopen)(path, flags);
+  atomic_store(&code_changed, 1);
+  return library;
+}
 
 static void note_syscall(long number, const long *a) {
   int operation;

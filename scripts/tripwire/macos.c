@@ -138,7 +138,8 @@ DEFINE(int, fcntl, (int fd, int command, ...)) {
   va_start(rest, command);
   void *argument = va_arg(rest, void *);
   va_end(rest);
-  if ((command == F_FULLFSYNC || command == F_BARRIERFSYNC) && tripwire_watching()) note_flush(command == F_FULLFSYNC ? "F_FULLFSYNC" : "F_BARRIERFSYNC", fd);
+  TIMED;
+  if ((command == F_FULLFSYNC || command == F_BARRIERFSYNC) && tripwire_watching()) RECORD(note_flush(command == F_FULLFSYNC ? "F_FULLFSYNC" : "F_BARRIERFSYNC", fd));
   return fcntl(fd, command, argument);
 }
 
