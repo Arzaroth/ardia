@@ -16,10 +16,9 @@ die() { echo "error: $*" >&2; exit 1; }
 note() { echo "==> $*" >&2; }
 
 lab_key_only() {
-  local name
-  for name in "$1" "$(real_path "$1")"; do
-    [[ "$(basename "$name")" != id_* ]] || die "$1 looks like a personal key; a VM only ever gets a lab key"
-  done
+  local real
+  real="$(real_path "$1")" && [ -n "$real" ] || die "can't tell which file the lab key $1 is"
+  [[ "${1##*/}" != id_* && "${real##*/}" != id_* ]] || die "$1 looks like a personal key; a VM only ever gets a lab key"
 }
 
 ask_build_gate() {

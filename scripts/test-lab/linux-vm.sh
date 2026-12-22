@@ -74,17 +74,18 @@ umask 077
 mkdir -p ~/.ssh
 keys=~/.ssh/authorized_keys
 touch "$keys"
-grep -v "^ *#" "$keys" | grep -F -- "$1" >/dev/null && exit 0
+grep -v "^[[:space:]]*#" "$keys" | grep -F -- "$1" >/dev/null && exit 0
 [ -z "$(tail -c 1 "$keys")" ] || echo >>"$keys"
 printf "%s ardia-test-lab-vm\n" "$1" >>"$keys"'
 
 install_key() {
-  local addr="$1" attempt public said=""
+  local addr="$1" attempt public="" said=""
   [ -f "$linux_vm_key" ] || ssh-keygen -q -t ed25519 -N "" -C ardia-test-lab-vm -f "$linux_vm_key"
-  public="$(ssh-keygen -y -P "" -f "$linux_vm_key" | cut -d" " -f1,2)" || die "can't read the lab key $linux_vm_key"
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
     key_works "$addr" && return 0
-    said="$(perl -e 'alarm shift; exec @ARGV' 30 tart exec "$linux_vm" sudo -n -H -u "$linux_vm_user" bash -c "$add_key" add-key "$public" 2>&1)" && key_works "$addr" && return 0
+    [ -n "$public" ] || public="$({ cat "$linux_vm_key.pub" || ssh-keygen -y -P "" -f "$linux_vm_key"; } 2>/dev/null | cut -d" " -f1,2)" || public=""
+    [ -n "$public" ] || said="nothing, because this Mac can't read the public half of that key"
+    [ -z "$public" ] || said="$(perl -e 'alarm shift; exec @ARGV' 30 tart exec "$linux_vm" sudo -n -H -u "$linux_vm_user" bash -c "$add_key" add-key "$public" 2>&1)" && key_works "$addr" && return 0
     note "waiting for the guest's sshd (attempt $attempt)"
     sleep 3
   done
