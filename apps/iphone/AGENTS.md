@@ -187,6 +187,9 @@ UI
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
   or Duo toolbar exactly once, and `contentInset.bottom` stays `0` so keyboard insets are never clipped or offset.
+  The exception is a page moving to or from Tabs (`heldInsets`): its safe area shrinks as it slides down the screen,
+  and following it scrolls the page, so the insets stay fixed on `.never` until the page is at rest
+  (#13310). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
@@ -258,8 +261,9 @@ Security (every external input is untrusted)
 - Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the
   iPhone is locked.
 - Site icons come from the site itself (`FaviconLoader`), never a third party. `Favicon` takes `isPrivate` with no
-  default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. `URLSession.shared`
-  is banned: its cookies and on-disk cache are shared by everything in the app (`FaviconLoaderTests`).
+  default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. Icons and
+  Reader images load only through `PageImageFetcher`, which allows public addresses on every redirect and DNS answer and
+  caps sizes. `FaviconLoaderTests` fails on `URLSession.shared`, `AsyncImage` or a new file that opens a `URLSession`.
 - Pasted and fetched sizes are capped. Research fetches check the resolved IP.
 - `ardiaMedia` and the password scripts run in isolated content worlds. Password fill is main frame only, https
   only, origin checked, fills on tap, and is off in private tabs.

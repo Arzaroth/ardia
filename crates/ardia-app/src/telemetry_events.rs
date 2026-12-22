@@ -158,7 +158,7 @@ pub fn mark_first_window() {
         *shown.lock() = true;
         opened.notify_all();
     }
-    if first && let Some(state) = coordinator().map(|c| c.store().snapshot()) {
+    if first && let Some(state) = coordinator().map(|c| c.shown_state()) {
         crate::launch_journey::note_launch_keys(&state);
     }
     if first && let Some(client) = ardia_telemetry::client() {
@@ -207,23 +207,15 @@ pub fn thermal_label(state: isize) -> Option<&'static str> {
 pub const FREEZE_CONTEXT_LOCK_WAIT: Duration = Duration::from_millis(50);
 
 fn coordinator_context(coordinator: &AppCoordinator, fields: &mut Map<String, Value>) {
-    if let Some(state) = coordinator
-        .store()
-        .try_snapshot_for(FREEZE_CONTEXT_LOCK_WAIT)
-    {
-        fields.insert("tabs_floor".into(), json!(tabs_floor(state.tabs.len())));
-        fields.insert("windows".into(), json!(state.windows.len()));
-        fields.insert(
-            "layout".into(),
-            json!(
-                if state.settings.tab_layout == ardia_state::model::TabLayout::Top {
-                    "top"
-                } else {
-                    "sidebar"
-                }
-            ),
-        );
-    }
+    let state = coordinator.store().snapshot();
+    let layout = if state.settings.tab_layout == ardia_state::model::TabLayout::Top {
+        "top"
+    } else {
+        "sidebar"
+    };
+    fields.insert("tabs_floor".into(), json!(tabs_floor(state.tabs.len())));
+    fields.insert("windows".into(), json!(state.windows.len()));
+    fields.insert("layout".into(), json!(layout));
     if let Some(sync_on) = coordinator
         .bridge
         .try_lock_for(FREEZE_CONTEXT_LOCK_WAIT)
@@ -234,6 +226,9 @@ fn coordinator_context(coordinator: &AppCoordinator, fields: &mut Map<String, Va
 }
 
 pub fn freeze_context(fields: &mut Map<String, Value>) {
+    if fields.contains_key("$app_version") {
+        return;
+    }
     if let Some(coordinator) = coordinator() {
         coordinator_context(&coordinator, fields);
     }

@@ -528,7 +528,7 @@ jobs:
             smoke) set -- scripts/release/{appcast,gpui-smoke,preflight,publish}.test.mjs ;;
             release) set -- scripts/release/!(appcast|gpui-smoke|preflight|publish).test.mjs ;;
             tools)
-              set -- scripts/{agent/{build-folders,locked,run,warm-main},lib/{app-copy,cargo-path,pid},symbols/symbols,test-lab/test-lab}.test.mjs \
+              set -- scripts/{agent/{build-folders,locked,reclaim-folders,run,warm-main},lib/{app-copy,cargo-path,pid},symbols/symbols,test-lab/test-lab}.test.mjs \
                 scripts/benchmarks/desktop/{pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
             desktop)
               set -- scripts/ci/{select-root-tests,workflow-paths,promises}.test.mjs \
@@ -610,9 +610,31 @@ jobs:
             /third_party/gpui/*/benches/*.rs
             /packages/ardiacore/prebuilt-engines.tsv
             /packages/ardiacore/prebuilt-engines-mac-x64.tsv
-            /packages/ardiacore/ios/page_script.js
             /packages/core-rs/
+            /scripts/windows/engine/src/ardia/win/BUILD.gn
             /engine/
+            !/engine/ardiacore-linux/*
+            /engine/ardiacore-linux/copies.tsv
+            /engine/ardiacore-linux/src/
+            !/engine/ardiacore-linux/src/*
+            /engine/ardiacore-linux/src/ardia/
+            !/engine/ardiacore-linux/src/ardia/*
+            /engine/ardiacore-linux/src/ardia/*/
+            !/engine/ardiacore-linux/src/ardia/*/*
+            /engine/ardiacore-linux/**/BUILD.gn
+            /engine/ardiacore-linux/**/*.gni
+            !/engine/ardiacore-desktop/*
+            /engine/ardiacore-desktop/src/
+            !/engine/ardiacore-desktop/src/*
+            /engine/ardiacore-desktop/src/ardia/
+            !/engine/ardiacore-desktop/src/ardia/*
+            /engine/ardiacore-desktop/src/ardia/desktop/
+            !/engine/ardiacore-desktop/src/ardia/desktop/*
+            /engine/ardiacore-desktop/src/ardia/desktop/BUILD.gn
+            /engine/ardiacore-desktop/src/ardia/desktop/renderer/
+            !/engine/ardiacore-desktop/src/ardia/desktop/renderer/*
+            /engine/ardiacore-desktop/src/ardia/desktop/renderer/BUILD.gn
+            /engine/ardiacore-desktop/**/*.gni
       - &mac-zstd
         name: Ensure zstd is available
         run: command -v zstd >/dev/null || brew install -q zstd
@@ -623,6 +645,68 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.preflight.outputs.port_sha }}
           path: gpui
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &release-sources |
+            /*
+            !/apps/videos/
+            !/apps/iphone/
+            !/apps/android/
+            !/apps/dashboard/
+            !/apps/docs/
+            !/apps/site/*
+            /apps/site/src/
+            !/apps/site/src/*
+            /apps/site/src/content/
+            !/apps/site/src/content/*
+            /apps/site/src/content/release-notes/
+            !/engine/ardiacore-linux/*
+            /engine/ardiacore-linux/copies.tsv
+            /engine/ardiacore-linux/src/
+            !/engine/ardiacore-linux/src/*
+            /engine/ardiacore-linux/src/ardia/
+            !/engine/ardiacore-linux/src/ardia/*
+            /engine/ardiacore-linux/src/ardia/*/
+            !/engine/ardiacore-linux/src/ardia/*/*
+            /engine/ardiacore-linux/**/BUILD.gn
+            /engine/ardiacore-linux/**/*.gni
+            !/engine/ardiacore-desktop/*
+            /engine/ardiacore-desktop/src/
+            !/engine/ardiacore-desktop/src/*
+            /engine/ardiacore-desktop/src/ardia/
+            !/engine/ardiacore-desktop/src/ardia/*
+            /engine/ardiacore-desktop/src/ardia/desktop/
+            !/engine/ardiacore-desktop/src/ardia/desktop/*
+            /engine/ardiacore-desktop/src/ardia/desktop/BUILD.gn
+            /engine/ardiacore-desktop/src/ardia/desktop/renderer/
+            !/engine/ardiacore-desktop/src/ardia/desktop/renderer/*
+            /engine/ardiacore-desktop/src/ardia/desktop/renderer/BUILD.gn
+            /engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js
+            /engine/ardiacore-desktop/**/*.gni
+            !/extras/plugins/pdf-viewer/
+            !/infra/
+            !/packages/import/
+            !/packages/phone/
+            !/packages/shaders/
+            !/packages/sync/
+            !/scripts/agent/
+            !/scripts/benchmarks/
+            !/scripts/dmg/
+            !/scripts/linux/*
+            /scripts/linux/ardia-launch
+            /scripts/linux/rpm/
+            !/scripts/windows/*
+            /scripts/windows/sign-update.mjs
+            /scripts/windows/engine/
+            !/scripts/windows/engine/*
+            /scripts/windows/engine/src/
+            !/scripts/windows/engine/src/*
+            /scripts/windows/engine/src/ardia/
+            !/scripts/windows/engine/src/ardia/*
+            /scripts/windows/engine/src/ardia/win/
+            !/scripts/windows/engine/src/ardia/win/*
+            /scripts/windows/engine/src/ardia/win/BUILD.gn
+            !/spec/
       - id: paths
         run: |
           . scripts/lib/releases.sh
@@ -679,16 +763,7 @@ jobs:
         name: Check out release sources during engine and Rust setup
         if: steps.paths.outcome == 'success'
         env:
-          RELEASE_SOURCES: |
-            /*
-            !/apps/videos/
-            !/apps/iphone/
-            !/apps/android/
-            !/apps/dashboard/
-            !/apps/docs/
-            !/extras/plugins/pdf-viewer/
-            !/packages/phone/
-            !/apps/site/public/release-videos/
+          RELEASE_SOURCES: *release-sources
         run: |
           set -euo pipefail
           . .github/release/mac-setup.sh
@@ -709,6 +784,12 @@ jobs:
           set -euo pipefail
           . .github/release/mac-setup.sh
           start_rustup
+      - name: Use the precompiled uBlock Origin
+        if: steps.paths.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ubo-seeded
+          path: ${{ runner.temp }}/ubo-seeded
       - id: gpui-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -783,6 +864,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
+          PREFLIGHT_TREE: ${{ needs.preflight.outputs.tree }}
         run: |
           set -euo pipefail
           . .github/release/mac-setup.sh
@@ -791,11 +873,24 @@ jobs:
             cd "$GPUI_TREE"
             python3 -I "$GITHUB_WORKSPACE/scripts/ci/gpui-cache-times.py" restore "$PORT_SHA" "$GPUI_TARGET_DIR/gpui-source-times.json" &
             p_restore=$!
-            "$GPUI_TREE/engine/engine-key.sh" --platform macos > "$prep/engine.key" &
-            p_key=$!
+            if [ "$PORT_SHA" = "$GITHUB_SHA" ] && [ -n "$PREFLIGHT_TREE" ]; then
+              printf '%s\n' "$PREFLIGHT_TREE" > "$prep/engine.key"
+              p_key=""
+            else
+              "$GPUI_TREE/engine/engine-key.sh" --platform macos > "$prep/engine.key" &
+              p_key=$!
+            fi
+            (
+              rm -rf "$GPUI_TARGET_DIR/gpui-ubo/ubo"
+              mkdir -p "$GPUI_TARGET_DIR/gpui-ubo"
+              mv "$RUNNER_TEMP/ubo-seeded" "$GPUI_TARGET_DIR/gpui-ubo/ubo"
+              node "$GPUI_TREE/scripts/ubo/seed.mjs" --check --blocker "$GPUI_TARGET_DIR/gpui-ubo/ubo/ext"
+            ) &
+            p_ubo=$!
             status=0
             wait "$p_restore" || status=1
-            wait "$p_key" || status=1
+            [ -z "$p_key" ] || wait "$p_key" || status=1
+            wait "$p_ubo" || status=1
             exit "$status"
           ) &
           p_times=$!
@@ -818,19 +913,6 @@ jobs:
             echo "ENGINE_TAG=$engine_tag"
           } >> "$GITHUB_ENV"
           echo "- GPUI port: \`$(git -C "$GPUI_TREE" rev-parse HEAD)\`, engine \`${key:0:12}\`" >> "$GITHUB_STEP_SUMMARY"
-      - *release-videos
-      - name: Clear the uBlock Origin the target cache holds
-        if: steps.paths.outcome == 'success'
-        run: rm -rf "$GPUI_TARGET_DIR/gpui-ubo/ubo"
-      - name: Use the precompiled uBlock Origin
-        if: steps.paths.outcome == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ubo-seeded
-          path: ${{ env.GPUI_TARGET_DIR }}/gpui-ubo/ubo
-      - name: Check the precompiled uBlock Origin
-        if: steps.paths.outcome == 'success'
-        run: node "$GPUI_TREE/scripts/ubo/seed.mjs" --check --blocker "$GPUI_TARGET_DIR/gpui-ubo/ubo/ext"
       - name: Build
         env:
           GPUI_BUNDLE_MESSAGES: ${{ runner.temp }}/release-cargo.jsonl
@@ -1002,7 +1084,18 @@ jobs:
             /packages/ardiacore/ios/page_script.js
             /packages/core-rs/
       - *release-videos
-      - &mac-node
+      - &mac-node-probe
+        id: mac-node
+        run: |
+          for node in "$(command -v node || true)" "${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}"/node/24.*/arm64/bin/node; do
+            if [[ -x "$node" && $("$node" -v) == v24.* ]]; then
+              echo "${node%/*}" >> "$GITHUB_PATH"
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+      - &mac-node-setup
+        if: steps.mac-node.outcome == 'success' && steps.mac-node.outputs.ready != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -1033,6 +1126,13 @@ jobs:
           archive="$DIST/Ardia.xcarchive"
           tarball="$RUNNER_TEMP/unsigned/build.tar.zst"
           [ -f "$tarball" ] || tarball="$RUNNER_TEMP/unsigned/build.tar"
+          sparkle_out="$RUNNER_TEMP/sparkle-sdk.out"
+          sparkle_log="$RUNNER_TEMP/sparkle-sdk.log"
+          rm -f "$sparkle_out" "$sparkle_log"
+          sparkle_pid=""
+          trap 'if [ -n "$sparkle_pid" ]; then kill "$sparkle_pid" 2>/dev/null || true; wait "$sparkle_pid" 2>/dev/null || true; fi' EXIT
+          scripts/release/sparkle.sh >"$sparkle_out" 2>"$sparkle_log" &
+          sparkle_pid=$!
           python3 -I .github/release/unpack-build.py "$tarball" "$DIST" "$VERSION"
           rm "$tarball"
           built_app="$archive/Products/Applications/Ardia.app"
@@ -1045,7 +1145,13 @@ jobs:
           GIT_NO_LAZY_FETCH=1 git cat-file -e "$PORT_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth 1 --refetch --no-filter origin "$PORT_SHA"
           port_build_matches "$GITHUB_WORKSPACE" "$PORT_SHA" "$DIST/provenance.txt" 0
           echo "ARDIACORE_FRAMEWORK_ENGINE=$(provenance_line "$DIST/provenance.txt" "engine key")" >> "$GITHUB_ENV"
-          sdk="$(scripts/release/sparkle.sh)"
+          sparkle_rc=0
+          wait "$sparkle_pid" || sparkle_rc=$?
+          sparkle_pid=""
+          [ ! -s "$sparkle_log" ] || cat "$sparkle_log" >&2
+          [ "$sparkle_rc" = 0 ] || exit "$sparkle_rc"
+          sdk="$(cat "$sparkle_out")"
+          [ -n "$sdk" ] || die "scripts/release/sparkle.sh returned an empty path"
           scripts/release/finish-archive.sh "$archive" "$sdk" --developer-id
       - &mac-signing
         id: signing
@@ -1076,11 +1182,11 @@ jobs:
           archive="$DIST/Ardia.xcarchive"
           app="$DIST/export/Ardia.app"
           work="$(mktemp -d "$RUNNER_TEMP/release-pack.XXXXXX")"
-          trap 'rm -rf "$work"' EXIT
+          preflight_pid=""
+          trap 'if [ -n "$preflight_pid" ]; then kill "$preflight_pid" 2>/dev/null || true; wait "$preflight_pid" 2>/dev/null || true; fi; rm -rf "$work"' EXIT
           base_feed="$DIST/base-feed.xml"
-          node scripts/release/preflight.mjs "$VERSION" --mode dry-run --feed "${APPCAST_BASE:-$LATEST_DOWNLOAD_URL/$feed_name}" --feed-out "$base_feed" --values-out "$work/values" --allow-no-feed
-          release_build="$(sed -n 's/^release_build=//p' "$work/values")"
-          min_macos="$(sed -n 's/^min_macos=//p' "$work/values")"
+          node scripts/release/preflight.mjs "$VERSION" --mode dry-run --feed "${APPCAST_BASE:-$LATEST_DOWNLOAD_URL/$feed_name}" --feed-out "$base_feed" --values-out "$work/values" --allow-no-feed >"$work/preflight.log" 2>&1 &
+          preflight_pid=$!
           notes_body="$DIST/notes-body.md"
           notes="$root/apps/site/src/content/release-notes/$VERSION.md"
           notes_video=""
@@ -1108,6 +1214,13 @@ jobs:
           engine_source="$REPO_URL/releases/download/$engine_tag/$(mac_engine_asset "$engine_built" "$arch" -source)"
           identity="$(security find-identity -v -p codesigning | awk -v n="Developer ID Application" 'index($0, n) && !found { print $2; found = 1 }')"
           [ -n "$identity" ] || die "no Developer ID Application identity"
+          preflight_rc=0
+          wait "$preflight_pid" || preflight_rc=$?
+          preflight_pid=""
+          cat "$work/preflight.log"
+          [ "$preflight_rc" = 0 ] || exit "$preflight_rc"
+          release_build="$(sed -n 's/^release_build=//p' "$work/values")"
+          min_macos="$(sed -n 's/^min_macos=//p' "$work/values")"
           scripts/release/export-sign.sh "$DIST" "$archive" "$identity" "$RELEASE_PROVISIONING_PROFILE"
           scripts/release/verify.sh "$app" "$archive" "$VERSION" "$release_build"
           symbols_log="$work/symbols.log"
@@ -1331,10 +1444,8 @@ jobs:
             /scripts/release/lib.sh
             /scripts/release/gpui-premain-dylibs.mjs
             /version.env
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          package-manager-cache: false
+      - *mac-node-probe
+      - *mac-node-setup
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: release-zip
@@ -1391,10 +1502,8 @@ jobs:
             /scripts/release/shipped-engine.py
             /scripts/release/sparkle.sh
             /version.env
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          package-manager-cache: false
+      - *mac-node-probe
+      - *mac-node-setup
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: release-zip
@@ -1599,10 +1708,14 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.preflight.outputs.port_sha }}
           path: gpui
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *release-sources
       - id: engine
         name: Intel engine
         env:
           PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
+          PREFLIGHT_TREE: ${{ needs.preflight.outputs.tree }}
         run: |
           if [ "$PORT_SHA" = "$GITHUB_SHA" ]; then
             tree="$GITHUB_WORKSPACE"
@@ -1611,7 +1724,11 @@ jobs:
           fi
           [ "$(git -C "$tree" rev-parse HEAD)" = "$PORT_SHA" ] || { echo "::error::the port checkout isn't the commit preflight checked ($PORT_SHA)"; exit 1; }
           echo "GPUI_TREE=$tree" >> "$GITHUB_ENV"
-          key=$("$tree/engine/engine-key.sh" --platform macos)
+          if [ "$PORT_SHA" = "$GITHUB_SHA" ] && [ -n "$PREFLIGHT_TREE" ]; then
+            key="$PREFLIGHT_TREE"
+          else
+            key=$("$tree/engine/engine-key.sh" --platform macos)
+          fi
           listed() { [ -f "$1" ] && awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$1"; }
           table=""
           for candidate in "$tree/packages/ardiacore/prebuilt-engines-mac-x64.tsv" "$GITHUB_WORKSPACE/packages/ardiacore/prebuilt-engines-mac-x64.tsv"; do
@@ -1689,6 +1806,12 @@ jobs:
           set -euo pipefail
           . .github/release/mac-setup.sh
           start_rustup x86_64-apple-darwin
+      - name: Use the precompiled uBlock Origin
+        if: steps.engine.outputs.available == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ubo-seeded
+          path: ${{ runner.temp }}/ubo-seeded
       - id: gpui-cache
         if: steps.engine.outputs.available == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1725,7 +1848,19 @@ jobs:
           (
             wait_bg sources
             cd "$GPUI_TREE"
-            python3 -I "$GITHUB_WORKSPACE/scripts/ci/gpui-cache-times.py" restore "$PORT_SHA" "$GPUI_TARGET_DIR/gpui-source-times.json"
+            python3 -I "$GITHUB_WORKSPACE/scripts/ci/gpui-cache-times.py" restore "$PORT_SHA" "$GPUI_TARGET_DIR/gpui-source-times.json" &
+            p_restore=$!
+            (
+              rm -rf "$GPUI_TARGET_DIR/gpui-ubo/ubo"
+              mkdir -p "$GPUI_TARGET_DIR/gpui-ubo"
+              mv "$RUNNER_TEMP/ubo-seeded" "$GPUI_TARGET_DIR/gpui-ubo/ubo"
+              node "$GPUI_TREE/scripts/ubo/seed.mjs" --check --blocker "$GPUI_TARGET_DIR/gpui-ubo/ubo/ext"
+            ) &
+            p_ubo=$!
+            status=0
+            wait "$p_restore" || status=1
+            wait "$p_ubo" || status=1
+            exit "$status"
           ) &
           p_times=$!
           wait_bg engine
@@ -1740,19 +1875,6 @@ jobs:
           wait "$p_times"
           wait "$p_elig"
           echo "- Intel Mac: GPUI port \`$(git -C "$GPUI_TREE" rev-parse HEAD)\`, engine \`${key:0:12}\` (mac-x64)" >> "$GITHUB_STEP_SUMMARY"
-      - *release-videos
-      - name: Clear the uBlock Origin the target cache holds
-        if: steps.engine.outputs.available == 'true'
-        run: rm -rf "$GPUI_TARGET_DIR/gpui-ubo/ubo"
-      - name: Use the precompiled uBlock Origin
-        if: steps.engine.outputs.available == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ubo-seeded
-          path: ${{ env.GPUI_TARGET_DIR }}/gpui-ubo/ubo
-      - name: Check the precompiled uBlock Origin
-        if: steps.engine.outputs.available == 'true'
-        run: node "$GPUI_TREE/scripts/ubo/seed.mjs" --check --blocker "$GPUI_TARGET_DIR/gpui-ubo/ubo/ext"
       - name: Build
         if: steps.engine.outputs.available == 'true'
         env:
@@ -1828,7 +1950,8 @@ jobs:
       - *mac-parallel
       - *mac-checkout
       - *release-videos
-      - *mac-node
+      - *mac-node-probe
+      - *mac-node-setup
       - *mac-paths
       - *mac-zstd
       - *mac-download

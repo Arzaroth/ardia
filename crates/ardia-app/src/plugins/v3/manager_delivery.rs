@@ -367,21 +367,6 @@ impl Manager {
         self.uninstall_official_locked(name).map(|_| ())
     }
 
-    fn plugin_secrets(&self) -> Option<crate::plugins::secrets::PluginSecrets> {
-        #[cfg(test)]
-        {
-            Some(if self.config.isolated {
-                crate::plugins::secrets::PluginSecrets::isolated(self.config.data_dir.clone())
-            } else {
-                crate::plugins::secrets::PluginSecrets::keychain()
-            })
-        }
-        #[cfg(not(test))]
-        {
-            (!self.config.isolated).then(crate::plugins::secrets::PluginSecrets::keychain)
-        }
-    }
-
     fn uninstall_official_locked(self: &Arc<Self>, name: &str) -> Result<Option<String>, String> {
         self.cancel_official_install(name);
         if !official::read_receipts(&self.config.data_dir).contains_key(name) {
@@ -398,11 +383,14 @@ impl Manager {
         }
         official::forget_receipt(&self.config.data_dir, name)
             .inspect_err(|_| self.recheck_officials())?;
+        let mut warnings = Vec::new();
         if let Err(problem) = self.write_book(|book| book.forget(name)) {
             log::warn!(target: "ardia_app::plugins::v3", "{name}'s access couldn't be forgotten: {problem}");
+            warnings.push(format!(
+                "Its approval couldn't be cleared, so installing it again may turn it on without asking. {problem}"
+            ));
         }
         self.unlink_programs(name, true);
-        let mut warnings = Vec::new();
         let legacy_store = crate::plugins::official::Store::new(
             self.config
                 .data_dir
