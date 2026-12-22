@@ -87,9 +87,9 @@ Never serialize the video before the push or CI before the video: the video gate
   - Read PR state from the `pr-board` branch via `scripts/agent/land --watch <pr> --deadline 3600` (uses zero API quota) or `scripts/agent/ci-status --run <id> --wait` for one run.
   - GraphQL has a separate hourly budget that runs out first, and GitHub can refuse a burst while `gh api rate_limit` still shows room. `gh pr create`, `gh pr edit` and closing review threads use it. Keep it for `--attach` uploads and threads, and use REST for the rest:
     ```sh
-    gh api -X POST repos/{owner}/{repo}/pulls -f title="…" -f head=<branch> -f base=main -F body=@body.md
-    gh api -X PATCH repos/{owner}/{repo}/pulls/<n> -F body=@body.md
-    gh api -X POST repos/{owner}/{repo}/issues/<n>/comments -f body="…"
+    gh api -X POST "repos/{owner}/{repo}/pulls" -f title="…" -f head=<branch> -f base=main -F body=@body.md
+    gh api -X PATCH "repos/{owner}/{repo}/pulls/<n>" -F body=@body.md
+    gh api -X POST "repos/{owner}/{repo}/issues/<n>/comments" -f body="…"
     ```
     When GraphQL is refused, open the PR this way, say in the body which media is still owed, and attach it after the reset. Don't retry in between.
   - Label a PR `land` (`scripts/agent/land <pr>`) only when it is truly ready (CI green, every bot/human review thread resolved, review rounds complete, real-input proof done).
