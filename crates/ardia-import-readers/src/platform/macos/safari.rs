@@ -575,11 +575,14 @@ mod tests {
         let file = dir.path().join("History.db");
         crate::sqlite::write_database(
             &file,
-            "CREATE TABLE history_items(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);\
-             CREATE TABLE history_visits(id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT, redirect_destination INTEGER);\
-             INSERT INTO history_items VALUES (1, 'https://often.example/', 9), (2, 'http://redirect.example/', 1);\
-             INSERT INTO history_visits VALUES (1, 1, 809913500.25, 'Old', NULL), (2, 1, 809913500.75, 'New', NULL), \
-             (3, 2, 809913600.5, '', 4), (4, 1, 809913600.5, NULL, NULL);",
+            &[
+                "CREATE TABLE history_items(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);",
+                "CREATE TABLE history_visits(id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT, redirect_destination INTEGER);",
+                "INSERT INTO history_items VALUES (1, 'https://often.example/', 9), (2, 'http://redirect.example/', 1);",
+                "INSERT INTO history_visits VALUES (1, 1, 809913500.25, 'Old', NULL), (2, 1, 809913500.75, 'New', NULL);",
+                "INSERT INTO history_visits VALUES (3, 2, 809913600.5, '', 4), (4, 1, 809913600.5, NULL, NULL);",
+            ]
+            .concat(),
         );
         let found = history(&file).unwrap();
         assert_eq!(found.len(), 1);
