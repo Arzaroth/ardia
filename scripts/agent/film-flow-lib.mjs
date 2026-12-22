@@ -908,13 +908,13 @@ export const SCENARIOS = Object.freeze({
       env: {},
     },
     actions: [
-      { type: "wait", ms: 1500, label: "settle-start", capture: "two-windows" },
+      { type: "wait", ms: 1500, label: "settle-start" },
       { type: "rpc", method: "windows.close", params: { window: "w2" }, label: "close-right-window" },
       { type: "wait", ms: 1000, label: "settle-closed" },
       { type: "wait", ms: 1500, label: "hold-closed", capture: "one-window" },
     ],
     keyframes: [
-      { label: "two-windows", atSec: 1.2 },
+      { label: "two-windows", atSec: 1.0 },
       { label: "one-window", atSec: 3.6 },
     ],
   },

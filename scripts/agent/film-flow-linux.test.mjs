@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { DEFAULT_FRAME, SCENARIOS, UsageError, buildSessionSeed, checkAppPath, checkScenarioFits, inspectFootage } from "./film-flow-lib.mjs";
+import { DEFAULT_FRAME, SCENARIOS, UsageError, buildSessionSeed, checkAppPath, checkScenarioFits, findSyncAnchor, inspectFootage } from "./film-flow-lib.mjs";
 import { FILMED, SCREEN, linuxDeps, linuxEnvironment, pressAsLinux, recorderArgs, recordingStartMs, screenArgs, screenPainted } from "./film-flow-linux.mjs";
 
 function extractedPackage(t) {
@@ -42,6 +42,11 @@ test("two windows start side by side inside the filmed area, and one window star
   for (const { x, y, right: end, bottom } of [left, right]) assert.ok(x >= FILMED.x && y >= FILMED.y && end <= FILMED.x + FILMED.width && bottom <= FILMED.y + FILMED.height);
   const one = buildSessionSeed({ scenario: SCENARIOS.peek, mode: "light" });
   assert.deepEqual([one.windows.length, one.tabs.length, one.windows[0].frame], [1, 1, DEFAULT_FRAME]);
+});
+
+test("no scenario times a still from a pause before the step that both sides are lined up on", () => {
+  const early = Object.values(SCENARIOS).flatMap(({ name, actions }) => actions.slice(0, findSyncAnchor(actions).index).filter(({ capture }) => capture).map(({ capture }) => `${name}: ${capture}`));
+  assert.deepEqual(early, [], "leave out capture there, and the still is taken at its atSec");
 });
 
 test("a scenario with two windows is refused where only one window is filmed", () => {
