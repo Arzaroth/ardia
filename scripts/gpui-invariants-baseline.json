@@ -307,6 +307,7 @@
     "crates/ardia-ui/src/sidebar/group_list.rs take_shown_blocks",
     "crates/ardia-ui/src/sidebar/hover_card.rs card_origin",
     "crates/ardia-ui/src/sidebar/hover_card.rs show_on_launch",
+    "crates/ardia-ui/src/sidebar/resize.rs unstretch",
     "crates/ardia-ui/src/sidebar/search_tabs.rs first_selected",
     "crates/ardia-ui/src/sidebar/tab_row.rs pane_icon_gives_way",
     "crates/ardia-ui/src/sidebar/tab_strip/peek.rs PEEK_OUT",
