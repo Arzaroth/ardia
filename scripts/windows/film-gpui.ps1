@@ -64,8 +64,9 @@ public static class FilmInput {
   public static string AskAndCancel(uint pid, bool appOnly) {
     IntPtr r; var logoff = new IntPtr(unchecked((int)0x80000000)); int yes = 0; var watch = System.Diagnostics.Stopwatch.StartNew(); long longest = 0;
     foreach (var h in Every(pid)) { var at = watch.ElapsedMilliseconds; if (SendMessageTimeoutW(h, 0x11, IntPtr.Zero, logoff, 2, 5000, out r) != IntPtr.Zero && r != IntPtr.Zero) yes++; longest = Math.Max(longest, watch.ElapsedMilliseconds - at); }
-    foreach (var h in Every(pid)) if (!appOnly || !Name(h).StartsWith("Chrome_")) SendMessageTimeoutW(h, 0x16, IntPtr.Zero, logoff, 2, 5000, out r);
-    return yes + " windows said yes, the slowest after " + longest + " ms; then the sign-out was cancelled";
+    var order = "";
+    foreach (var h in Every(pid)) { var name = Name(h).Split(' ')[0]; if (appOnly && name.StartsWith("Chrome_")) continue; order += "\n      cancellation to " + name + (SendMessageTimeoutW(h, 0x16, IntPtr.Zero, logoff, 2, 5000, out r) != IntPtr.Zero ? ", answered" : ", no answer"); }
+    return yes + " windows said yes, the slowest after " + longest + " ms; then the sign-out was cancelled" + order;
   }
   public static string EndSession(uint pid, bool browserFirst, bool engineFirst) {
     var windows = Every(pid); var text = windows.Count + " windows"; IntPtr r; var logoff = new IntPtr(unchecked((int)0x80000000));
@@ -241,7 +242,7 @@ try {
       }
       "tabs" { Say "$rest  ->  $(@((Ask "tabs.list" @{}).result | ForEach-Object { $_.url }) -join ' ')" }
       "end" {
-        $process = [uint32]$script:proc.Id; $began = Get-Date
+        $process = [uint32]$script:proc.Id; $began = Get-Date; $gone = $script:proc.HasExited
         $told = switch ($rest) {
           "taskkill" { & taskkill.exe /PID $process 2>&1; $script:proc.WaitForExit(12000) }
           "signout" { [FilmInput]::EndSession($process, $false, $false); if (-not $script:proc.HasExited) { "still there when everyone had been told, so it is ended now"; $script:proc.Kill($true) } else { "it had ended by itself" } }
@@ -251,7 +252,7 @@ try {
           "kill" { $script:proc.Kill($true) }
           "close" { [FilmInput]::Close($process, "New Tab"); $script:proc.WaitForExit(12000) }
         }
-        Say "END $rest  ->  $($told -join "`n      ")`n      $(State), $([int]((Get-Date) - $began).TotalMilliseconds) ms$(if (-not $script:proc.HasExited) { [FilmInput]::List($process) })"
+        Say "END $rest$(if ($gone) { " (it had already ended)" })  ->  $($told -join "`n      ")`n      $(State), $([int]((Get-Date) - $began).TotalMilliseconds) ms$(if (-not $script:proc.HasExited) { [FilmInput]::List($process) })"
       }
       "guard" {
         $files = Get-ChildItem -LiteralPath $dataDir -Recurse -File -ErrorAction SilentlyContinue
