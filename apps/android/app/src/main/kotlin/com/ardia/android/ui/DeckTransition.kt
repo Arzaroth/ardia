@@ -309,8 +309,6 @@ fun DeckTransitionPageBar(browser: Browser, tab: Tab, modifier: Modifier) {
             onCloseTab = { browser.closeTab(tab.id) },
             onAddress = browser::editAddress,
             onMenu = browser::openPageMenu,
-            onBack = { matchingPage?.goBack() },
-            onForward = { matchingPage?.goForward() },
             onStep = browser::step,
             onSwipeUp = browser::showDeck,
             modifier = modifier,
