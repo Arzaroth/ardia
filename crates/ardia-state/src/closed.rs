@@ -524,7 +524,13 @@ impl ClosedLists {
 
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
-        let over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);
+        let mut over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);
+        while over > 0
+            && self.tabs[over].close_batch.is_some()
+            && self.tabs[over - 1].close_batch == self.tabs[over].close_batch
+        {
+            over -= 1;
+        }
         self.tabs.drain(..over);
     }
 
