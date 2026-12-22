@@ -3239,6 +3239,21 @@
     ],
   ];
   let directionListening = false;
+  let startTold = false;
+  let backFromCache = false;
+  const tellTop = (onlyAtTop) => {
+    const doc = document.scrollingElement || document.documentElement;
+    if (directionListening && (!onlyAtTop || !doc || doc.scrollTop <= 2)) send("scroll", { state: "top" });
+  };
+  const tellStart = () => {
+    if (startTold || !directionListening) return;
+    const opened = performance.getEntriesByType?.("navigation")[0]?.type;
+    if (!opened) return;
+    startTold = true;
+    const keepsPlace = backFromCache || opened === "reload" || opened === "back_forward";
+    if (!keepsPlace || document.readyState === "complete") tellTop(keepsPlace);
+    else addEventListener("load", (e) => e.isTrusted && requestAnimationFrame(() => tellTop(true)));
+  };
   handlers.scrollDirection = (on) => {
     if (!on === !directionListening) return;
     directionListening = !!on;
@@ -3248,9 +3263,16 @@
     smallScrollers = new WeakMap();
     for (const [type, listener, options] of directionListeners)
       on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+    tellStart();
   };
   const askScrollDirection = () => send("scrollDirectionAsk", {});
-  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  addEventListener("pageshow", (e) => {
+    if (!e.isTrusted || !e.persisted) return;
+    askScrollDirection();
+    startTold = false;
+    backFromCache = true;
+    tellStart();
+  });
   document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
 
   if (web && isTop && typeof ToggleEvent === "function" && typeof CSSStyleDeclaration === "function") {
