@@ -834,6 +834,7 @@ impl X11Client {
             }
 
             for event in events.into_iter() {
+                let event = self.key_for_its_window(event);
                 let mut state = self.0.borrow_mut();
                 if !state.has_xim() {
                     drop(state);
@@ -962,6 +963,21 @@ impl X11Client {
             }
             state.ximc = Some(ximc);
         }
+    }
+
+    fn key_for_its_window(&self, mut event: Event) -> Event {
+        if let Event::KeyPress(key) | Event::KeyRelease(key) = &mut event
+            && let Some(window) = self.0.borrow().windows.values().find_map(|window_ref| {
+                let window = &window_ref.window;
+                window
+                    .native_views
+                    .owns_keyboard_window(key.event)
+                    .then_some(window.x_window)
+            })
+        {
+            key.event = window;
+        }
+        event
     }
 
     fn native_view_owner(
@@ -1337,17 +1353,24 @@ impl X11Client {
                     handle_visibility_changed(self.0.borrow_mut(), event.window);
                 }
             }
-            Event::FocusIn(event) | Event::FocusOut(event)
-                if crate::fast::x11_focus::is_inferior(event.detail) => {}
+            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {
+                if let Some(window) = self.get_window(event.event) {
+                    window.native_views.settle_keyboard();
+                }
+            }
+            Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
-                    if let Some((window, id)) = self.native_view_owner(event.event) {
-                        window.native_views.notify_focused(id);
+                    if !crate::fast::x11_focus::follows_the_pointer(event.detail)
+                        && let Some((window, id)) = self.native_view_owner(event.event)
+                    {
+                        window.native_views.page_focused(id, event.sequence);
                         self.0.borrow_mut().note_active(window.x_window);
                     }
                     return Some(());
                 };
                 window.set_active(true);
+                window.native_views.settle_keyboard();
                 let mut state = self.0.borrow_mut();
                 state.keyboard_focused_window = Some(event.event);
                 state.note_active(event.event);

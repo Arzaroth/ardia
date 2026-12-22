@@ -28,6 +28,11 @@ mod linux_host {
         os::fd::RawFd,
         ptr::NonNull,
         rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        thread::JoinHandle,
         time::{Duration, Instant},
     };
     use x11rb::{
@@ -324,8 +329,7 @@ mod linux_host {
             "the page loses focus to the chrome"
         );
         host.pump_for(Duration::from_millis(20));
-        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
-        assert_eq!(focus, xid, "and keys go back to GPUI");
+        assert_keyboard_held_beside_the_page(&engine, xid, page);
 
         handle.update(|cx| {
             window
@@ -389,6 +393,10 @@ mod linux_host {
         let page = create_page(&engine);
         page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
         page_survives_its_window(&host, &platform, &engine, page);
+        keys_follow_the_focus_and_not_the_pointer(&host, &platform, &engine);
+        a_manager_that_refuses_the_page_neither_loops_nor_costs_gpui_its_keys(
+            &host, &platform, &engine,
+        );
         a_switch_between_unpainted_translucent_pages_stays_opaque(
             &host, &platform, &engine, required,
         );
@@ -876,8 +884,7 @@ mod linux_host {
         assert_eq!(focus, page, "focusing the view focuses the page");
         window.set_focused_native_view(None);
         host.pump_for(Duration::from_millis(20));
-        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
-        assert_eq!(focus, xid, "unfocusing the view gives keys back to GPUI");
+        assert_keyboard_held_beside_the_page(engine, xid, page);
         focused.borrow_mut().clear();
         active_changes.borrow_mut().clear();
         engine_events(engine);
@@ -890,7 +897,7 @@ mod linux_host {
                     match event {
                         Event::FocusIn(focus)
                             if focus.event == page
-                                && focus.detail == xproto::NotifyDetail::ANCESTOR =>
+                                && focus.detail == xproto::NotifyDetail::NONLINEAR =>
                         {
                             buttons.push("focus")
                         }
@@ -1316,6 +1323,327 @@ mod linux_host {
             !host_is_shaped(engine, container),
             "and to restore the host's whole rectangle"
         );
+    }
+
+    fn assert_keyboard_held_beside_the_page(
+        engine: &RustConnection,
+        xid: xproto::Window,
+        page: xproto::Window,
+    ) {
+        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
+        assert_ne!(focus, page, "the page lost the keyboard");
+        assert_eq!(
+            parent_of(engine, focus),
+            xid,
+            "a child the pointer never enters holds GPUI's keys"
+        );
+    }
+
+    type HeardKeys = Rc<RefCell<Vec<(String, bool)>>>;
+
+    fn heard_keys(window: &dyn PlatformWindow) -> HeardKeys {
+        let keys = HeardKeys::default();
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                match input {
+                    PlatformInput::KeyDown(key) => {
+                        keys.borrow_mut().push((key.keystroke.key, true))
+                    }
+                    PlatformInput::KeyUp(key) => keys.borrow_mut().push((key.keystroke.key, false)),
+                    _ => {}
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        keys
+    }
+
+    fn rest_pointer(engine: &RustConnection, xid: xproto::Window, scale: f32, [x, y]: [f32; 2]) {
+        let at = device([x, y, 0., 0.], scale);
+        let root = engine.setup().roots[0].root;
+        let at = engine
+            .translate_coordinates(xid, root, at[0] as i16, at[1] as i16)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let at = (at.dst_x, at.dst_y);
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some(at));
+    }
+
+    fn press_a(
+        host: &PollLoop,
+        engine: &RustConnection,
+        page: xproto::Window,
+        keys: &HeardKeys,
+    ) -> (Vec<(String, bool)>, usize) {
+        const A: u8 = 38;
+        engine_events(engine);
+        keys.borrow_mut().clear();
+        fake_pointer(engine, xproto::KEY_PRESS_EVENT, A, None);
+        fake_pointer(engine, xproto::KEY_RELEASE_EVENT, A, None);
+        host.pump_for(Duration::from_millis(60));
+        let heard = |event: &Event| matches!(event, Event::KeyPress(key) if key.event == page);
+        let page_heard = engine_events(engine)
+            .iter()
+            .filter(|event| heard(event))
+            .count();
+        (keys.borrow().clone(), page_heard)
+    }
+
+    fn keys_follow_the_focus_and_not_the_pointer(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 41);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let keys = heard_keys(window.as_ref());
+        let active_changes = Rc::new(RefCell::new(Vec::new()));
+        window.on_active_status_change(Box::new({
+            let active_changes = active_changes.clone();
+            move |active| active_changes.borrow_mut().push(active)
+        }));
+        let page_focuses = Rc::new(Cell::new(0));
+        window.on_native_view_focused(Box::new({
+            let page_focuses = page_focuses.clone();
+            move |_| page_focuses.set(page_focuses.get() + 1)
+        }));
+        let pointer_over = |place| rest_pointer(engine, xid, scale, place);
+        let press = |page| press_a(host, engine, page, &keys);
+        let once = vec![("a".to_owned(), true), ("a".to_owned(), false)];
+        let over_page = [PAGE[0] + 50., PAGE[1] + 50.];
+        let places = [over_page, [20., 20.], [1_000., 800.]];
+
+        focus_window(host, engine, xid);
+        pointer_over([20., 20.]);
+        assert_eq!(press(xid).0, once, "a window with no page hears its keys");
+
+        for round in 0..2 {
+            let page = create_page(engine);
+            let page_id = NativeViewId::for_test(50 + round);
+            let view = NonNull::new(page as usize as *mut c_void).unwrap();
+            let attachment = unsafe { window.attach_native_view(page_id, view) }
+                .expect("a page attaches while GPUI has the keyboard");
+            window.draw(&scene_with_page(page_id, scale));
+            host.pump_until(|| is_viewable(engine, page), "the page to show");
+            for manager_focuses_the_window in [false, true] {
+                for place in places {
+                    pointer_over(place);
+                    for page_has_it in [false, true, false] {
+                        window.set_focused_native_view(page_has_it.then_some(page_id));
+                        host.pump_for(Duration::from_millis(20));
+                        active_changes.borrow_mut().clear();
+                        page_focuses.set(0);
+                        if manager_focuses_the_window {
+                            focus_window(host, engine, xid);
+                        }
+                        let left_to_the_pointer = page_has_it && manager_focuses_the_window;
+                        let page_hears =
+                            page_has_it && (!left_to_the_pointer || place == over_page);
+                        let expected = if page_hears {
+                            (vec![], 1)
+                        } else {
+                            (once.clone(), 0)
+                        };
+                        assert_eq!(
+                            press(page),
+                            expected,
+                            "keys with the page focused: {page_has_it}, the pointer at {place:?}, \
+                             the window focused again by its manager: {manager_focuses_the_window}"
+                        );
+                        assert!(
+                            active_changes.borrow().is_empty(),
+                            "the window stays active"
+                        );
+                        if !page_has_it {
+                            assert_eq!(page_focuses.get(), 0, "the pointer isn't the keyboard");
+                        }
+                    }
+                }
+            }
+            pointer_over(over_page);
+            window.set_focused_native_view(None);
+            host.pump_for(Duration::from_millis(20));
+            let engine_destroys_it_first = round == 1;
+            if engine_destroys_it_first {
+                engine.destroy_window(page).unwrap();
+                engine.sync().unwrap();
+                host.pump_for(Duration::from_millis(20));
+            }
+            drop(attachment);
+            host.pump_for(Duration::from_millis(20));
+            if !engine_destroys_it_first {
+                engine.destroy_window(page).unwrap();
+                engine.sync().unwrap();
+            }
+            assert_eq!(press(page).0, once, "keys stay with GPUI when a page goes");
+        }
+
+        let other = create_page(engine);
+        engine.map_window(other).unwrap();
+        engine.sync().unwrap();
+        active_changes.borrow_mut().clear();
+        focus_window(host, engine, other);
+        assert_eq!(
+            *active_changes.borrow(),
+            [false],
+            "another window took over"
+        );
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(20));
+        assert_eq!(
+            engine.get_input_focus().unwrap().reply().unwrap().focus,
+            other,
+            "GPUI never takes the keyboard from another window"
+        );
+        engine.destroy_window(other).unwrap();
+        engine.sync().unwrap();
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    struct PageRefuser {
+        refusals: Arc<AtomicUsize>,
+        stopping: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl PageRefuser {
+        fn start(page: xproto::Window, top_level: xproto::Window) -> Self {
+            let refusals = Arc::new(AtomicUsize::new(0));
+            let stopping = Arc::new(AtomicBool::new(false));
+            let (manager, _) = x11rb::connect(None).expect("the manager's own connection");
+            let watch = xproto::ChangeWindowAttributesAux::new()
+                .event_mask(xproto::EventMask::FOCUS_CHANGE);
+            manager
+                .change_window_attributes(page, &watch)
+                .unwrap()
+                .check()
+                .expect("the manager watches the page's focus");
+            let thread = std::thread::spawn({
+                let (refusals, stopping) = (refusals.clone(), stopping.clone());
+                move || {
+                    while !stopping.load(Ordering::Relaxed) {
+                        let Some(event) = manager.poll_for_event().unwrap() else {
+                            std::thread::sleep(Duration::from_micros(200));
+                            continue;
+                        };
+                        if let Event::FocusIn(focus) = event
+                            && focus.detail != xproto::NotifyDetail::POINTER
+                        {
+                            refusals.fetch_add(1, Ordering::Relaxed);
+                            manager
+                                .set_input_focus(
+                                    xproto::InputFocus::POINTER_ROOT,
+                                    top_level,
+                                    x11rb::CURRENT_TIME,
+                                )
+                                .unwrap();
+                            manager.flush().unwrap();
+                        }
+                    }
+                }
+            });
+            Self {
+                refusals,
+                stopping,
+                thread: Some(thread),
+            }
+        }
+
+        fn refusals_since_last_asked(&self) -> usize {
+            self.refusals.swap(0, Ordering::Relaxed)
+        }
+    }
+
+    impl Drop for PageRefuser {
+        fn drop(&mut self) {
+            self.stopping.store(true, Ordering::Relaxed);
+            let ended = self.thread.take().map(JoinHandle::join);
+            if !std::thread::panicking() {
+                assert!(matches!(ended, Some(Ok(()))), "the manager ran to the end");
+            }
+        }
+    }
+
+    fn a_manager_that_refuses_the_page_neither_loops_nor_costs_gpui_its_keys(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 42);
+        let window: Rc<dyn PlatformWindow> = Rc::from(window);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let keys = heard_keys(window.as_ref());
+        window.on_native_view_focused(Box::new({
+            let window = Rc::downgrade(&window);
+            move |page| {
+                if let Some(window) = window.upgrade() {
+                    window.set_focused_native_view(Some(page));
+                }
+            }
+        }));
+        let page = create_page(engine);
+        let page_id = NativeViewId::for_test(60);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment =
+            unsafe { window.attach_native_view(page_id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(page_id, scale));
+        host.pump_until(|| is_viewable(engine, page), "the page to show");
+        focus_window(host, engine, xid);
+        let once = vec![("a".to_owned(), true), ("a".to_owned(), false)];
+        let over_page = [PAGE[0] + 50., PAGE[1] + 50.];
+
+        let manager = PageRefuser::start(page, xid);
+        for place in [over_page, [20., 20.], [1_000., 800.]] {
+            rest_pointer(engine, xid, scale, place);
+            for hears_the_page_first in [true, false] {
+                window.set_focused_native_view(Some(page_id));
+                if hears_the_page_first {
+                    host.pump_for(Duration::from_millis(200));
+                }
+                window.set_focused_native_view(None);
+                host.pump_for(Duration::from_millis(200));
+                let refusals = manager.refusals_since_last_asked();
+                assert_eq!(
+                    refusals, 1,
+                    "the page asked {refusals} times for a keyboard its manager refuses it"
+                );
+                assert_eq!(
+                    press_a(host, engine, page, &keys),
+                    (once.clone(), 0),
+                    "GPUI has the keyboard although the manager refused the page, \
+                     the pointer at {place:?}"
+                );
+                assert_eq!(
+                    manager.refusals_since_last_asked(),
+                    0,
+                    "nobody contests GPUI's keyboard"
+                );
+            }
+        }
+        drop(manager);
+
+        for place in [over_page, [20., 20.], [1_000., 800.]] {
+            rest_pointer(engine, xid, scale, place);
+            window.set_focused_native_view(Some(page_id));
+            window.set_focused_native_view(None);
+            host.pump_for(Duration::from_millis(100));
+            assert_eq!(
+                press_a(host, engine, page, &keys),
+                (once.clone(), 0),
+                "GPUI took the keyboard before it heard that the page had it, the pointer at {place:?}"
+            );
+        }
+
+        drop(attachment);
+        engine.destroy_window(page).unwrap();
+        engine.sync().unwrap();
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn page_survives_its_window(
