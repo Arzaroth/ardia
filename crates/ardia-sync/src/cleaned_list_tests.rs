@@ -317,7 +317,7 @@ fn a_page_cleaned_long_ago_keeps_its_own_tab_while_joining_sync() {
         pair.settle();
         let (theirs, again) = (theirs.to_string(), again.to_string());
         if joins {
-            assert_eq!(keys_of_the_page(&pair.here), [theirs.clone()]);
+            assert_eq!(keys_of_the_page(&pair.here), std::slice::from_ref(&theirs));
             assert_eq!(keys_of_the_page(&pair.there), [theirs]);
         } else {
             let mut both = [theirs, again.clone()];
