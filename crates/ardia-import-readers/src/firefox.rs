@@ -551,8 +551,8 @@ pub fn load_session(profile: &Path) -> Result<OpenTabs, String> {
     session(&decompress_mozlz4(&data)?)
 }
 
-#[cfg(test)]
-pub(crate) fn mozlz4(json: &[u8]) -> Vec<u8> {
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn mozlz4(json: &[u8]) -> Vec<u8> {
     let mut out = b"mozLz40\0".to_vec();
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.push(0xF0);

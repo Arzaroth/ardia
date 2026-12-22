@@ -1151,10 +1151,17 @@ fn an_import_started_while_sharing_was_off_is_not_counted_once_sharing_is_on() {
 
 #[test]
 fn only_the_site_icons_the_engine_saved_are_counted() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     let _started = crate::telemetry::test_client::start(true);
     let app = coordinator(|engine| {
         engine.set_service_handler("ac_favicons_set", |_, args| {
             if args["page"] == "https://a.example/" {
+                let bytes = STANDARD.decode(args["png"].as_str().unwrap()).unwrap();
+                let icon = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                    .unwrap()
+                    .into_rgba8();
+                assert_eq!(icon.get_pixel(0, 0).0, [255, 0, 0, 255]);
                 Ok(json!({ "stored": true }))
             } else if args["page"] == "https://c.example/" {
                 Ok(json!({ "stored": false }))
@@ -1163,31 +1170,36 @@ fn only_the_site_icons_the_engine_saved_are_counted() {
             }
         });
     });
-    let tab = |url: &str| ImportedTab {
-        url: url.into(),
-        ..ImportedTab::default()
-    };
-    let icon = |page: &str| ImportedFavicon {
-        page: page.into(),
-        icon: format!("{page}favicon.ico"),
-        png: "iVBORw0KGgo=".into(),
-    };
-    let read = vec![ReadProfile {
-        tabs: Some(Ok(vec![
-            tab("https://a.example/"),
-            tab("https://b.example/"),
-            tab("https://c.example/"),
-        ])),
-        favicons: vec![
-            icon("https://a.example/"),
-            icon("https://b.example/"),
-            icon("https://c.example/"),
-        ],
-        ..ReadProfile::default()
-    }];
+    let profile = tempfile::tempdir().unwrap();
+    let svg = STANDARD.encode(b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='red'/></svg>");
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    let session = json!({
+        "spaces": [{"uuid": "work"}],
+        "tabs": [
+            {"pinned": true, "_zenPinnedInitialState": {
+                "entry": {"url": "https://a.example/"},
+                "image": format!("data:image/svg+xml;base64,{svg}")
+            }},
+            {"entries": [{"url": "https://b.example/"}], "image": png},
+            {"entries": [{"url": "https://c.example/"}], "image": png},
+            {"entries": [{"url": "https://bad.example/"}], "image": "data:image/svg+xml;base64,YmFk"}
+        ]
+    });
+    std::fs::write(
+        profile.path().join("zen-sessions.jsonlz4"),
+        crate::import_readers::firefox::mozlz4(session.to_string().as_bytes()),
+    )
+    .unwrap();
+    let mut plan = chrome_plan(&["tabs", "pinnedTabs", "spaces"]);
+    plan.source_id = "zen".into();
+    plan.source_name = "Zen".into();
+    plan.profiles[0].path = profile.path().display().to_string();
+    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+    assert_eq!(read[0].favicons.len(), 3);
+    assert_eq!(read[0].favicons[1].png, "iVBORw0KGgo=");
     let now = ardia_telemetry::consent_now();
     ardia_telemetry::counts::take(now.as_ref());
-    apply_under(&app, chrome_plan(&["tabs"]), read, now.clone());
+    apply_under(&app, plan, read, now.clone());
     for _ in 0..50 {
         app.pump();
         std::thread::sleep(std::time::Duration::from_millis(5));

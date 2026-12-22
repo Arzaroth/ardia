@@ -51,6 +51,14 @@ pub fn session_files(profile: &Path) -> Vec<PathBuf> {
 pub const NO_SESSION: &str = "No Zen session in this profile";
 
 pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
+    load_with_icons(profile, profile_id, |_| None)
+}
+
+pub fn load_with_icons(
+    profile: &Path,
+    profile_id: &str,
+    rasterize: fn(&[u8]) -> Option<Vec<u8>>,
+) -> Result<ZenSidebar, String> {
     let files = session_files(profile);
     if files.is_empty() {
         return Err(NO_SESSION.into());
@@ -64,7 +72,7 @@ pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
             let read = crate::read_regular(file, crate::PROFILE_FILE_BYTES)
                 .map_err(|e| e.to_string())
                 .and_then(|data| decompress_mozlz4(&data))
-                .and_then(|json| parse(&json, profile_id, &stored));
+                .and_then(|json| parse_with_icons(&json, profile_id, &stored, rasterize));
             match read {
                 Ok(mut sidebar) => {
                     parsed = true;
@@ -291,6 +299,15 @@ fn space_of(
 }
 
 pub fn parse(json: &[u8], profile_id: &str, stored: &[Value]) -> Result<ZenSidebar, String> {
+    parse_with_icons(json, profile_id, stored, |_| None)
+}
+
+fn parse_with_icons(
+    json: &[u8],
+    profile_id: &str,
+    stored: &[Value],
+    rasterize: impl Fn(&[u8]) -> Option<Vec<u8>>,
+) -> Result<ZenSidebar, String> {
     let top: Value =
         serde_json::from_slice(json).map_err(|_| "Zen's session store is malformed".to_owned())?;
     if !top.is_object() {
@@ -379,6 +396,14 @@ pub fn parse(json: &[u8], profile_id: &str, stored: &[Value]) -> Result<ZenSideb
     let mut seen_tabs = HashSet::new();
     let mut essential_pages = HashSet::new();
     let mut icon_pages: HashSet<String> = HashSet::new();
+    let mut conversions = 0;
+    let mut convert = |bytes: &[u8]| {
+        if conversions >= super::favicons::MAXIMUM_PAGES {
+            return None;
+        }
+        conversions += 1;
+        rasterize(bytes)
+    };
     let mut root_pins: HashMap<usize, Vec<Entry>> = HashMap::new();
     let mut folder_pins: HashMap<String, Vec<Entry>> = HashMap::new();
     let mut folder_space: HashMap<String, String> = HashMap::new();
@@ -421,7 +446,7 @@ pub fn parse(json: &[u8], profile_id: &str, stored: &[Value]) -> Result<ZenSideb
             };
             if !icon_pages.contains(&url)
                 && super::is_web_url(&url)
-                && let Some(png) = png(image)
+                && let Some(png) = icon_png(image, &mut convert)
                 && let Some(origin) = super::favicons::origin(&url)
             {
                 icon_pages.insert(url.clone());
@@ -531,19 +556,29 @@ fn page(tab: &Value, pinned: bool) -> Option<&Value> {
     entries.get(index as usize - 1)
 }
 
-fn png(value: Option<&Value>) -> Option<String> {
+fn icon_png(
+    value: Option<&Value>,
+    rasterize: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Option<String> {
     use base64::Engine;
-    const PREFIX: &str = "data:image/png;base64,";
-    let image = text(value)?;
+    use base64::engine::general_purpose::STANDARD;
+    let image = value?.as_str()?.strip_prefix("data:image/")?;
+    let (meta, payload) = image.split_once(',')?;
+    let subtype = meta.strip_suffix(";base64")?;
     let limit = super::favicons::MAXIMUM_PNG_BYTES;
-    if !image.starts_with(PREFIX) || image.len() > PREFIX.len() + limit.div_ceil(3) * 4 {
+    if subtype.starts_with(';') || subtype.is_empty() || payload.len() > limit.div_ceil(3) * 4 {
         return None;
     }
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(&image[PREFIX.len()..])
-        .ok()?;
-    (data.len() <= limit && data.starts_with(&super::favicons::PNG_SIGNATURE))
-        .then(|| base64::engine::general_purpose::STANDARD.encode(&data))
+    let data = STANDARD.decode(payload).ok()?;
+    if data.is_empty() || data.len() > limit {
+        return None;
+    }
+    if data.starts_with(&super::favicons::PNG_SIGNATURE) {
+        return Some(payload.to_owned());
+    }
+    let png = rasterize(&data)?;
+    (png.len() <= limit && png.starts_with(&super::favicons::PNG_SIGNATURE))
+        .then(|| STANDARD.encode(png))
 }
 
 fn is_emoji_scalar(c: char) -> bool {
@@ -645,6 +680,39 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("the read gives up")
         );
+    }
+
+    #[test]
+    fn zen_keeps_svg_pins_and_rejects_invalid_or_oversized_icons() {
+        use base64::Engine;
+        let pin = |url: &str, bytes: &[u8]| {
+            let payload = base64::engine::general_purpose::STANDARD.encode(bytes);
+            json!({
+                "pinned": true,
+                "_zenPinnedInitialState": {
+                    "entry": {"url": url},
+                    "image": format!("data:image/svg+xml;base64,{payload}")
+                }
+            })
+        };
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><circle cx='4' cy='4' r='4'/></svg>";
+        let mut large = svg.to_vec();
+        large.resize(crate::favicons::MAXIMUM_PNG_BYTES + 1, b' ');
+        let session = json!({
+            "spaces": [{"uuid": "work"}],
+            "tabs": [
+                pin("https://svg.example/", svg),
+                pin("https://invalid.example/", b"not an image"),
+                pin("https://large.example/", &large)
+            ]
+        });
+        let sidebar = parse_with_icons(session.to_string().as_bytes(), "zen", &[], |bytes| {
+            assert!(bytes.len() <= crate::favicons::MAXIMUM_PNG_BYTES);
+            (bytes == svg).then(|| crate::favicons::PNG_SIGNATURE.to_vec())
+        })
+        .unwrap();
+        assert_eq!(sidebar.favicons.len(), 1);
+        assert_eq!(sidebar.favicons[0].page, "https://svg.example/");
     }
 
     #[test]

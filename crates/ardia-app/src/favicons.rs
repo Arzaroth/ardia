@@ -167,6 +167,13 @@ fn bounded_raster(bytes: &[u8]) -> Option<image::RgbaImage> {
     Some(downscaled(&raster, fit(width), fit(height)))
 }
 
+pub(crate) fn rasterize_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let raster = bounded_raster(bytes)?;
+    let mut png = io::Cursor::new(Vec::new());
+    raster.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
 fn decoded_raster(bytes: &[u8]) -> Option<image::RgbaImage> {
     let icon = decode(bytes)?;
     image::RgbaImage::from_raw(icon.width as u32, icon.height as u32, icon.rgba)
