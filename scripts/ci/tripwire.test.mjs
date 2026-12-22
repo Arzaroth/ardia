@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { KINDS, Namer, RECORDER, kindOf, namedWaits, nearestSymbols, openTripwire, plainName, readTripwire } from "../lib/tripwire.mjs";
-import { checkBaseline, compareRuns, isIdle, listOf, readBaseline, siteOf, whyLeftOut } from "../lib/tripwire-list.mjs";
+import { agreedLines, checkBaseline, compareRuns, isIdle, listOf, readBaseline, siteOf, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
 import { UsageError, countAt, fromReport, graphicsLibraries, group, orderProblems, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf } from "./tripwire.mjs";
 
@@ -228,11 +228,40 @@ test("only waits that depend on timing are left out, and each says why", () => {
 test("a new wait fails, and so does a listed one that is gone", () => {
   const wait = (name) => ({ kind: "file", target: "/a", count: 1, stack: frames(name) });
   const baseline = readBaseline("disk\tfile\tardia_app::a\ndisk\tfile\tardia_app::b\n");
-  assert.deepEqual(checkBaseline(baseline, listOf([wait("ardia_app::a"), wait("ardia_app::b")])), { added: [], gone: [] });
-  assert.deepEqual(checkBaseline(baseline, listOf([wait("ardia_app::a"), wait("ardia_app::c")])), { added: ["disk\tfile\tardia_app::c"], gone: ["disk\tfile\tardia_app::b"] });
+  assert.deepEqual(checkBaseline(baseline, listOf([wait("ardia_app::a"), wait("ardia_app::b")])), { added: [], gone: [], unseen: [] });
+  assert.deepEqual(checkBaseline(baseline, listOf([wait("ardia_app::a"), wait("ardia_app::c")])), { added: ["disk\tfile\tardia_app::c"], gone: ["disk\tfile\tardia_app::b"], unseen: [] });
   assert.throws(() => readBaseline("b\na\n"), /sorted/);
   assert.throws(() => readBaseline("a\na\n"), /sorted/);
   assert.throws(() => parseArgs(["check", "one.jsonl"]), /--baseline/);
+});
+
+const ownThread = (name) => ({ kind: "condition", target: "", count: 1, stack: frames(name) });
+const fileRead = (name, target = "/a") => ({ kind: "file", target, count: 1, stack: frames(name) });
+
+test("a wait for our own thread may be absent, but a new one fails like any other", () => {
+  const baseline = readBaseline("disk\tfile\tardia_app::a\nown thread\tcondition\tardia_app::b\n");
+  assert.deepEqual(checkBaseline(baseline, listOf([fileRead("ardia_app::a")])), { added: [], gone: [], unseen: ["own thread\tcondition\tardia_app::b"] });
+  assert.deepEqual(checkBaseline(baseline, listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")])).added, ["own thread\tcondition\tardia_app::c"]);
+});
+
+test("a baseline holds what the runs agree on, and every wait for our own threads that any of them had", () => {
+  const one = listOf([fileRead("ardia_app::a"), ownThread("ardia_app::b")]);
+  const two = listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")]);
+  assert.deepEqual(agreedLines([one, two]), { lines: ["disk\tfile\tardia_app::a", "own thread\tcondition\tardia_app::b", "own thread\tcondition\tardia_app::c"], differing: [] });
+  assert.deepEqual(agreedLines([one, listOf([ownThread("ardia_app::b")])]).differing.map(({ line }) => line), ["disk\tfile\tardia_app::a"]);
+  assert.throws(() => parseArgs(["check", "--baseline", "list.txt", "one.jsonl", "two.jsonl"]), /one file/);
+  assert.equal(parseArgs(["check", "--baseline", "list.txt", "--write", "one.jsonl", "two.jsonl"]).files.length, 2);
+});
+
+test("files of the graphics card and its driver's cache are left out by name, and nothing beside them", () => {
+  for (const target of ["/sys/dev/char/226:0/device/uevent", "/sys/class/drm/card0/device/boot_vga", "/sys/devices/system/cpu/cpu3/cpu_capacity", "/home/a/.cache/mesa_shader_cache/24/be29"]) {
+    assert.ok(whyLeftOut(fileRead("ardia_app::a", target)), target);
+  }
+  for (const target of ["/sys/class/power_supply", "/home/a/.cache/other/24/be29", "/proc/self/exe"]) assert.equal(whyLeftOut(fileRead("ardia_app::a", target)), undefined, target);
+  const inDriver = { kind: "join", target: "", count: 1, stack: [{ name: "vk_icdGetInstanceProcAddr", module: "libvulkan_lvp.so", guessed: false }] };
+  assert.ok(whyLeftOut(inDriver));
+  assert.equal(whyLeftOut({ ...inDriver, kind: "file" }), undefined);
+  assert.equal(whyLeftOut({ ...inDriver, stack: [...inDriver.stack, ...frames("gpui_wgpu::draw")] }), undefined);
 });
 
 test("names the compiler makes up don't change a line", () => {

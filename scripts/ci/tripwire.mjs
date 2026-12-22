@@ -9,7 +9,8 @@
 //   scripts/ci/tripwire.mjs compare FILE FILE…
 //   scripts/ci/tripwire.mjs times [--top N] FILE
 //   scripts/ci/tripwire.mjs count --at TEXT [--at TEXT]… FILE…
-//   scripts/ci/tripwire.mjs check --baseline FILE [--write] FILE
+//   scripts/ci/tripwire.mjs check --baseline FILE FILE
+//   scripts/ci/tripwire.mjs check --baseline FILE --write FILE…
 //
 // build compiles scripts/tripwire for this OS. selftest proves it sees one call of each kind, with its stack and in order.
 // symbols keeps the function names of the test binaries gpui-tests.py strips, by build ID, for report's --symbols.
@@ -21,7 +22,9 @@
 // count adds up, for each of those files, the waits whose stack has a function containing every TEXT; guessed frames
 // don't count.
 // check takes one such file and fails on a wait the baseline doesn't list, and on a listed one that is gone, so the
-// baseline only shrinks. --write replaces the baseline with this run's list.
+// baseline only shrinks. A listed wait for another of our own threads may be absent, because it happens only when that
+// thread is late. --write replaces the baseline with the list these runs agree on, and refuses when they differ in more
+// than such waits. Give it runs of one commit from three machines or more.
 // --all-threads is for libtest, which runs each test on a thread of its own.
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -31,7 +34,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { checkBaseline, compareRuns, isIdle, lineOf, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
+import { agreedLines, checkBaseline, compareRuns, isIdle, lineOf, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { Namer, RECORDER, kindOf, namedWaits, openTripwire, readTripwire, recordings } from "../lib/tripwire.mjs";
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../tripwire");
@@ -300,22 +303,33 @@ export function countAt(waits, texts) {
   return waits.filter(under).reduce((sum, { count }) => sum + count, 0);
 }
 
-function check({ files: [file], baseline, write }) {
-  const waits = readReport(file);
-  const list = listOf(waits);
+function writeBaseline({ files, baseline }) {
+  const lists = files.map((file) => recorded(file, listOf(readReport(file))));
+  const { lines, differing } = agreedLines(lists);
+  for (const { line, counts } of differing) console.log(`DIFFERS  ${counts.join(" ")}\t${line}`);
+  if (differing.length) return 1;
+  writeFileSync(baseline, `${lines.join("\n")}\n`);
+  console.log(`wrote ${lines.length} lines to ${baseline}`);
+  return 0;
+}
+
+function recorded(file, list) {
   if (list.size === 0) throw new Error(`${file} lists no waits at all, so nothing was recorded`);
-  if (write) {
-    writeFileSync(baseline, `${[...list.keys()].sort().join("\n")}\n`);
-    console.log(`wrote ${list.size} lines to ${baseline}`);
-    return 0;
-  }
-  const { added, gone } = checkBaseline(readBaseline(readFileSync(baseline, "utf8")), list);
+  return list;
+}
+
+function check({ files, baseline, write }) {
+  if (write) return writeBaseline({ files, baseline });
+  const [file] = files;
+  const waits = readReport(file);
+  const list = recorded(file, listOf(waits));
+  const { added, gone, unseen } = checkBaseline(readBaseline(readFileSync(baseline, "utf8")), list);
   for (const line of added) {
     const example = waits.find((wait) => listOf([wait]).has(line));
     console.log(`NEW   the main thread now waits here: ${line}\n      ${example.call} ${example.target}\n      ${example.stack.slice(0, 12).map(({ name }) => name).join("\n      < ")}`);
   }
   for (const line of gone) console.log(`GONE  take this line out of ${baseline}: ${line}`);
-  console.log(`${list.size} kinds of wait, ${added.length} new, ${gone.length} gone`);
+  console.log(`${list.size} kinds of wait, ${added.length} new, ${gone.length} gone, ${unseen.length} waits for our own threads not seen this time`);
   return added.length || gone.length ? 1 : 0;
 }
 
@@ -355,7 +369,7 @@ export function parseArgs(argv) {
   if (action === "compare" && options.files.length < 2) throw new UsageError("compare needs two files or more");
   if (action === "times" && options.files.length !== 1) throw new UsageError("times needs one file");
   if (action === "count" && !(options.at.length && options.files.length)) throw new UsageError("count needs --at and a file");
-  if (action === "check" && !(options.baseline && options.files.length === 1)) throw new UsageError("check needs --baseline and one file");
+  if (action === "check" && !(options.baseline && (options.write ? options.files.length : options.files.length === 1))) throw new UsageError("check needs --baseline and one file, or --write and one or more");
   if (!["selftest", "compare", "check", "count", "times"].includes(action) && !options.out) throw new UsageError(`${action} needs --out`);
   if (action === "symbols" && !(options.manifest && options.target)) throw new UsageError("symbols needs --manifest and --target");
   if (action === "run" && options.command.length === 0) throw new UsageError("run needs -- and a command");
