@@ -178,7 +178,7 @@ const CHANGES: [Change; 5] = [
     Change::Redraw,
 ];
 
-fn cut_page(opened: &Opened) -> Option<String> {
+fn why_unseen(opened: &Opened) -> Option<String> {
     let tab = opened.active();
     let slots = opened.host.measured_page_slots();
     let Some((_, page)) = slots.iter().find(|(shown, _)| *shown == tab) else {
@@ -196,7 +196,7 @@ fn cut_page(opened: &Opened) -> Option<String> {
 }
 
 #[gpui::test]
-fn a_wrapper_never_cuts_away_the_page_it_keeps(cx: &mut TestAppContext) {
+fn a_page_kept_by_a_wrapper_stays_shown_through_every_redraw(cx: &mut TestAppContext) {
     let opened = Opened::open(cx, |host| host.enable_page_slots());
     let tab = opened.active();
     let beside = cx.update(|cx| {
@@ -217,7 +217,7 @@ fn a_wrapper_never_cuts_away_the_page_it_keeps(cx: &mut TestAppContext) {
         )
     });
     opened.settle(cx);
-    assert_eq!(cut_page(&opened), None, "at the start");
+    assert_eq!(why_unseen(&opened), None, "at the start");
     let mut wrong = Vec::new();
     for code in 0..CHANGES.len().pow(2) {
         for change in [CHANGES[code % 5], CHANGES[code / 5]] {
@@ -257,15 +257,14 @@ fn a_wrapper_never_cuts_away_the_page_it_keeps(cx: &mut TestAppContext) {
                 Change::Redraw => opened.redraw(cx),
             }
             cx.run_until_parked();
-            if let Some(cut) = cut_page(&opened) {
-                wrong.push(format!("{change:?} in run {code}: {cut}"));
+            if let Some(why) = why_unseen(&opened) {
+                wrong.push(format!("{change:?} in run {code}: {why}"));
             }
-            println!("F7: {change:?} in run {code}: {:?}", cut_page(&opened));
         }
     }
     assert!(
         wrong.is_empty(),
-        "{} cuts, first {:?}",
+        "unseen {} times, first {:?}",
         wrong.len(),
         wrong.first()
     );
