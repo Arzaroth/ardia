@@ -9,12 +9,14 @@ pub use incremental::IncrementalIndex;
 mod matches;
 mod page_key;
 mod page_use;
+mod ranked;
 mod session;
 mod top;
 use matches::{Planes, QueryFilter};
 pub use page_key::{document_key, page_key, route_of, with_root_slash};
 use page_key::{plain_fragment, with_host_case};
-use page_use::{UNUSED_PAGE, page_score, recency, visit_weight};
+use page_use::{UNUSED_PAGE, USED_AS_BOOKMARK, USED_AS_TAB, page_score, recency, visit_weight};
+use ranked::{Floors, Ranked, Source};
 pub use session::SuggestionSession;
 use session::{Hit, Queries, Tabs};
 use std::ops::Range;
@@ -41,14 +43,15 @@ use crate::url::{
 };
 use std::collections::{HashMap, HashSet};
 
+const DAY_MS: f64 = 86_400_000.0;
 const MAX_INDEXED_SHOWN: usize = 2048;
 const MAX_INDEXED_TITLE: usize = 512;
 const LEADING_PAGE_ROWS: usize = 3;
 const LEADING_ROWS: usize = 5;
 const MAX_ACTION_ROWS: usize = 4;
-const CURRENT_PAGE_DERANK: f64 = 10_000.0;
-const OPEN_TAB_BONUS: f64 = 0.75;
-const BOOKMARK_BONUS: f64 = 3.0;
+const CURRENT_PAGE_DERANK: f64 = 80.0;
+const OPEN_TAB_BONUS: f64 = 6.0;
+const BOOKMARK_BONUS: f64 = 20.0;
 const STRONG_MATCH: f64 = 40.0;
 const URL_PREFIX: f64 = 100.0;
 
@@ -226,6 +229,10 @@ fn visit_age_ms(now: Millis, last: Millis) -> Millis {
     now.saturating_sub(last).max(0)
 }
 
+fn log_visits(visits: u32) -> f64 {
+    (1.0 + f64::from(visits)).log2() * 8.0
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Candidate {
     url: Arc<str>,
@@ -277,7 +284,7 @@ impl Candidate {
             title: row.title.clone(),
             favicon: row.favicon.clone(),
             visits: row.visits,
-            visit_score: visit_weight(row.visits),
+            visit_score: log_visits(row.visits),
             last_visit,
             bookmarked: false,
             key,
@@ -506,31 +513,6 @@ impl Query {
         } else {
             self.score_words(c)
         }
-    }
-}
-
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum Source<'a> {
-    Listed(Option<&'a incremental::Rank>, usize),
-    Extra(usize),
-}
-
-#[derive(Clone, Copy)]
-struct Ranked<'c> {
-    c: &'c Candidate,
-    tab: Option<&'c TabId>,
-    m: f64,
-    s: f64,
-    order: Source<'c>,
-}
-
-impl<'c> Ranked<'c> {
-    fn page_key(&self) -> (Descending, Source<'c>) {
-        (Descending(self.s), self.order)
-    }
-
-    fn tab_key(&self) -> (Descending, Descending, Source<'c>) {
-        (Descending(self.m), Descending(self.s), self.order)
     }
 }
 
@@ -780,15 +762,22 @@ fn suggest(
     let by_segment = q.contains('/');
     let mut segments: HashMap<&str, Segment<'_>> = HashMap::new();
     let mut segment_counted_pages: HashSet<&str> = HashSet::new();
-    let mut score_floor = f64::NEG_INFINITY;
-    let mut inline_floor = f64::NEG_INFINITY;
+    let mut opener: Option<Ranked<'_>> = None;
+    let mut place_floor = f64::NEG_INFINITY;
+    let can_lead = |r: &Ranked<'_>| r.m >= STRONG_MATCH && (!no_inline || typed_is_page(r.c, &q));
+    let can_open = |r: &Ranked<'_>| !r.c.fresh || (options.switch_to_open_tab && can_lead(r));
     let filter = QueryFilter::new(&parsed);
     let listed = (!tabs.listed.is_empty()).then_some(&tabs.listed);
-    let rank = |(order, (hit, m)): (usize, (Hit, f64)), floor: f64| {
+    let rank = |(order, (hit, m)): (usize, (Hit, f64)), floor: Floors| {
+        let c = hit.candidate(index, tabs)?;
         let (tab, order) = match hit {
             Hit::Listed(at) => {
                 let tab = listed.and_then(|ids| ids.get(&at));
-                if tab.is_none() && page_score(m, index.filters.boost(at)) < floor {
+                if (tab.is_none()
+                    && page_score(m, index.filters.most_used(at)) < floor.place
+                    && m + index.filters.boost(at) < floor.enter)
+                    || (!tabs.renamed.is_empty() && tabs.renamed.contains(&c.key))
+                {
                     return None;
                 }
                 (
@@ -796,28 +785,32 @@ fn suggest(
                     Source::Listed(index.order.as_ref().and_then(|ranks| ranks.get(at)), order),
                 )
             }
-            Hit::Extra(at) => (None, Source::Extra(at)),
+            Hit::Extra(at) => (c.tab_id.as_ref(), Source::Extra(at)),
         };
-        let c = hit.candidate(index, tabs)?;
-        let renamed = !tabs.renamed.is_empty() && tabs.renamed.contains(&c.key);
-        if renamed && matches!(hit, Hit::Listed(_)) {
-            return None;
-        }
-        let tab = tab.or(c.tab_id.as_ref());
         let current = current_key.as_deref() == Some(c.key.as_ref());
         let derank = if current { CURRENT_PAGE_DERANK } else { 0.0 };
         let last = if c.fresh { options.now } else { c.last_visit };
-        let use_weight = UNUSED_PAGE
-            + c.visit_score * recency(options.now, last)
+        let age = if last > 0 {
+            (visit_age_ms(options.now, last) as f64 / DAY_MS).min(30.0)
+        } else {
+            10.0
+        };
+        let s = m + c.visit_score - age
             + if c.bookmarked { BOOKMARK_BONUS } else { 0.0 }
-            + if tab.is_some() { OPEN_TAB_BONUS } else { 0.0 };
-        let s = page_score(m, use_weight) - derank;
+            + if tab.is_some() { OPEN_TAB_BONUS } else { 0.0 }
+            - derank;
+        let used = UNUSED_PAGE
+            + visit_weight(c.visits) * recency(options.now, last)
+            + if c.bookmarked { USED_AS_BOOKMARK } else { 0.0 }
+            + if tab.is_some() { USED_AS_TAB } else { 0.0 };
+        let place = if current { 0.0 } else { page_score(m, used) };
         Some((
             Ranked {
                 c,
                 tab,
                 m,
                 s,
+                place,
                 order,
             },
             current,
@@ -829,10 +822,16 @@ fn suggest(
     };
     for hit in hits(cache.as_deref_mut()) {
         let (_, (_, score)) = hit;
-        let floor = if completes && score >= URL_PREFIX {
-            inline_floor
-        } else {
-            score_floor
+        let completable = completes && score >= URL_PREFIX;
+        let enter = opener.map_or(f64::NEG_INFINITY, |r| r.s);
+        let inline_floor = inline.map_or(f64::NEG_INFINITY, |r| r.s);
+        let floor = Floors {
+            place: place_floor,
+            enter: if completable {
+                enter.min(inline_floor)
+            } else {
+                enter
+            },
         };
         let Some((ranked, current)) = rank(hit, floor) else {
             continue;
@@ -898,16 +897,19 @@ fn suggest(
             leading.push(ranked.tab_key(), ranked);
             tab_count += 1;
         }
-        pages.push(ranked.page_key(), ranked);
+        pages.push(ranked.place_key(), ranked);
+        if can_open(&ranked) {
+            opener = Some(ranked.or_better(opener));
+        }
         if !by_segment && let Some(worst) = pages.floor() {
-            score_floor = worst.s;
-            if let Some(best) = inline {
-                inline_floor = best.s.min(worst.s);
-            }
+            place_floor = worst.place;
         }
     }
     for [page, lead] in copies.into_values() {
-        pages.push(page.page_key(), page);
+        pages.push(page.place_key(), page);
+        if can_open(&page) {
+            opener = Some(page.or_better(opener));
+        }
         leading.push(lead.tab_key(), lead);
         tab_count += 1;
     }
@@ -1019,7 +1021,6 @@ fn suggest(
     let renamed_tab = |c: &Candidate| c.renamed.then_some(SuggestionVia::RenamedTab);
 
     let tabs_lead = options.switch_to_open_tab && options.website_first && guessed.is_none();
-    let can_lead = |r: &Ranked<'_>| r.m >= STRONG_MATCH && (!no_inline || typed_is_page(r.c, &q));
     let tab_leads = tab_rows.first().filter(|t| tabs_lead && can_lead(t));
     let site_tab = match (inline_page, &inline) {
         (Some((root, _)), Some(i)) if tabs_lead => {
@@ -1041,7 +1042,7 @@ fn suggest(
                 }
                 hits(cache)
                     .filter_map(|hit| {
-                        let (r, _) = rank(hit, f64::NEG_INFINITY)?;
+                        let (r, _) = rank(hit, Floors::NONE)?;
                         (r.tab.is_some() && eligible(&r)).then_some(r)
                     })
                     .min_by_key(Ranked::tab_key)
@@ -1116,10 +1117,8 @@ fn suggest(
         }
     } else if let Some(row) = extension_rows.first().filter(|_| extension_exact) {
         row.clone()
-    } else if let Some(best) = ranked
-        .iter()
-        .find(|b| can_lead(b) && (!b.c.fresh || options.switch_to_open_tab))
-        .filter(|_| guessed.is_none() && options.website_first)
+    } else if let Some(best) =
+        opener.filter(|b| guessed.is_none() && options.website_first && can_lead(b))
     {
         let best_tab = best.tab.filter(|_| options.switch_to_open_tab);
         match tab_leads.filter(|t| best_tab.is_none() && t.m >= best.m) {

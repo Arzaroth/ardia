@@ -1,5 +1,7 @@
+use ardia_omnibox::suggest::IncrementalIndex;
 use ardia_omnibox::{
-    PageRow, SuggestOptions, Suggestion, SuggestionIndex, build_suggestions, built_in_engines,
+    PageRow, SuggestOptions, Suggestion, SuggestionIndex, SuggestionResult, build_suggestions,
+    built_in_engines,
 };
 
 const DAY: i64 = 86_400_000;
@@ -24,10 +26,10 @@ fn page(url: impl Into<String>, title: &'static str, visits: u32, days_ago: i64)
 }
 
 fn listed(pages: &[Page]) -> Vec<Suggestion> {
-    listed_with(pages, false)
+    answer("atlas", pages, false).items
 }
 
-fn listed_with(pages: &[Page], website_first: bool) -> Vec<Suggestion> {
+fn answer(typed: &str, pages: &[Page], website_first: bool) -> SuggestionResult {
     let rows = pages.iter().map(|page| PageRow {
         url: &page.url,
         title: page.title,
@@ -35,14 +37,18 @@ fn listed_with(pages: &[Page], website_first: bool) -> Vec<Suggestion> {
         visits: page.visits,
         last_visit: NOW - page.days_ago * DAY,
     });
-    let index = SuggestionIndex::build(rows, []);
+    let full = SuggestionIndex::build(rows.clone(), []);
+    let incremental = IncrementalIndex::build(rows, []);
     let engines = built_in_engines();
     let remote = SUGGESTED.map(str::to_owned);
     let mut options = SuggestOptions::new(&engines[0], NOW);
     options.website_first = website_first;
     options.prevent_inline = !website_first;
     options.remote = &remote;
-    build_suggestions("atlas", &index, &[], &options).items
+    let result = build_suggestions(typed, &full, &[], &options);
+    let incrementally = build_suggestions(typed, &incremental.ranking, &[], &options);
+    assert_eq!(result, incrementally, "{typed}");
+    result
 }
 
 fn page_urls(rows: &[Suggestion]) -> Vec<&str> {
@@ -88,9 +94,42 @@ fn enter_still_opens_the_page_that_matches_well_when_a_weaker_match_is_used_more
         page(strong, "Atlas guide", 14, 120),
         page(WANTED, "Team atlas", 6, 5),
     ];
-    let rows = listed_with(&pages, true);
+    let rows = answer("atlas", &pages, true).items;
     assert_eq!(rows[0].url(), Some(strong), "{rows:?}");
     assert_eq!(page_urls(&rows), [strong, WANTED]);
+}
+
+#[test]
+fn many_weak_matches_used_lately_never_take_enter_from_the_page_that_matches_well() {
+    let strong = "https://docs.example.com/atlas/";
+    for (weak, first) in [(8, true), (9, false), (9, true), (40, false), (200, true)] {
+        let mut pages: Vec<_> = (0..weak)
+            .map(|n| {
+                page(
+                    format!("https://notes{n:03}.example.org/"),
+                    "Team atlas",
+                    10,
+                    0,
+                )
+            })
+            .collect();
+        let at = if first { 0 } else { pages.len() };
+        pages.insert(at, page(strong, "Atlas guide", 14, 120));
+        let rows = answer("atlas", &pages, true).items;
+        assert_eq!(rows[0].url(), Some(strong), "{weak} weak pages: {rows:?}");
+        assert_eq!(page_urls(&rows).len(), 4, "{rows:?}");
+    }
+}
+
+#[test]
+fn a_site_used_far_more_still_completes_over_one_opened_today() {
+    let pages = [
+        page("https://atlas.example.com/", "Atlas", 90, 6),
+        page("https://atlantic.example.com/", "Atlantic", 12, 0),
+    ];
+    let result = answer("atl", &pages, true);
+    assert_eq!(result.completion, "as.example.com", "{:?}", result.items);
+    assert_eq!(result.items[0].url(), Some("https://atlas.example.com/"));
 }
 
 #[test]

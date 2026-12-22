@@ -4,6 +4,8 @@ use crate::Millis;
 const DAY_MS: Millis = 86_400_000;
 const UNKNOWN_AGE_MS: Millis = 10 * DAY_MS;
 pub(super) const UNUSED_PAGE: f64 = 0.5;
+pub(super) const USED_AS_BOOKMARK: f64 = 3.0;
+pub(super) const USED_AS_TAB: f64 = 0.75;
 const COUNTED_VISITS: f64 = 10.0;
 const ANY_TEXT_MATCH: f64 = 120.0;
 
