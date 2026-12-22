@@ -1401,6 +1401,18 @@ if (ARGS.includes("--expired")) {
     const [first] = nodes;
     assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
+  test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
+    const users = files.map((path) => ({ path, text: readFileSync(REPO + path, "utf8") })).filter(({ text }) => /^import com\.ardia\.mobile\.Core$/m.test(text));
+    assert.ok(users.length > 5);
+    const unsaved = users.flatMap(({ path, text }) => {
+      const cores = new Set([...text.matchAll(/\bval (\w+)(?:: Core)? = (?:try \{\s*)?(?:Core\.\w+|core)\(/g)].map((match) => match[1]));
+      return [...text.matchAll(/\b(\w+)\??\.close\(\)/g)]
+        .filter(({ 1: name, index }) => cores.has(name) && !new RegExp(`\\b${name}\\??\\.shutdown\\(\\)`).test(text.slice(0, index)))
+        .map(({ 1: name }) => `${path}: call ${name}.shutdown() before ${name}.close()`);
+    });
+    assert.deepEqual(unsaved, []);
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
