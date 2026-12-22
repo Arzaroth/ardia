@@ -39,6 +39,7 @@ rule:
             - kind: string_literal
             - kind: raw_string_literal
             - kind: tuple_expression
+            - kind: parenthesized_expression
           inside:
             kind: field_expression
             field: value
@@ -56,7 +57,7 @@ rule:
             precedes:
               kind: identifier
               regex: '^to_socket_addrs$'
-    - regex: '^\(?\s*&?\s*\(?\s*(r#*)?"[\w.:\[\]-]+"'
+    - regex: '^\(?\s*&?\s*\(?\s*(r#*)?"([a-z][\w+.-]*://)?[\w.:\[\]-]+(/[^"]*)?"'
     - not:
-        regex: '(?i)^\(?\s*&?\s*\(?\s*(r#*)?"(127(\.\d{1,3}){3}|localhost\.?|::1|\[::1\]|0\.0\.0\.0)(:\d+)?"'
+        regex: '(?i)^\(?\s*&?\s*\(?\s*(r#*)?"([a-z][\w+.-]*://)?(127(\.\d{1,3}){3}|localhost\.?|::1|\[::1\]|0\.0\.0\.0)(:\d+)?(/[^"]*)?"'
     - matches: in-test-code
