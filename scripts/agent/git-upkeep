@@ -38,6 +38,7 @@ while [[ $# -gt 0 ]]; do
 done
 common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) || exit 1
 packs=$common/objects/pack
+main=${common%/.git}
 
 skip() {
   echo "git-upkeep: skipped $common: $1"
@@ -55,10 +56,10 @@ quiet_time() {
   local hour cores load
   hour=$(date +%H)
   ((10#$hour >= 2 && 10#$hour < 7)) || skip "it is $(date +%H:%M), and it runs from 02:00 to 07:00 (--now runs it anyway)"
-  if command -v pmset >/dev/null; then pmset -g batt | grep -q "AC Power" || skip "on battery"; fi
+  if command -v pmset >/dev/null; then [[ "$(pmset -g batt)" == *"AC Power"* ]] || skip "on battery"; fi
   cores=$(getconf _NPROCESSORS_ONLN)
   load=$(LC_ALL=C uptime | sed -E 's/.*load averages?: *([0-9.]+).*/\1/')
-  awk -v load="$load" -v cores="$cores" 'BEGIN { exit !(load < cores / 2) }' || skip "the load is $load on $cores cores"
+  awk -v now="$load" -v most="$cores" 'BEGIN { exit !(now + 0 < most / 2) }' || skip "the load is $load on $cores cores"
 }
 
 pack() {
@@ -70,12 +71,17 @@ pack() {
     exit 1
   fi
   room_for_packs
-  "${calm[@]}" git --git-dir="$common" -c pack.threads=2 maintenance run --auto --quiet
+  "${calm[@]}" git --git-dir="$common" -c pack.threads=2 -c gc.autoDetach=false -c maintenance.autoDetach=false maintenance run --auto --quiet
   echo "git-upkeep: $(date '+%F %T') $common is packed: $(find "$packs" -name 'pack-*.pack' | wc -l | tr -d ' ') packs, $(du -sh "$packs" | awk '{ print $1 }')"
 }
 
+not_for_another_clone() {
+  [[ ! -f "$plist" ]] || grep -F ">$main/scripts/agent/git-upkeep<" "$plist" >/dev/null || { echo "git-upkeep: $plist schedules another clone; run --uninstall-launchd --repo <that clone> first" >&2; exit 1; }
+}
+
 install() {
-  local main=${common%/.git} hours="" hour
+  local hours="" hour
+  not_for_another_clone
   [[ -x "$main/scripts/agent/git-upkeep" ]] || { echo "git-upkeep: $main has no scripts/agent/git-upkeep yet; update it first" >&2; exit 1; }
   for hour in 2 3 4 5 6; do hours+="<dict><key>Hour</key><integer>$hour</integer><key>Minute</key><integer>20</integer></dict>"; done
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
@@ -98,9 +104,10 @@ case $command in
   pack) pack ;;
   install) install ;;
   uninstall)
+    not_for_another_clone
+    git --git-dir="$common" config --local --unset maintenance.auto || [[ $? == 5 ]] || { echo "git-upkeep: couldn't unset maintenance.auto in $common, so nothing was removed" >&2; exit 1; }
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     rm -f "$plist"
-    git --git-dir="$common" config --local --unset maintenance.auto || true
     echo "git-upkeep: removed $plist; git packs $common by itself again"
     ;;
   run)

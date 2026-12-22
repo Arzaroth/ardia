@@ -34,7 +34,7 @@ function setUp({ hour = "03", power = "AC Power", load = "0.10", freeKiB = 900_0
   tool(bin, "launchctl", `echo "launchctl $*" >>"${log}"`);
   fs.mkdirSync(exec);
   for (const name of fs.readdirSync(realExec)) if (name !== "git") fs.symlinkSync(path.join(realExec, name), path.join(exec, name));
-  tool(exec, "git", `[ "$1" = repack ] && { echo "repack threads=$("${realExec}/git" config pack.threads)" >>"${log}"; while [ -e "${base}/hold" ]; do sleep 0.05; done; }\nexec "${realExec}/git" "$@"`);
+  tool(exec, "git", `[ "$1" = repack ] && { echo "repack threads=$("${realExec}/git" config pack.threads) detach=$("${realExec}/git" config gc.autoDetach)" >>"${log}"; while [ -e "${base}/hold" ]; do sleep 0.05; done; }\nexec "${realExec}/git" "$@"`);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: path.join(base, "home"), AC_LOCK_ROOT: path.join(base, "locks"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   for (const name of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR", "AC_LOCKED_HELD"]) delete env[name];
   fs.mkdirSync(env.AC_LOCK_ROOT);
@@ -64,7 +64,7 @@ test("a due clone is packed once, from a linked worktree, at background priority
   const first = run();
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /repo\/\.git is packed: 1 packs/);
-  assert.equal(log(), "taskpolicy -b\nrepack threads=2\n");
+  assert.equal(log(), "taskpolicy -b\nrepack threads=2 detach=false\n");
   assert.equal(run().status, 0);
   assert.equal(log().match(/repack/g).length, 1);
 });
@@ -115,7 +115,7 @@ test("nobody can pack without the lock", { skip }, () => {
   assert.deepEqual([run("--in-lock").status, packs()], [64, 3]);
 });
 
-test("--install-launchd schedules the clone's own copy at night and turns git's own runs off; --uninstall-launchd undoes both", { skip: process.platform !== "darwin" && "needs launchd" }, () => {
+test("--install-launchd schedules the clone's own copy at night and turns git's own runs off; --uninstall-launchd undoes both", { skip: process.platform !== "darwin" && "needs macOS launchd" }, () => {
   const { repo, env, git, run, log } = setUp();
   assert.match(run("--install-launchd").stderr, /has no scripts\/agent\/git-upkeep yet/);
   const own = path.join(repo, "scripts", "agent", "git-upkeep");
@@ -128,9 +128,23 @@ test("--install-launchd schedules the clone's own copy at night and turns git's 
   assert.deepEqual(parsed.StartCalendarInterval.map(({ Hour }) => Hour), [2, 3, 4, 5, 6]);
   assert.match(log(), /launchctl bootstrap gui\/\d+ .*git-upkeep\.plist/);
   assert.equal(git("config", "--local", "--get", "maintenance.auto"), "false");
+  assert.equal(run("--install-launchd").status, 0, "installing it again is fine");
+  const other = setUp();
+  tool(path.join(other.repo, "scripts", "agent"), "git-upkeep", "");
+  for (const command of ["--install-launchd", "--uninstall-launchd"]) {
+    const refused = spawnSync(script, ["--repo", other.repo, command], { env, encoding: "utf8" });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /schedules another clone/);
+  }
+  const configLock = path.join(repo, ".git", "config.lock");
+  fs.writeFileSync(configLock, "");
+  assert.equal(run("--uninstall-launchd").status, 1, "a setting that can't be removed is an error");
+  assert.equal(fs.existsSync(plist), true);
+  fs.rmSync(configLock);
   assert.equal(run("--uninstall-launchd").status, 0);
   assert.equal(fs.existsSync(plist), false);
   assert.equal(spawnSync("git", ["-C", repo, "config", "--local", "--get", "maintenance.auto"], { env }).status, 1);
+  assert.equal(run("--uninstall-launchd").status, 0, "nothing left to undo is fine");
 });
 
 test("a bad option stops with 64, and --help says what it does", () => {
