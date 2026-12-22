@@ -1828,6 +1828,31 @@ test("a page back from the cache says it is at the top only when it is, whether 
   }
 });
 
+test("a page back from the cache whose content scrolls in its own area counts as scrolled down", () => {
+  for (const known of [true, false]) {
+    for (const [top, said] of [[900, []], [0, ["top"]]]) {
+      const page = openedPage({ type: "navigate" });
+      const { HTMLElement, WheelEvent, Event, PageTransitionEvent } = page.env.sandbox;
+      const area = new HTMLElement({ localName: "main" });
+      Object.assign(area, { scrollTop: 0, scrollHeight: 9000, clientHeight: 700, clientWidth: 1000 });
+      const inside = new HTMLElement({ localName: "p", parentElement: area });
+      page.env.document.elementFromPoint = () => (known ? null : inside);
+      if (known) {
+        page.env.receive("scrollDirection", "true");
+        page.env.sandbox.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+        area.scrollTop = 40;
+        page.env.sandbox.dispatchEvent(new Event("scroll", { target: area }));
+        page.settle(400);
+      }
+      area.scrollTop = top;
+      const before = page.scrollStates().length;
+      page.env.sandbox.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      page.env.receive("scrollDirection", "true");
+      assert.deepEqual(page.scrollStates().slice(before), said, `scroller known ${known}, at ${top}`);
+    }
+  }
+});
+
 test("a jump inside the page or an address change without a load says nothing about the toolbar", () => {
   const page = openedPage({ type: "navigate" });
   page.env.receive("scrollDirection", "true");

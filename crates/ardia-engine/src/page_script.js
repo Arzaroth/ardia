@@ -3241,9 +3241,16 @@
   let directionListening = false;
   let startTold = false;
   let backFromCache = false;
-  const tellTop = (onlyAtTop) => {
+  const scrolledDown = () => {
+    const down = (el) => el.scrollTop > 2 && el.clientHeight >= innerHeight * 0.5 && el.clientWidth >= innerWidth * 0.5;
     const doc = document.scrollingElement || document.documentElement;
-    if (directionListening && (!onlyAtTop || !doc || doc.scrollTop <= 2)) send("scroll", { state: "top" });
+    if (doc?.scrollTop > 2 || (scroller && down(scroller))) return true;
+    let el = document.elementFromPoint?.(innerWidth / 2, innerHeight / 2);
+    while (el && !down(el)) el = el.parentElement;
+    return !!el;
+  };
+  const tellTop = (onlyAtTop) => {
+    if (directionListening && !(onlyAtTop && scrolledDown())) send("scroll", { state: "top" });
   };
   const tellStart = () => {
     if (startTold || !directionListening) return;
