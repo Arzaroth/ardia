@@ -7,18 +7,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrivateScreenTest {
-    @Test
-    fun anythingIncognitoOnScreenIsHidden() {
-        for (surface in Surface.entries) for (selectedIsPrivate in listOf(false, true)) {
-            assertTrue("$surface", PrivateScreen.isShown(surface, selectedIsPrivate, incognito = true))
-        }
-        assertTrue(PrivateScreen.isShown(Surface.Browsing, selectedIsPrivate = true, incognito = false))
+    private class Screen(val surface: Surface, val privateTab: Boolean, val incognito: Boolean, val searching: Boolean, val answersPrivately: Boolean) {
+        val hidden = PrivateScreen.isShown(surface, privateTab, incognito, searching, answersPrivately)
+        override fun toString() = "$surface, private tab $privateTab, incognito $incognito, searching $searching, private answers $answersPrivately"
+    }
+
+    private val either = listOf(false, true)
+    private val screens = Surface.entries.flatMap { surface ->
+        either.flatMap { tab -> either.flatMap { incognito -> either.flatMap { searching -> either.map { Screen(surface, tab, incognito, searching, it) } } } }
     }
 
     @Test
-    fun regularBrowsingKeepsItsPicture() {
-        for (surface in Surface.entries) assertFalse("$surface", PrivateScreen.isShown(surface, selectedIsPrivate = false, incognito = false))
-        for (surface in listOf(Surface.Start, Surface.Deck)) assertFalse("$surface", PrivateScreen.isShown(surface, selectedIsPrivate = true, incognito = false))
+    fun everythingIncognitoOnScreenIsHidden() {
+        assertEquals(48, screens.size)
+        for (screen in screens) {
+            val showsPrivateTab = screen.surface == Surface.Browsing && screen.privateTab
+            val showsPrivateSpace = screen.surface != Surface.Browsing && screen.incognito
+            val showsPrivateSearch = screen.searching && screen.incognito
+            assertEquals("$screen", showsPrivateTab || showsPrivateSpace || showsPrivateSearch || screen.answersPrivately, screen.hidden)
+        }
+    }
+
+    @Test
+    fun closingAnIncognitoSearchOverARegularTabBringsItsPictureBack() {
+        assertTrue(Screen(Surface.Browsing, privateTab = false, incognito = true, searching = true, answersPrivately = false).hidden)
+        assertFalse(Screen(Surface.Browsing, privateTab = false, incognito = true, searching = false, answersPrivately = false).hidden)
     }
 
     @Test
