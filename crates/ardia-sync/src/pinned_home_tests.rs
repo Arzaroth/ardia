@@ -99,12 +99,14 @@ fn record(home: &str) -> SyncRecord {
     }
 }
 
-const REFUSED: [&str; 5] = [
+const REFUSED: [&str; 7] = [
     "javascript:alert(1)",
     "data:text/html,hi",
     "file:///tmp/a.html",
     "chrome://settings",
     "ardia://settings",
+    "https://",
+    "https:// x",
 ];
 const EDITED: &str = "https://edited.example/";
 

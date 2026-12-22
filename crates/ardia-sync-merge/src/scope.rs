@@ -11,6 +11,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod apply_records;
+pub use apply_records::ApplyRecords;
+
 pub type Origin = (String, u64);
 
 fn lenient_millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Millis, D::Error> {
@@ -777,88 +780,6 @@ impl<'a> ExtractContext<'a> {
 
     pub fn state(&self) -> &ScopeState {
         self.state
-    }
-}
-
-pub struct ApplyRecords<'a> {
-    state: &'a ScopeState,
-    pub now: Millis,
-    pub horizon: Millis,
-    pub joined: bool,
-    pub rebasing: bool,
-    held: &'a dyn Fn() -> bool,
-    landed: std::cell::RefCell<HashSet<String>>,
-    deferred: std::cell::RefCell<HashSet<String>>,
-    settled_as: std::cell::RefCell<HashMap<String, Option<Value>>>,
-    local_metadata: std::cell::RefCell<Fields>,
-}
-
-impl<'a> ApplyRecords<'a> {
-    pub fn new(
-        state: &'a ScopeState,
-        now: Millis,
-        horizon: Millis,
-        joined: bool,
-        held: &'a dyn Fn() -> bool,
-    ) -> Self {
-        ApplyRecords {
-            state,
-            now,
-            horizon,
-            joined,
-            rebasing: false,
-            held,
-            landed: Default::default(),
-            deferred: Default::default(),
-            settled_as: Default::default(),
-            local_metadata: Default::default(),
-        }
-    }
-
-    pub fn known(&self, key: &str) -> bool {
-        self.state.records.contains_key(key)
-    }
-
-    pub fn base(&self, key: &str) -> Option<Value> {
-        self.state.base_value(key)
-    }
-
-    pub fn record(&self, key: &str) -> Option<&SyncRecord> {
-        self.state.records.get(key)
-    }
-
-    pub fn state(&self) -> &ScopeState {
-        self.state
-    }
-
-    pub fn held(&self) -> bool {
-        (self.held)()
-    }
-
-    pub fn landed(&self, key: &str) {
-        self.landed.borrow_mut().insert(key.to_owned());
-    }
-
-    pub fn defer(&self, key: &str) {
-        self.deferred.borrow_mut().insert(key.to_owned());
-    }
-
-    pub fn deferred_keys(&self) -> HashSet<String> {
-        self.deferred.borrow().clone()
-    }
-
-    pub fn settle_as(&self, key: &str, local: Option<Value>) {
-        self.settled_as.borrow_mut().insert(key.to_owned(), local);
-    }
-
-    pub fn settled_values(&self) -> HashMap<String, Option<Value>> {
-        self.settled_as.borrow().clone()
-    }
-
-    pub fn set_local_metadata(&self, field: &str, value: Value) {
-        self.local_metadata
-            .borrow_mut()
-            .insert(field.to_owned(), value);
     }
 }
 

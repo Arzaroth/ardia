@@ -13,6 +13,7 @@ use ardia_state::{BrowserState, ProfileId};
 use serde_json::{Value, json};
 
 use super::area::{self, BlockKey};
+use super::homes::{LocalHome, keep_own_over_refused, local_homes};
 use super::{
     FOLDER_NAME, GROUP_LOOK, NO_BOX, PIN_GROUP, PIN_HOME, PIN_LETTERS, PIN_NEST_GROUP, PIN_ORDER,
     PIN_ROW, PIN_TAB, ROW, TILE, TILE_FOLDER, anchor_in, choice_still_out, choices, home_window,
@@ -771,12 +772,6 @@ impl Adapter for GroupLooksAdapter {
     }
 }
 
-enum LocalHome {
-    OwnRow,
-    Blank,
-    Address(String),
-}
-
 pub struct HomesAdapter {
     cx: CycleContext,
     profile: ProfileId,
@@ -788,37 +783,6 @@ impl HomesAdapter {
             cx: cx.clone(),
             profile: profile.clone(),
         }
-    }
-
-    fn local_homes(&self) -> Option<IndexMap<String, LocalHome>> {
-        let s = self.cx.view.profile_view(&self.profile)?;
-        let mut homes = IndexMap::new();
-        let mut note = |key: &str, member: bool, home: Option<&str>| {
-            homes.entry(key.to_owned()).or_insert_with(|| {
-                match home.filter(|h| !is_blank_address(h)) {
-                    _ if !member => LocalHome::OwnRow,
-                    None => LocalHome::Blank,
-                    Some(home) => LocalHome::Address(home.to_owned()),
-                }
-            });
-        };
-        let members = pinned_members(&s);
-        let home = home_window(&s, &self.profile);
-        for w in windows_home_first(&s, home.as_ref()) {
-            for id in &w.tab_ids {
-                let Some(t) = s.tabs.get(id) else { continue };
-                if t.profile_id == self.profile && (t.pin.is_some() || members.contains(id)) {
-                    note(t.pin_key(), t.pin.is_none(), t.pinned_url.as_deref());
-                }
-            }
-        }
-        if let Some(park) = s.persisted.parked_pins.get(&self.profile) {
-            for p in &park.tabs {
-                let home = pin_home_address(p.snapshot.pinned_url.as_deref(), &p.snapshot.url);
-                note(&p.id, p.group_id.is_some(), home.as_deref());
-            }
-        }
-        Some(homes)
     }
 }
 
@@ -832,7 +796,7 @@ impl Adapter for HomesAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        let homes = self.local_homes()?;
+        let homes = local_homes(&self.cx, &self.profile)?;
         let known: HashSet<String> = homes.keys().cloned().collect();
         let mut values = IndexMap::new();
         let mut held: HashSet<String> = HashSet::new();
@@ -874,13 +838,7 @@ impl Adapter for HomesAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
-        let own = self.local_homes().unwrap_or_default();
-        super::homes::keep_own_over_refused(visible, changed, records, |k| {
-            match own.get(key_of(PIN_HOME, k)) {
-                Some(LocalHome::Address(home)) => Some(home.clone()),
-                _ => None,
-            }
-        });
+        keep_own_over_refused(&self.cx, &self.profile, visible, changed, records);
         let incoming: HashMap<&str, String> = changed
             .iter()
             .filter_map(|k| synced_home(visible.get(k)).map(|h| (key_of(PIN_HOME, k), h)))
