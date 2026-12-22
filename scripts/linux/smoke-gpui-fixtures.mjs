@@ -4,6 +4,7 @@ import diagnostics from "node:diagnostics_channel";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { endProcessesNaming } from "../lib/scratch-processes.mjs";
 import { FIELD_BOX, PAGE_COLOR, FIELD_COLOR, PAINT_MIN_PIXELS, runSmoke } from "./smoke-gpui.mjs";
 import { PROBE_CLICKED_COLOR, PROBE_ICON_COLOR, PROBE_POPUP_COLOR, siteControlsPoint } from "./smoke-gpui.mjs";
 
@@ -16,7 +17,8 @@ function makeTempDir(t, beforeRemoving = () => {}) {
     try {
       await beforeRemoving(dir);
     } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      await endProcessesNaming(dir);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
   return dir;

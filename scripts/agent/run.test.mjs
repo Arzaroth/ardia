@@ -7,11 +7,15 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "../lib/scratch-git.mjs";
+import { endProcessesNaming } from "../lib/scratch-processes.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const canLock = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v lockf || command -v flock"]).status === 0;
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "agent-run-test-")));
-test.after(() => rmSync(scratch, { recursive: true, force: true }));
+test.after(async () => {
+  await endProcessesNaming(scratch);
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 const repo = join(scratch, "repo");
 const origin = join(scratch, "origin.git");
