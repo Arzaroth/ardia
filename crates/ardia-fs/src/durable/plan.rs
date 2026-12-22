@@ -27,6 +27,7 @@ pub const KEEPING_BACKUP: &[Step] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
     Missing,
+    Unreadable,
     Invalid,
     Valid,
 }
@@ -38,12 +39,17 @@ pub enum Source {
     Nothing,
 }
 
-pub fn choose(primary: Health, backup: Health) -> Source {
+pub fn choose(primary: Health, backup: Health) -> Option<Source> {
     match (primary, backup) {
-        (Health::Valid, _) => Source::Primary,
-        (Health::Invalid, Health::Valid) => Source::Backup,
-        _ => Source::Nothing,
+        (Health::Unreadable, _) | (Health::Invalid, Health::Unreadable) => None,
+        (Health::Valid, _) => Some(Source::Primary),
+        (Health::Invalid, Health::Valid) => Some(Source::Backup),
+        _ => Some(Source::Nothing),
     }
+}
+
+pub fn may_restore_over(primary: Health) -> bool {
+    primary == Health::Invalid
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

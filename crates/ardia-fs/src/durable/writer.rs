@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::plan::{Finished, Ledger};
+use super::plan::{Finished, Ledger, may_restore_over};
 use super::{Options, Validate};
 
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -79,11 +79,8 @@ fn finish(queue: &mut Queue, job: &Job, ok: bool) {
 }
 
 fn still_broken(path: &Path, valid: Validate) -> bool {
-    match super::read_bounded(path, super::MAX_BACKUP_CHECK_BYTES) {
-        Ok(Some(bytes)) => !valid(&bytes),
-        Ok(None) => false,
-        Err(_) => true,
-    }
+    let current = super::read_bounded(path, super::MAX_BACKUP_CHECK_BYTES);
+    may_restore_over(super::health(&current, valid))
 }
 
 fn run_job(inner: &Inner, job: &Job) -> bool {

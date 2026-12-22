@@ -102,6 +102,8 @@ fn no_name() -> io::Error {
 }
 
 fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    refused(path, Refused::Reads)?;
     let (file, meta) = match crate::opened_file::open(path, crate::opened_file::Links::Follow) {
         crate::opened_file::Opened::File(file, meta) => (file, meta),
         crate::opened_file::Opened::Missing => return Ok(None),
@@ -144,6 +146,7 @@ fn stage_backup(target: &Path, temp: &Path, valid: Validate) -> io::Result<Optio
 #[cfg(any(test, feature = "test-hooks"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refused {
+    Reads,
     Writes,
     FolderSync,
     ParentSync,
@@ -192,6 +195,11 @@ fn refuse(target: &Path, kind: Refused) -> Refusal {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push((target.to_path_buf(), kind));
     Refusal(target.to_path_buf(), kind)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn refuse_reads_of(target: &Path) -> Refusal {
+    refuse(target, Refused::Reads)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -383,6 +391,7 @@ fn health(read: &io::Result<Option<Vec<u8>>>, valid: Validate) -> plan::Health {
     match read {
         Ok(None) => plan::Health::Missing,
         Ok(Some(bytes)) if valid(bytes) => plan::Health::Valid,
+        Err(error) if error.kind() != io::ErrorKind::InvalidData => plan::Health::Unreadable,
         _ => plan::Health::Invalid,
     }
 }
@@ -390,32 +399,26 @@ fn health(read: &io::Result<Option<Vec<u8>>>, valid: Validate) -> plan::Health {
 pub fn read_recovering(target: &Path, max_bytes: u64, valid: Validate) -> io::Result<Recovered> {
     let primary = read_bounded(target, max_bytes);
     let primary_health = health(&primary, valid);
-    let primary_broken = primary_health == plan::Health::Invalid;
-    if primary_health == plan::Health::Valid {
-        return Ok(Recovered {
-            bytes: primary?,
-            from: Source::Primary,
-            primary_broken,
-        });
-    }
     let backup = match backup_path(target) {
-        Some(path) => read_bounded(&path, max_bytes),
-        None => Ok(None),
+        Some(path) if primary_health == plan::Health::Invalid => read_bounded(&path, max_bytes),
+        _ => Ok(None),
     };
-    let from = plan::choose(primary_health, health(&backup, valid));
-    match from {
-        Source::Backup => Ok(Recovered {
-            bytes: backup?,
-            from,
-            primary_broken,
-        }),
-        Source::Primary | Source::Nothing => match primary {
-            Err(error) if error.kind() != io::ErrorKind::InvalidData => Err(error),
-            _ => Ok(Recovered {
-                bytes: None,
-                from,
-                primary_broken,
-            }),
+    let Some(from) = plan::choose(primary_health, health(&backup, valid)) else {
+        let unreadable = match primary_health {
+            plan::Health::Unreadable => primary,
+            _ => backup,
+        };
+        return Err(unreadable
+            .err()
+            .unwrap_or_else(|| io::ErrorKind::Other.into()));
+    };
+    Ok(Recovered {
+        bytes: match from {
+            Source::Primary => primary?,
+            Source::Backup => backup?,
+            Source::Nothing => None,
         },
-    }
+        from,
+        primary_broken: primary_health == plan::Health::Invalid,
+    })
 }

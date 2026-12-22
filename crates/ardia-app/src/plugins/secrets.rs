@@ -234,6 +234,23 @@ mod tests {
     }
 
     #[test]
+    fn a_read_error_refuses_every_change_and_keeps_the_newest_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = PluginSecrets::isolated(dir.path().to_path_buf());
+        secrets.set("p", "token", "old").unwrap();
+        secrets.set("p", "token", "new").unwrap();
+        let unread = ardia_fs::durable::refuse_reads_of(&dir.path().join(ISOLATED_FILE));
+        assert!(secrets.get("p", "token").is_err());
+        assert!(secrets.keys("p").is_err());
+        assert!(secrets.set("p", "other", "1").is_err());
+        assert!(secrets.delete("p", "token").is_err());
+        assert!(secrets.clear("p").is_err());
+        drop(unread);
+        assert_eq!(secrets.get("p", "token").unwrap().as_deref(), Some("new"));
+        assert_eq!(secrets.keys("p").unwrap(), vec!["token"]);
+    }
+
+    #[test]
     fn a_secret_under_the_earlier_service_moves_on_first_read() {
         let moved = std::cell::RefCell::new(Vec::<String>::new());
         let value = read_moving_earlier(

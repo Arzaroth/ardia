@@ -1,5 +1,5 @@
 use super::model::{Chance, Disk, Op, Saves};
-use super::plan::{self, Health, Source, Step, choose};
+use super::plan::{self, Health, Source, Step, choose, may_restore_over};
 
 struct AnyChance;
 
@@ -34,21 +34,40 @@ fn a_crash_at_any_step_of_a_plain_replace_keeps_the_newest_snapshot() {
     crash_rounds(plan::PLAIN, false);
 }
 
+fn any_health() -> Health {
+    match kani::any::<u8>() % 4 {
+        0 => Health::Missing,
+        1 => Health::Unreadable,
+        2 => Health::Invalid,
+        _ => Health::Valid,
+    }
+}
+
 #[kani::proof]
 fn recovery_reads_the_backup_only_for_a_broken_primary() {
-    let pick = |n: u8| match n % 3 {
-        0 => Health::Missing,
-        1 => Health::Invalid,
-        _ => Health::Valid,
-    };
-    let primary = pick(kani::any());
-    let backup = pick(kani::any());
+    let primary = any_health();
+    let backup = any_health();
     let source = choose(primary, backup);
-    assert_eq!(source == Source::Primary, primary == Health::Valid);
+    assert_eq!(source == Some(Source::Primary), primary == Health::Valid);
     assert_eq!(
-        source == Source::Backup,
+        source == Some(Source::Backup),
         primary == Health::Invalid && backup == Health::Valid
     );
+}
+
+#[kani::proof]
+fn a_read_error_is_never_taken_for_damage_or_for_nothing_saved() {
+    let primary = any_health();
+    let backup = any_health();
+    assert_eq!(
+        choose(primary, backup).is_none(),
+        primary == Health::Unreadable
+            || (primary == Health::Invalid && backup == Health::Unreadable)
+    );
+    assert_eq!(may_restore_over(primary), primary == Health::Invalid);
+    if choose(primary, backup) == Some(Source::Backup) {
+        assert!(may_restore_over(primary));
+    }
 }
 
 #[kani::proof]

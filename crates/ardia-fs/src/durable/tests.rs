@@ -214,6 +214,31 @@ fn a_broken_primary_never_replaces_the_last_good_backup() {
 }
 
 #[test]
+fn a_read_error_is_returned_and_never_answered_from_the_backup() {
+    let dir = tempfile::tempdir().expect("dir");
+    let target = dir.path().join("state.json");
+    let options = Options::keeping_backup(object);
+    replace(&target, b"{1}", options).expect("first");
+    replace(&target, b"{2}", options).expect("second");
+    let unread = refuse_reads_of(&target);
+    let failed = read_recovering(&target, 1024, object).expect_err("the error comes back");
+    assert_eq!(failed.kind(), io::ErrorKind::PermissionDenied);
+    drop(unread);
+    let again = read_recovering(&target, 1024, object).expect("read");
+    assert_eq!(again.bytes.as_deref(), Some(&b"{2}"[..]));
+    std::fs::write(&target, b"{torn").expect("tear");
+    let unread = refuse_reads_of(&backup_path(&target).expect("backup"));
+    assert!(
+        read_recovering(&target, 1024, object).is_err(),
+        "a damaged file whose backup can't be read yet isn't reported as empty"
+    );
+    drop(unread);
+    let restored = read_recovering(&target, 1024, object).expect("read");
+    assert_eq!(restored.bytes.as_deref(), Some(&b"{1}"[..]));
+    assert_eq!(restored.from, Source::Backup);
+}
+
+#[test]
 fn a_missing_primary_reads_as_nothing_even_with_a_backup() {
     let dir = tempfile::tempdir().expect("dir");
     let target = dir.path().join("state.json");
@@ -548,6 +573,24 @@ fn a_queued_restore_is_skipped_once_the_file_is_valid_again() {
     drop(held);
     replace(&target, b"{2}", Options::PLAIN).expect("newer");
     assert!(writer.flush(Duration::from_secs(10)));
+    assert_eq!(read(&target), b"{2}");
+}
+
+#[test]
+fn a_queued_restore_never_replaces_a_file_it_cannot_read() {
+    let dir = tempfile::tempdir().expect("dir");
+    let target = dir.path().join("state.json");
+    std::fs::write(&target, b"{2}").expect("newer");
+    let writer = Writer::with_threads(replace_durably, false);
+    let unread = refuse_reads_of(&target);
+    writer.submit_unless(
+        target.clone(),
+        b"{0}".to_vec().into(),
+        Options::PLAIN,
+        Some(object),
+    );
+    assert!(!writer.is_pending(&target), "the next read queues it again");
+    drop(unread);
     assert_eq!(read(&target), b"{2}");
 }
 

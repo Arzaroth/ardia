@@ -189,6 +189,22 @@ mod tests {
     }
 
     #[test]
+    fn a_read_error_reports_an_error_and_keeps_the_newest_secrets() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let store = SecretStore::isolated(dir.path().to_path_buf());
+        assert!(store.set("github", "old"));
+        assert!(store.set("github", "new"));
+        let unread = ardia_fs::durable::refuse_reads_of(&dir.path().join(ISOLATED_FILE));
+        assert_eq!(store.read("github"), SecretRead::Error);
+        assert!(!store.set("linear", "lin"));
+        assert!(!store.delete("github"));
+        drop(unread);
+        assert_eq!(store.read("github"), SecretRead::Found("new".into()));
+        assert!(store.set("linear", "lin"));
+        assert_eq!(store.get("github").as_deref(), Some("new"));
+    }
+
+    #[test]
     fn a_torn_isolated_store_without_a_good_copy_refuses_writes_instead_of_wiping_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
         std::fs::write(dir.path().join(ISOLATED_FILE), b"{\"github\": \"to").expect("tear");

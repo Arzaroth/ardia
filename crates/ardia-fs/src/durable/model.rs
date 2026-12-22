@@ -1,4 +1,4 @@
-use super::plan::{Finished, Health, Ledger, Source, Step, choose};
+use super::plan::{Finished, Health, Ledger, Source, Step, choose, may_restore_over};
 
 pub const VERSIONS: usize = 8;
 
@@ -34,6 +34,27 @@ pub trait Chance {
 pub enum Violation {
     LostNewest,
     LostPrevious,
+    GuessedPastReadError,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub corrupt: Option<(u8, bool)>,
+    pub primary_unreadable: bool,
+    pub backup_unreadable: bool,
+}
+
+impl Faults {
+    fn health(self, name: Name, unreadable: bool) -> Health {
+        match name.visible {
+            _ if unreadable => Health::Unreadable,
+            None => Health::Missing,
+            Some(inode) if inode.torn || self.corrupt == Some((inode.version, inode.copy)) => {
+                Health::Invalid
+            }
+            Some(_) => Health::Valid,
+        }
+    }
 }
 
 impl Disk {
@@ -118,19 +139,51 @@ impl Disk {
         self.backup_temp = None;
     }
 
-    pub fn recover(&self, corrupt: Option<(u8, bool)>) -> Option<Inode> {
-        let health = |name: &Name| match name.visible {
-            None => Health::Missing,
-            Some(inode) if inode.torn || corrupt == Some((inode.version, inode.copy)) => {
-                Health::Invalid
-            }
-            Some(_) => Health::Valid,
-        };
-        match choose(health(&self.primary), health(&self.backup)) {
+    pub fn read(&self, faults: Faults) -> Option<Option<Inode>> {
+        let primary = faults.health(self.primary, faults.primary_unreadable);
+        let backup = faults.health(self.backup, faults.backup_unreadable);
+        choose(primary, backup).map(|from| match from {
             Source::Primary => self.primary.visible,
             Source::Backup => self.backup.visible,
             Source::Nothing => None,
+        })
+    }
+
+    pub fn recover(&self, corrupt: Option<(u8, bool)>) -> Option<Inode> {
+        self.read(Faults {
+            corrupt,
+            ..Faults::default()
+        })
+        .flatten()
+    }
+
+    fn check_read_errors(&self) -> Result<(), Violation> {
+        let damaged = self
+            .primary
+            .visible
+            .map(|inode| (inode.version, inode.copy));
+        for corrupt in [None, damaged] {
+            for backup_unreadable in [false, true] {
+                let unread = Faults {
+                    corrupt,
+                    primary_unreadable: true,
+                    backup_unreadable,
+                };
+                let restores = may_restore_over(unread.health(self.primary, true));
+                if self.read(unread).is_some() || restores {
+                    return Err(Violation::GuessedPastReadError);
+                }
+            }
         }
+        let backup_unread = Faults {
+            corrupt: damaged,
+            primary_unreadable: false,
+            backup_unreadable: true,
+        };
+        if damaged.is_some() && self.read(backup_unread).is_some() {
+            return Err(Violation::GuessedPastReadError);
+        }
+        Ok(())
     }
 
     pub fn check(&self, keeps_backup: bool) -> Result<(), Violation> {
@@ -146,7 +199,7 @@ impl Disk {
                 _ => return Err(Violation::LostPrevious),
             }
         }
-        Ok(())
+        self.check_read_errors()
     }
 }
 
