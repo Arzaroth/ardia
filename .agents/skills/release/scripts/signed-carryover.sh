@@ -97,7 +97,7 @@ class LocalServer(http.server.ThreadingHTTPServer):
 log = open(sys.argv[1], "a", buffering=1)
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.endswith("/appcast.xml"):
+        if self.path.split("?")[0].endswith("/appcast.xml"):
             log.write(f"{self.path} asked\n")
             self.send_response(200)
             self.send_header("Content-Type", "application/rss+xml")
