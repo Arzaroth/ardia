@@ -1,11 +1,14 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use ardia_state::DataDir;
 use ardia_state::air_traffic::{LinkSource, SourceApp};
 use ardia_state::link_routing::source_app_key;
 use ardia_state::persistence::documents::{MAX_RECENT_APPS, load_recent_apps, save_recent_apps};
-use parking_lot::Mutex;
+use ardia_state::settled::Settled;
+use parking_lot::{Condvar, Mutex};
 
 use crate::control_scope::{ControlScope, PerScope};
 
@@ -13,7 +16,7 @@ pub use crate::platform::link_sources::current_sender;
 
 const REMEMBERED: usize = 64;
 
-static UNSAVED: PerScope<Unsaved> = PerScope::new();
+static SAVER: PerScope<Arc<Saver>> = PerScope::new();
 static SENDERS: Mutex<VecDeque<(String, LinkSource)>> = Mutex::new(VecDeque::new());
 
 pub fn remember(urls: &[String], source: &LinkSource) {
@@ -72,16 +75,19 @@ pub fn with_recent_app(recent: &[SourceApp], source: &LinkSource) -> Option<Vec<
     Some(next)
 }
 
+type Noted = VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>;
+
 #[derive(Default)]
 struct Unsaved {
     sources: VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>,
     saving: bool,
+    failed: bool,
 }
 
 impl Unsaved {
-    fn add(&mut self, data_dir: &Path, source: &LinkSource) -> bool {
+    fn add(&mut self, data_dir: &Path, source: &LinkSource) {
         let Some(app) = source_app_of(source) else {
-            return false;
+            return;
         };
         let key = source_app_key(&app);
         self.sources.retain(|noted| {
@@ -95,42 +101,89 @@ impl Unsaved {
         while self.sources.len() > MAX_RECENT_APPS {
             self.sources.pop_front();
         }
-        !std::mem::replace(&mut self.saving, true)
     }
 
-    fn take(&mut self) -> VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>> {
+    fn needs_a_worker(&mut self) -> bool {
+        !self.sources.is_empty() && !std::mem::replace(&mut self.saving, true)
+    }
+
+    fn take(&mut self) -> Noted {
         let taken = std::mem::take(&mut self.sources);
         self.saving = !taken.is_empty();
         taken
     }
 }
 
-pub fn note(data_dir: &Path, source: &LinkSource) {
-    if !UNSAVED.with(|unsaved| unsaved.add(data_dir, source)) {
-        return;
-    }
-    let scope = ControlScope::current();
-    let spawned =
-        crate::counted::utility_under("link-history", crate::counted::token(), move || {
-            scope.run(save_noted)
-        });
-    if let Err(problem) = spawned {
-        UNSAVED.with(|unsaved| unsaved.saving = false);
-        log::warn!("[airTraffic] couldn't start saving link-sources.json: {problem}");
-    }
+#[derive(Default)]
+struct Saver {
+    unsaved: Mutex<Unsaved>,
+    settled: Condvar,
 }
 
-fn save_noted() {
-    loop {
-        let taken = UNSAVED.with(Unsaved::take);
-        if taken.is_empty() {
+impl Saver {
+    fn current() -> Arc<Self> {
+        SAVER.with(|saver| Arc::clone(saver))
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) {
+        if !self.unsaved.lock().needs_a_worker() {
             return;
         }
-        save(taken);
+        let saver = Arc::clone(self);
+        if let Err(problem) = spawn(Box::new(move || saver.save_all())) {
+            let mut unsaved = self.unsaved.lock();
+            unsaved.saving = false;
+            unsaved.failed = true;
+            log::warn!("[airTraffic] couldn't start saving link-sources.json: {problem}");
+        }
+    }
+
+    fn save_all(&self) {
+        loop {
+            let taken = self.unsaved.lock().take();
+            if taken.is_empty() {
+                self.settled.notify_all();
+                return;
+            }
+            let saved = save(taken);
+            self.unsaved.lock().failed = !saved;
+        }
+    }
+
+    fn settled_by(&self, deadline: Instant) -> Settled {
+        let mut unsaved = self.unsaved.lock();
+        while unsaved.saving {
+            if self.settled.wait_until(&mut unsaved, deadline).timed_out() {
+                break;
+            }
+        }
+        Settled::of(!unsaved.saving, !unsaved.failed)
     }
 }
 
-fn save(noted: VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>) {
+fn on_a_worker(save: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    let scope = ControlScope::current();
+    crate::counted::utility_under("link-history", crate::counted::token(), move || {
+        scope.run(save)
+    })
+}
+
+pub fn note(data_dir: &Path, source: &LinkSource) {
+    let saver = Saver::current();
+    saver.unsaved.lock().add(data_dir, source);
+    saver.start(on_a_worker);
+}
+
+pub fn saved_by(deadline: Instant) -> Settled {
+    let saver = Saver::current();
+    saver.start(on_a_worker);
+    saver.settled_by(deadline)
+}
+
+fn save(noted: Noted) -> bool {
     let _counting = noted.back().map(crate::counted::Counted::enter);
     let mut by_dir: Vec<(PathBuf, Vec<LinkSource>)> = Vec::new();
     for (dir, source) in noted.into_iter().map(crate::counted::Counted::into_inner) {
@@ -139,6 +192,7 @@ fn save(noted: VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>) {
             None => by_dir.push((dir, vec![source])),
         }
     }
+    let mut saved = true;
     for (dir, sources) in by_dir {
         let dir = DataDir::new(dir);
         let recent = load_recent_apps(&dir);
@@ -146,8 +200,10 @@ fn save(noted: VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>) {
             && let Err(problem) = save_recent_apps(&dir, &next)
         {
             log::warn!("[airTraffic] couldn't save link-sources.json: {problem}");
+            saved = false;
         }
     }
+    saved
 }
 
 fn with_recent_apps(recent: &[SourceApp], sources: &[LinkSource]) -> Option<Vec<SourceApp>> {
@@ -195,39 +251,86 @@ mod tests {
         let _scope = ControlScope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         let discord = source(Some("com.hnc.Discord"), Some("Discord"));
-        assert!(UNSAVED.with(|unsaved| unsaved.add(dir.path(), &discord)));
-        save_noted();
+        note(dir.path(), &discord);
+        assert_eq!(saved_by(soon()), Settled::DONE);
         let saved = load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].bundle_id.as_deref(), Some("com.hnc.Discord"));
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(20)
     }
 
     #[test]
     fn a_burst_of_links_needs_one_saver_and_a_short_list() {
         let mut unsaved = Unsaved::default();
         let dir = Path::new("/data");
-        assert!(unsaved.add(dir, &source(Some("app.0"), None)));
+        unsaved.add(dir, &LinkSource::default());
+        assert!(
+            !unsaved.needs_a_worker(),
+            "a link without an app is not kept"
+        );
+        unsaved.add(dir, &source(Some("app.0"), None));
+        assert!(unsaved.needs_a_worker());
         for k in 0..500 {
             let app = format!("app.{}", k % (2 * MAX_RECENT_APPS));
+            unsaved.add(dir, &source(Some(&app), None));
             assert!(
-                !unsaved.add(dir, &source(Some(&app), None)),
-                "the saver that is running takes it"
+                !unsaved.needs_a_worker(),
+                "the one that is running takes it"
             );
             assert!(unsaved.sources.len() <= MAX_RECENT_APPS);
         }
-        assert!(!unsaved.add(dir, &LinkSource::default()));
         assert!(!unsaved.take().is_empty());
-        assert!(!unsaved.add(dir, &source(Some("late"), None)));
-        assert_eq!(
-            unsaved.take().len(),
-            1,
-            "one added during a save is saved next"
-        );
+        unsaved.add(dir, &source(Some("late"), None));
+        assert!(!unsaved.needs_a_worker());
+        assert_eq!(unsaved.take().len(), 1, "one added during a save is next");
         assert!(unsaved.take().is_empty());
-        assert!(
-            unsaved.add(dir, &source(Some("next"), None)),
-            "then a new saver starts"
-        );
+        unsaved.add(dir, &source(Some("next"), None));
+        assert!(unsaved.needs_a_worker(), "then a new worker starts");
+    }
+
+    #[test]
+    fn a_quit_waits_for_a_queued_save_and_no_longer_than_its_deadline() {
+        let dir = tempfile::tempdir().expect("dir");
+        let saver = Arc::new(Saver::default());
+        assert_eq!(saver.settled_by(Instant::now()), Settled::DONE);
+        let queued = std::cell::RefCell::new(None);
+        saver
+            .unsaved
+            .lock()
+            .add(dir.path(), &source(Some("com.hnc.Discord"), None));
+        saver.start(|save| {
+            *queued.borrow_mut() = Some(save);
+            Ok(())
+        });
+        assert_eq!(saver.settled_by(Instant::now()), Settled::RUNNING);
+        let save = queued.take().expect("a queued save");
+        let worker = std::thread::spawn(save);
+        assert_eq!(saver.settled_by(soon()), Settled::DONE);
+        worker.join().expect("the worker");
+        let saved = load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
+        assert_eq!(saved.len(), 1);
+    }
+
+    #[test]
+    fn a_save_that_could_not_start_fails_at_once_and_the_next_one_keeps_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let saver = Arc::new(Saver::default());
+        saver
+            .unsaved
+            .lock()
+            .add(dir.path(), &source(Some("app.kept"), None));
+        saver.start(|_| Err(std::io::Error::other("no threads left")));
+        assert_eq!(saver.settled_by(soon()), Settled::FAILED);
+        saver.start(|save| {
+            save();
+            Ok(())
+        });
+        assert_eq!(saver.settled_by(Instant::now()), Settled::DONE);
+        let saved = load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
+        assert_eq!(saved[0].bundle_id.as_deref(), Some("app.kept"));
     }
 
     #[test]
