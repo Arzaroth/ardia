@@ -1615,6 +1615,25 @@ mod tests {
     }
 
     #[test]
+    fn transport_loss_wakes_and_stamps_each_subscriber() {
+        let (bus, first) = sub(EventBus::new());
+        let second = bus.subscribe();
+        let wakes = count_wakes(&first);
+        second.set_stamp(|| Some("second".into()));
+        bus.record_loss(0, true);
+        bus.record_loss(2, false);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(first.drain(), [drop_ev(2)]);
+        assert_eq!(
+            second.drain_stamped(),
+            [(drop_ev(2), Some("second".into()))]
+        );
+        bus.close();
+        bus.record_loss(1, false);
+        assert!(first.is_finished() && second.is_finished());
+    }
+
+    #[test]
     fn service_loss_requests_one_resnapshot_per_burst() {
         for topic in [
             "bookmarks.changed",
