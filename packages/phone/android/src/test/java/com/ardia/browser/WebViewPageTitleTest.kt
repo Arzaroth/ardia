@@ -61,8 +61,15 @@ class WebViewPageTitleTest {
                 page.titleReceived(web, untitled)
                 page.pageFinished(web, untitled)
             }
+            step("back to a page that was reloaded earlier") {
+                page.pageStarted(web, article)
+                commit(article, "Article", isReload = true)
+            }
             step("load fails") { page.failed(web, down, NetworkFailure.HostNotFound) }
-            step("error page starts") { page.pageStarted(web, down) }
+            step("error page shows") {
+                page.pageStarted(web, down)
+                commit(down, "Webpage not available")
+            }
             step("untitled page loads when tried again") {
                 page.startRendererNavigation(web, down, isRedirect = false, hasGesture = false)
                 page.pageStarted(web, down)
@@ -82,8 +89,9 @@ class WebViewPageTitleTest {
             "title changes while the next page is loading" to "Article (1)",
             "that load is stopped" to "Article (1)",
             "untitled page finishes" to "",
+            "back to a page that was reloaded earlier" to "Article",
             "load fails" to "down.example",
-            "error page starts" to "down.example",
+            "error page shows" to "down.example",
             "untitled page loads when tried again" to "",
         )
         assertEquals(expected.joinToString("\n"), seen.joinToString("\n"))

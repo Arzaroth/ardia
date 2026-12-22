@@ -191,6 +191,7 @@ internal class WebViewPage(
     internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
     private var failedUrl: String? = null
     private var pageTitle = PageTitle(setup.title, setup.url)
+    private var lastCommitFailed = false
     private var findQuery = ""
     private var lastTouchX = 0f
     private val pageTouched = MutableStateFlow(false)
@@ -1207,7 +1208,9 @@ internal class WebViewPage(
         val now = SystemClock.elapsedRealtime()
         val sinceLastCommit = now - lastCommitAt
         lastCommitAt = now
-        if (!isReload) titleReceived(web, web.title)
+        val retriesFailedPage = isReload && lastCommitFailed
+        lastCommitFailed = !ErrorPages.takesFromPage(failedUrl)
+        if (!retriesFailedPage) titleReceived(web, web.title)
         update { it.copy(url = url, canGoBack = web.canGoBack(), canGoForward = web.canGoForward()) }
         if (ErrorPages.takesFromPage(failedUrl)) {
             val committed = url
