@@ -8,7 +8,7 @@ from test_permission_prompts import SOURCE, STUBS
 
 CHOOSER_STUBS = {name: STUBS[name] for name in (
     'base/functional/callback.h', 'base/functional/bind.h', 'base/location.h', 'base/memory/weak_ptr.h',
-    'base/no_destructor.h', 'base/task/single_thread_task_runner.h', 'content/public/browser/navigation_handle.h',
+    'base/no_destructor.h', 'base/strings/string_number_conversions.h', 'base/task/single_thread_task_runner.h', 'content/public/browser/navigation_handle.h',
     'content/public/browser/web_contents.h', 'url/origin.h')} | {
     'ardia/core/ac_hooks.h': r'''
 #pragma once
@@ -151,6 +151,7 @@ struct Page {
     }
   }
   int id() { return told.back().numbers["id"]; }
+  int option(size_t row) { return std::stoi(told.back().options.items.at(row).text.at("id")); }
 };
 
 int main() {
@@ -161,6 +162,16 @@ int main() {
   ardia::InstallDeviceChoosers(std::move(host));
 
   { Page hidden(false, false, false); assert(!hidden.taken && told.empty()); }
+  {
+    content::WebContents contents;
+    auto owned = std::make_unique<ChooserController>();
+    base::ScopedClosureRunner blocker(base::OnceClosure([] {}));
+    base::OnceClosure close;
+    assert(g_ardia_device_chooser(&contents, &owned, &blocker, &close));
+    close();
+    RunTasks();
+    assert(told.size() == 1 && !told[0].flags["open"]);
+  }
   {
     Page page(true);
     auto state = told.back();
@@ -185,11 +196,14 @@ int main() {
     ardia::ActOnDeviceChooser(page.id() + 9, "cancel");
     assert(chooser_log == "refresh settings ");
     const int id = page.id();
-    ardia::SelectDevice(id, 7);
+    ardia::SelectDevice(id, page.option(2) + 7);
+    ardia::SelectDevice(id, 0);
     ardia::SelectDevice(id, -1);
     assert(chooser_log == "refresh settings " && told.back().flags["open"]);
-    ardia::SelectDevice(id, 1);
-    ardia::SelectDevice(id, 0);
+    const int gamepad = page.option(1);
+    const int keyboard = page.option(0);
+    ardia::SelectDevice(id, gamepad);
+    ardia::SelectDevice(id, keyboard);
     ardia::ActOnDeviceChooser(id, "cancel");
     assert(chooser_log == "refresh settings select1 ");
     assert(!told.back().flags["open"] && told.back().options.items.empty());
@@ -197,6 +211,36 @@ int main() {
     RunTasks();
     page.close();
     assert(chooser_log == "refresh settings select1 gone " && page.unblocked);
+  }
+  {
+    Page page;
+    const int keyboard = page.option(0), gamepad = page.option(1);
+    page.controller->names = {u"Gamepad"};
+    page.controller->view->OnOptionRemoved(0);
+    assert(page.option(0) == gamepad);
+    ardia::SelectDevice(page.id(), keyboard);
+    assert(chooser_log.empty() && told.back().flags["open"]);
+    page.controller->names = {u"Impostor", u"Gamepad"};
+    page.controller->view->OnOptionAdded(0);
+    assert(page.option(0) != keyboard && page.option(0) != gamepad && page.option(1) == gamepad);
+    ardia::SelectDevice(page.id(), keyboard);
+    assert(chooser_log.empty());
+    ardia::SelectDevice(page.id(), gamepad);
+    assert(chooser_log == "select1 ");
+    RunTasks();
+  }
+  {
+    Page page;
+    const int first = page.option(0), second = page.option(1);
+    page.controller->names = {u"Impostor", u"Other"};
+    page.controller->view->OnOptionsInitialized();
+    assert(page.option(0) > second);
+    page.controller->names = {u"Late"};
+    ardia::SelectDevice(page.id(), first);
+    ardia::SelectDevice(page.id(), second);
+    assert(chooser_log.empty());
+    ardia::ActOnDeviceChooser(page.id(), "cancel");
+    RunTasks();
   }
   {
     Page page(false, true);
