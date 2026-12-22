@@ -1439,6 +1439,40 @@ fn a_split_whose_tabs_sit_in_two_groups_keeps_both_groups_whole() {
 }
 
 #[test]
+fn a_split_taking_one_tab_from_each_of_three_groups_still_restores_with_its_panes_side_by_side() {
+    let mut w = World::new();
+    let win = w.open();
+    let names = ["a0", "a1", "b0", "b1", "c0", "c1"];
+    let layout = SavedLayout {
+        tabs: names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| grouped(&format!("{name}.example"), i / 2))
+            .collect(),
+        groups: vec![LayoutGroup::default(); 3],
+        splits: vec![LayoutSplit {
+            id: None,
+            orientation: Orientation::Horizontal,
+            slots: [0, 2, 4]
+                .into_iter()
+                .map(|tab| LayoutSlot::Pane {
+                    size: 1.0 / 3.0,
+                    tab,
+                })
+                .collect(),
+        }],
+        ..SavedLayout::default()
+    };
+    let made = restore(&mut w, &win, layout, false)
+        .layout
+        .expect("restored");
+    check_invariants(&w.state);
+    assert_eq!(made.tabs.len(), names.len());
+    assert_eq!(w.state.groups.len(), 3);
+    assert_eq!(w.state.splits.len(), 1);
+}
+
+#[test]
 fn reordering_again_leaves_splits_on_two_groups_where_they_are() {
     let mut w = World::new();
     let win = w.open();

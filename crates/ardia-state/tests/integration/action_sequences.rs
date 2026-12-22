@@ -10,6 +10,7 @@ use ardia_state::splits::{PaneDirection, SplitSide};
 use ardia_state::state::BrowserState;
 use ardia_state::windows::WindowKind;
 use proptest::prelude::*;
+use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -630,7 +631,12 @@ proptest! {
                     if let Some(window) = restored_into
                         && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)
                     {
-                        prop_assert!(!has_split_unpinned_group(&w.state, &window), "{} cut a group in two", shown);
+                        prop_assert!(
+                            !has_split_unpinned_group(&w.state, &window)
+                                || !some_order_keeps_groups_whole_and_splits_together(&w.state, &window),
+                            "{} cut a group in two though an order keeps every group whole and every split together",
+                            shown
+                        );
                     }
                 }
                 Err(_) => prop_assert_eq!(&w.state.session_json(), &before, "{} failed but changed the state", shown),
@@ -785,6 +791,83 @@ fn has_split_unpinned_group(state: &BrowserState, window: &WindowId) -> bool {
                 _ => false,
             }
         })
+}
+
+fn some_order_keeps_groups_whole_and_splits_together(
+    state: &BrowserState,
+    window: &WindowId,
+) -> bool {
+    let pinned = ardia_state::groups::pinned_group_members(&state.groups);
+    let regular: HashSet<&TabId> = state.windows[window]
+        .tab_ids
+        .iter()
+        .filter(|id| ardia_state::state::section_rank(&state.tabs[*id], &pinned) == 2)
+        .collect();
+    let mut sets: Vec<HashSet<TabId>> = state
+        .groups
+        .values()
+        .filter(|g| g.window_id == *window && !g.pinned)
+        .map(|g| g.tab_ids.iter().cloned().collect())
+        .collect();
+    sets.extend(
+        state
+            .splits
+            .values()
+            .filter(|s| s.window_id == *window)
+            .map(|s| {
+                s.tab_ids()
+                    .into_iter()
+                    .filter(|id| regular.contains(id))
+                    .collect()
+            }),
+    );
+    let mut classes: Vec<Vec<bool>> = regular
+        .iter()
+        .map(|id| {
+            sets.iter()
+                .map(|set| set.contains(*id))
+                .collect::<Vec<bool>>()
+        })
+        .filter(|member_of| member_of.contains(&true))
+        .collect();
+    classes.sort();
+    classes.dedup();
+    assert!(classes.len() <= 128, "too many kinds of constrained tab");
+    let masks: Vec<u128> = (0..sets.len())
+        .map(|set| {
+            classes
+                .iter()
+                .enumerate()
+                .filter(|(_, member_of)| member_of[set])
+                .fold(0u128, |mask, (class, _)| mask | 1u128 << class)
+        })
+        .collect();
+    let all = (0..classes.len()).fold(0u128, |mask, class| mask | 1u128 << class);
+    can_place_next(0, all, &masks, &mut HashSet::new())
+}
+
+fn can_place_next(placed: u128, all: u128, sets: &[u128], dead_ends: &mut HashSet<u128>) -> bool {
+    if placed == all {
+        return true;
+    }
+    if dead_ends.contains(&placed) {
+        return false;
+    }
+    let open: Vec<u128> = sets
+        .iter()
+        .copied()
+        .filter(|set| set & placed != 0 && set & !placed != 0)
+        .collect();
+    let fits = (0..128u32)
+        .filter(|class| {
+            let bit = 1u128 << class;
+            all & bit != 0 && placed & bit == 0 && open.iter().all(|set| set & bit != 0)
+        })
+        .any(|class| can_place_next(placed | 1u128 << class, all, sets, dead_ends));
+    if !fits {
+        dead_ends.insert(placed);
+    }
+    fits
 }
 
 fn replay(ops: &[Op]) {
