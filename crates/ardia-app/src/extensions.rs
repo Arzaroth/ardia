@@ -296,7 +296,7 @@ fn merge_actions(
                 if !state.title.is_empty() {
                     item.action_title = state.title.clone();
                 }
-                item.badge = state.badge_text.chars().take(4).collect();
+                item.badge = ardia_state::extension_rules::badge_text(&state.badge_text);
                 item.badge_color = state.badge_color.clone();
                 item.badge_text_color = state.badge_text_color.clone();
                 item.action_enabled = state.enabled;
@@ -1077,9 +1077,9 @@ impl AppCoordinator {
             bridge.mirror_escape_facts(window);
         }
         if self.hands_out_page_views()
-            && let (Some(side), Ok(view)) = (self.side(), engine.native_view_handle(opened))
+            && let Ok(view) = engine.native_view_handle(opened)
         {
-            side.borrow_mut().views.insert(opened, view);
+            self.keep_page_view(opened, view);
         }
         self.signal.emit(HostTopics::EXTENSIONS);
     }
@@ -1090,12 +1090,7 @@ impl AppCoordinator {
             self.defer_popup_close(window, entry.engine_tab);
             return None;
         }
-        let view = self.side().and_then(|side| {
-            side.borrow()
-                .views
-                .get(&entry.engine_tab)
-                .map(ardia_engine::NativeView::handle)
-        });
+        let view = self.held_page_view(entry.engine_tab);
         Some(ExtensionPopupView {
             extension_id: entry.extension_id,
             name: entry.name,
@@ -1463,10 +1458,9 @@ impl AppCoordinator {
             ) {
                 Ok(Some(opened)) => {
                     if self.hands_out_page_views()
-                        && let (Some(side), Ok(view)) =
-                            (self.side(), engine.native_view_handle(opened))
+                        && let Ok(view) = engine.native_view_handle(opened)
                     {
-                        side.borrow_mut().views.insert(opened, view);
+                        self.keep_page_view(opened, view);
                     }
                     self.bridge.lock().popup_tabs.insert(opened, window.clone());
                     opened
@@ -1610,14 +1604,9 @@ impl AppCoordinator {
             })
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| "Extension".to_owned());
-        let view = entry.engine_tab.and_then(|engine_tab| {
-            self.side().and_then(|side| {
-                side.borrow()
-                    .views
-                    .get(&engine_tab)
-                    .map(ardia_engine::NativeView::handle)
-            })
-        });
+        let view = entry
+            .engine_tab
+            .and_then(|engine_tab| self.held_page_view(engine_tab));
         Some(ardia_ui::host_data::SidePanelView {
             extension_id: entry.extension_id,
             title,
@@ -2913,13 +2902,13 @@ mod tests {
             "a".into(),
             ardia_engine::ExtensionActionState {
                 title: "Alpha on this page".into(),
-                badge_text: "12345".into(),
+                badge_text: "123.8k".into(),
                 popup: Some(json!("chrome-extension://a/popup.html")),
                 ..Default::default()
             },
         );
         let merged = with_action_states(&items, &states);
-        assert_eq!(merged[0].badge, "1234");
+        assert_eq!(merged[0].badge, "124k");
         assert_eq!(merged[0].tooltip(), "Alpha on this page");
         assert_eq!(
             popup_url(&states, "a").as_deref(),

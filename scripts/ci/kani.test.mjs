@@ -188,6 +188,30 @@ test("a change runs the suites that compile it and no others", () => {
   assert.equal(affected(REGISTRY).length, readRegistry().suites.length);
 });
 
+test("a divided package runs every proof once, and a new one joins the part that names none", (t) => {
+  const suites = [
+    { name: "slow", packages: ["ardia-a"], proofs: ["proofs::slow"] },
+    { name: "rest", packages: ["ardia-a"] },
+  ];
+  const root = tree(t, {
+    [REGISTRY]: JSON.stringify({ suites }),
+    "crates/a/Cargo.toml": '[package]\nname = "ardia-a"\n',
+    "crates/a/src/lib.rs": "mod proofs;\n",
+    "crates/a/src/proofs.rs": proof("slow") + proof("quick") + proof("brand_new"),
+    "packages/core-rs/crates/.keep": "",
+  });
+  const part = (suite) => suiteHarnesses(suite, root).harnesses.map((found) => found.name).sort();
+  assert.deepEqual(part(suites[0]), ["proofs::slow"]);
+  assert.deepEqual(part(suites[1]), ["proofs::brand_new", "proofs::quick"]);
+  assert.deepEqual(checkCoverage(root, ["crates/a/src/proofs.rs"]).problems, []);
+  assert.throws(() => suiteHarnesses({ ...suites[0], proofs: ["proofs::renamed"] }, root), /names proofs that don't exist: proofs::renamed/);
+});
+
+test("a part asks Kani for exactly its own proofs", () => {
+  const { args } = kaniCommand({ name: "slow", packages: ["ardia-a"] }, { exact: ["proofs::slow", "proofs::other"] });
+  assert.deepEqual(args.slice(args.indexOf("--exact")), ["--exact", "--harness", "proofs::slow", "--harness", "proofs::other"]);
+});
+
 test("suites that share a batch share a job, and every suite is in one", () => {
   assert.deepEqual(ciJobs([{ name: "a" }, { name: "b", batch: "small" }, { name: "c", batch: "small" }]), [
     { name: "a", suites: "a" },
@@ -207,6 +231,25 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const folders = workflow.on.pull_request.paths.filter((path) => path.endsWith("/**")).map((path) => path.slice(0, -2));
   const outside = declaredHarnesses(REPO, trackedFiles()).filter(({ file }) => !folders.some((folder) => file.startsWith(folder)));
   assert.deepEqual(outside, []);
+  const proveSteps = workflow.jobs.prove.steps;
+  const proveCheckout = proveSteps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(proveCheckout.with.filter, "blob:none");
+  const sparseLines = proveCheckout.with["sparse-checkout"].trim().split("\n").map((line) => line.trim());
+  for (const required of [
+    "/crates/",
+    "/engine/ardiacore/src/ardia/core/",
+    "/engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
+    "/engine/chromium/src/chrome/browser/ardia/",
+    "/packages/core-rs/",
+    "/scripts/lib/cargo-path.sh",
+    "/third_party/gpui/",
+  ]) {
+    assert.ok(sparseLines.includes(required), `prove sparse-checkout includes ${required}`);
+  }
+  const kaniCache = proveSteps.find((step) => step.id === "kani-cache");
+  assert.equal(kaniCache.with.key, "kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}");
+  const install = proveSteps.find((step) => step.name === "Install Kani");
+  assert.equal(install.if, "steps.kani-cache.outputs.cache-hit != 'true'");
 });
 
 test("each suite builds one command, and only its own scope", () => {
