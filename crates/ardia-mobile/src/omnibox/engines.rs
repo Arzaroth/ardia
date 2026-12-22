@@ -35,6 +35,9 @@ fn synced_engines(search: &ViewSearch) -> Vec<CustomSearchEngine> {
 
 impl Inner {
     pub(crate) fn learn_engines(&self, search: Option<&ViewSearch>) {
+        if search.is_none() {
+            let _ = self.reload_engines();
+        }
         *self.omnibox.synced.write() = search.map_or_default(synced_engines);
         if let (Some(search), Some(kept)) = (search, self.store.kept_search_engine())
             && !search.custom_engines.iter().any(|e| e.id == kept.id)

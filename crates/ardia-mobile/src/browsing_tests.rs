@@ -512,6 +512,20 @@ async fn an_engine_deleted_on_the_mac_gives_way_only_once_the_list_without_it_ar
     core.close().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_chosen_just_before_sync_stops_still_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let secret = sync_entropy(23);
+    let (_, session) = synced(&core, dir.path(), "stoppedphoneaaaaaaaaaaaa", &secret).await;
+    core.settings()
+        .set(SettingKey::SearchEngine, SettingValue::Text("wiki".into()))
+        .unwrap();
+    session.retire().await.unwrap();
+    assert_eq!(core.omnibox().current_engine().id, "wiki");
+    core.close().await.unwrap();
+}
+
 async fn synced(
     core: &Core,
     dir: &Path,
