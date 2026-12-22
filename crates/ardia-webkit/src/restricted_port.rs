@@ -1,3 +1,5 @@
+use crate::page::OWN_NAVIGATIONS_HELD;
+
 pub const WEBKIT_ERROR_DOMAIN: &str = "WebKitErrorDomain";
 pub const RESTRICTED_PORT: i64 = 103;
 
@@ -17,7 +19,7 @@ pub fn is_restricted_port(url: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockPage {
     RestrictedPort,
     Strict,
@@ -49,6 +51,9 @@ impl<N: std::ops::Deref> PendingBlockPages<N> {
     }
 
     pub fn sent(&mut self, navigation: N, url: &str, kind: BlockPage) {
+        if self.pages.len() >= OWN_NAVIGATIONS_HELD {
+            self.pages.remove(0);
+        }
         self.pages.push(Pending {
             navigation,
             url: url.to_owned(),
@@ -83,11 +88,16 @@ impl<N: std::ops::Deref> PendingBlockPages<N> {
     }
 
     pub fn committed_strict_url(&mut self, navigation: Option<&N::Target>) -> Option<String> {
-        self.fallback_available = false;
-        self.pages.drain(..).find_map(|page| {
-            let committed = navigation.is_some_and(|n| std::ptr::eq(&*page.navigation, n));
-            (page.kind == BlockPage::Strict && committed).then_some(page.url)
-        })
+        let navigation = navigation?;
+        let index = self
+            .pages
+            .iter()
+            .position(|p| std::ptr::eq(&*p.navigation, navigation))?;
+        let page = self.pages.drain(..=index).next_back()?;
+        if self.pages.is_empty() {
+            self.fallback_available = false;
+        }
+        (page.kind == BlockPage::Strict).then_some(page.url)
     }
 
     pub fn clear(&mut self) {
@@ -102,56 +112,127 @@ mod tests {
 
     #[test]
     fn block_page_passes_belong_to_live_navigations() {
+        use BlockPage::{RestrictedPort, Strict};
+
+        #[derive(Clone, Copy, Debug)]
+        enum Event {
+            Send(BlockPage),
+            Decide(usize),
+            Commit(usize),
+            Stop,
+            Terminate,
+            Fail(usize),
+        }
+
+        use Event::*;
+        let events = |oldest, newest| {
+            [
+                Send(RestrictedPort),
+                Send(Strict),
+                Decide(oldest),
+                Decide(newest),
+                Decide(5),
+                Commit(oldest),
+                Commit(newest),
+                Commit(5),
+                Stop,
+                Terminate,
+                Fail(oldest),
+            ]
+        };
+        let stop = include_str!("page/macos/commands.rs")
+            .split_once("pub fn stop(")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        let stop_clears_pages = stop.contains("pending_block_pages");
         let url = "http://127.0.0.1:1/";
+        let strict = "https://blocked.example/";
         let ids = [0u8; 6];
-        for mut sequence in 0..7usize.pow(5) {
+        let choices = events(0, 0).len();
+        for sequence in 0..choices.pow(5) {
+            let mut remaining = sequence;
             let mut pages = PendingBlockPages::default();
-            let mut live = [false; 5];
+            let mut live = [None; 6];
             for step in 0..5 {
-                let event = sequence % 7;
-                sequence /= 7;
-                let oldest = live.iter().position(|&sent| sent).unwrap_or(step);
-                let newest = live.iter().rposition(|&sent| sent).unwrap_or(step);
+                let oldest = live.iter().position(Option::is_some).unwrap_or(step);
+                let newest = live.iter().rposition(Option::is_some).unwrap_or(step);
+                let event = events(oldest, newest)[remaining % choices];
+                remaining /= choices;
                 match event {
-                    0 => {
-                        pages.sent(&ids[step], url, BlockPage::RestrictedPort);
-                        live[step] = true;
+                    Send(kind) => {
+                        pages.sent(&ids[step], if kind == Strict { strict } else { url }, kind);
+                        live[step] = Some(kind);
                     }
-                    1 | 2 => {
-                        let id = if event == 1 { oldest } else { newest };
-                        assert_eq!(pages.allows(Some(&ids[id]), url), live[id]);
+                    Decide(id) => {
+                        let target = if live[id] == Some(Strict) {
+                            strict
+                        } else {
+                            url
+                        };
+                        assert_eq!(pages.allows(Some(&ids[id]), target), live[id].is_some());
                     }
-                    3 => assert!(!pages.allows(Some(&ids[5]), url)),
-                    4 => {
-                        assert_eq!(pages.committed_strict_url(Some(&ids[newest])), None);
-                        live.fill(false);
+                    Commit(id) => {
+                        let strict_url = pages.committed_strict_url(Some(&ids[id]));
+                        assert_eq!(
+                            strict_url.as_deref(),
+                            (live[id] == Some(Strict)).then_some(strict)
+                        );
+                        if live[id].is_some() {
+                            live[..=id].fill(None);
+                        }
                     }
-                    5 => {
+                    Stop => assert!(!stop_clears_pages),
+                    Terminate => {
                         pages.clear();
-                        live.fill(false);
+                        live.fill(None);
                     }
-                    _ => {
-                        pages.failed(&ids[oldest]);
-                        live[oldest] = false;
+                    Fail(id) => {
+                        pages.failed(&ids[id]);
+                        live[id] = None;
                     }
                 }
-                assert_eq!(pages.is_empty(), !live.contains(&true));
-                for (id, &expected) in live.iter().enumerate() {
-                    assert_eq!(pages.matches(Some(&ids[id]), url), expected);
+                assert_eq!(
+                    pages.is_empty(),
+                    live.iter().all(Option::is_none),
+                    "{sequence} {event:?}"
+                );
+                for (id, expected) in live.iter().enumerate() {
+                    assert_eq!(
+                        pages.matches(Some(&ids[id]), url),
+                        expected.is_some(),
+                        "{sequence} {event:?} {id}"
+                    );
                 }
             }
         }
 
+        let burst = [0u8; OWN_NAVIGATIONS_HELD * 2];
         let mut pages = PendingBlockPages::default();
-        pages.sent(&ids[0], url, BlockPage::RestrictedPort);
+        for (index, id) in burst.iter().enumerate() {
+            pages.sent(id, url, RestrictedPort);
+            for (sent, other) in burst[..=index].iter().enumerate() {
+                assert_eq!(
+                    pages.matches(Some(other), url),
+                    index - sent < OWN_NAVIGATIONS_HELD
+                );
+            }
+        }
+
+        let mut pages = PendingBlockPages::default();
+        pages.sent(&ids[0], url, RestrictedPort);
+        assert_eq!(pages.committed_strict_url(Some(&ids[5])), None);
+        assert_eq!(pages.committed_strict_url(None), None);
         assert!(pages.allows(None, url));
         assert!(!pages.allows(None, url));
-        pages.sent(&ids[1], "https://blocked.example/", BlockPage::Strict);
+        pages.sent(&ids[1], strict, Strict);
         assert!(!pages.allows(None, url));
-        assert!(pages.allows(Some(&ids[1]), "https://blocked.example/"));
+        assert!(pages.allows(Some(&ids[1]), strict));
         assert_eq!(
             pages.committed_strict_url(Some(&ids[1])).as_deref(),
-            Some("https://blocked.example/")
+            Some(strict)
         );
         assert!(pages.is_empty());
     }
