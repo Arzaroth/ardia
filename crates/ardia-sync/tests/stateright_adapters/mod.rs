@@ -460,7 +460,7 @@ impl Peer {
             );
             cx.view.refresh();
         }
-        pinned::prepare_scope(&cx, &profile(), &mut self.data);
+        pinned::prepare_scope(&cx, &profile(), &mut self.data, NOW);
         run(
             PROFILE,
             &mut self.data,

@@ -407,9 +407,9 @@ fn adopted_tabs(
     Some(next)
 }
 
-pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
+pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState, now: i64) {
     let mode = mode(cx, profile);
-    tab_lists::settle(cx, profile, state, mode == Mode::On);
+    tab_lists::settle(cx, profile, state, mode == Mode::On, now);
     let closed = closes(cx, profile);
     if mode != Mode::On && !closed.is_empty() {
         settle_closes(cx, profile, &closed);

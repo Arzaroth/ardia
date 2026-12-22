@@ -1,12 +1,12 @@
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ardia_state::sync::SyncDoc;
 use ardia_state::sync_engine::scope::ScopeState;
-use ardia_state::sync_engine::{IndexMap, IndexSet};
-use ardia_state::{BrowserState, ProfileId};
+use ardia_state::sync_engine::{IndexMap, IndexSet, hlc_wall};
+use ardia_state::{BrowserState, Millis, ProfileId};
+use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::adapters::CycleContext;
@@ -19,6 +19,7 @@ use crate::{AFTER_EDIT_MS, SyncEngine};
 pub const CLOSES: &str = "tabCloses";
 pub const CLEANED: &str = "tabsCleaned";
 pub const LISTS: [&str; 2] = [CLOSES, CLEANED];
+const UNDO_ELSEWHERE_MS: Millis = 24 * 60 * 60 * 1000;
 
 type Cleaned = IndexMap<String, IndexSet<String>>;
 
@@ -97,18 +98,20 @@ fn save_cleaned(doc: &mut SyncDoc, was: &Cleaned, now: &Cleaned) -> bool {
     true
 }
 
-pub fn note(doc: &mut SyncDoc, prev: &BrowserState, next: &BrowserState) -> bool {
-    if Arc::ptr_eq(&prev.closed, &next.closed) {
+pub fn note(doc: &Mutex<SyncDoc>, prev: &BrowserState, next: &BrowserState) -> bool {
+    let cleaned_up = newly_cleaned_up(prev, next);
+    let left_recently_cleaned = newly_cleaned_up(next, prev);
+    if cleaned_up.is_empty() && left_recently_cleaned.is_empty() {
         return false;
     }
-    let was = cleaned(doc);
+    let mut doc = doc.lock();
+    let was = cleaned(&doc);
     let mut now = was.clone();
-    for (profile, key) in newly_cleaned_up(prev, next) {
+    for (profile, key) in cleaned_up {
         if doc.profiles.contains_key(profile.as_str()) {
             now.entry(profile.to_string()).or_default().insert(key);
         }
     }
-    let left_recently_cleaned = newly_cleaned_up(next, prev);
     for (profile, key) in left_recently_cleaned {
         let Some(keys) = now.get_mut(profile.as_str()) else {
             continue;
@@ -118,17 +121,20 @@ pub fn note(doc: &mut SyncDoc, prev: &BrowserState, next: &BrowserState) -> bool
             keys.shift_remove(&key);
         }
     }
-    save_cleaned(doc, &was, &now)
+    save_cleaned(&mut doc, &was, &now)
 }
 
-fn really_closed(state: &ScopeState, key: &str) -> bool {
+fn really_closed(state: &ScopeState, key: &str, now: Millis) -> bool {
     let (Some(on), Some(tab)) = (
         state.records.get(OPEN_TABS_ON),
         state.records.get(&format!("{OPEN_TAB}{key}")),
     ) else {
         return false;
     };
-    tab.v.is_null() && open_tabs_on(Some(&on.v)) == Some(true) && tab.h > on.h
+    tab.v.is_null()
+        && open_tabs_on(Some(&on.v)) == Some(true)
+        && tab.h > on.h
+        && now - hlc_wall(&tab.h) >= UNDO_ELSEWHERE_MS
 }
 
 #[derive(Default)]
@@ -140,7 +146,13 @@ fn aged_out_unread(cx: &CycleContext, profile: &ProfileId) -> bool {
     read.0.insert(profile.clone())
 }
 
-pub fn settle(cx: &CycleContext, profile: &ProfileId, state: &ScopeState, tabs_sync: bool) {
+pub fn settle(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    state: &ScopeState,
+    tabs_sync: bool,
+    at: Millis,
+) {
     let reads_aged_out = aged_out_unread(cx, profile);
     let mut doc = cx.doc.lock();
     let s = cx.host.state();
@@ -165,7 +177,7 @@ pub fn settle(cx: &CycleContext, profile: &ProfileId, state: &ScopeState, tabs_s
             let may_have_a_record = tabs_sync
                 || !state.joined
                 || state.records.contains_key(&format!("{OPEN_TAB}{key}"));
-            may_have_a_record && !really_closed(state, key)
+            may_have_a_record && !really_closed(state, key, at)
         });
     }
     if !keys.is_empty() || was.contains_key(profile.as_str()) {
@@ -182,11 +194,7 @@ pub fn kept_away(cx: &CycleContext, profile: &ProfileId) -> HashSet<String> {
 
 impl SyncEngine {
     pub fn note_cleaned_tabs(&self, prev: &BrowserState, next: &BrowserState) {
-        let lists_unchanged = Arc::ptr_eq(&prev.closed, &next.closed);
-        if lists_unchanged || self.quitting.load(Ordering::Acquire) {
-            return;
-        }
-        if note(&mut self.doc.lock(), prev, next) {
+        if !self.quitting.load(Ordering::Acquire) && note(&self.doc, prev, next) {
             self.schedule(Duration::from_millis(AFTER_EDIT_MS));
         }
     }

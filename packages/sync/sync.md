@@ -557,7 +557,9 @@ It covers profiles that share another's data (tabs are each profile's own).
     the switch on; and at each sync from Recently Cleaned, with the entries that aged out while the session loaded
     (`ClosedLists::aged_out`, never saved). A clean-up asks for a sync within 3 seconds, as closing by hand does.
   - **Dropped** when the tab is open here again (at once on Undo), when its profile is gone, and when the tab was really
-    closed: its deletion is newer than an `otab:on` that says `on`. Switching All Open Tabs off deletes every record too,
+    closed: its deletion is a day old and newer than an `otab:on` that says `on`. The day leaves room for an Undo of
+    Clear, or for a later write from a computer that still uses the tab: both bring the record back under the same key,
+    and a computer that synced in between would open the tab. A deletion from a clock ahead waits longer. Switching All Open Tabs off deletes every record too,
     and those deletions must not count, or other computers' tabs would open here once it is back on. In doubt the key
     stays. While the switch is off, keys that have no record are dropped once the profile's data has been read.
   - **Kept** through a running cycle, the move out of `sync.json`, and turning sync off and on. An emptied list stays in
@@ -566,7 +568,11 @@ It covers profiles that share another's data (tabs are each profile's own).
     back once after a crash within seconds of a clean-up that also pushed it out of Recently Cleaned; if the version
     before this list had already dropped it but not reopened it; if it was cleaned while all of sync was off and has left
     Recently Cleaned; if the switch was off for more than 45 days; or if two computers switch All Open Tabs off and on
-    at the same moment. Another computer's own tab on the same page has its own key, so it still arrives.
+    at the same moment. An older version that runs in between doesn't know the list and can open cleaned tabs again.
+    Another computer's own tab on the same page has its own key, so it still arrives. Opening a cleaned page again here
+    joins the other computer's tab, as for any record waiting with the same address (`adopted_tabs`), so closing it by
+    hand closes it there too (tested). With a single computer the list only grows, as the live records behind it already
+    did; nothing deletes either yet.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
   a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
   sync with a window for the profile checks for live records that have no local tab and weren't closed here, and opens

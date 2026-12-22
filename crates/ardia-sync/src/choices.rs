@@ -257,11 +257,12 @@ fn write_unmigrated(
             crate::profile_sync::mark_open_tabs_synced(&mut doc, profile, *on);
         }
         SyncChoice::Stop => {
-            let off = ardia_state::sync::SyncDoc {
+            let mut off = ardia_state::sync::SyncDoc {
                 folder: doc.folder.take(),
                 types: std::mem::take(&mut doc.types),
                 ..ardia_state::sync::SyncDoc::default()
             };
+            super::tab_lists::carry(super::tab_lists::CLEANED, &doc, &mut off);
             return match super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, None) {
                 Ok(_) => Ok(Unmigrated::Saved),
                 Err(super::store::CommitError::Unsynced(problem)) => {

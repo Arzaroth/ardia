@@ -1941,7 +1941,7 @@ impl SyncEngine {
             let mut prepared = None;
             if !retire && let Some(state) = inner.scopes.get_mut(&scope) {
                 state.track_touched();
-                adapters::pinned::prepare_scope(&cx, &profile, state);
+                adapters::pinned::prepare_scope(&cx, &profile, state, now_ms());
                 prepared = Some(state.take_touched());
                 view.refresh();
             }

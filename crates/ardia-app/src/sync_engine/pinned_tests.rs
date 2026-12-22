@@ -144,7 +144,7 @@ impl Device {
     }
 
     fn sync(&mut self, folder: &Folder) {
-        pinned::prepare_scope(&self.cx, &profile(), &mut self.scope);
+        pinned::prepare_scope(&self.cx, &profile(), &mut self.scope, NOW);
         let mut adapters = pinned::adapters(&self.cx, &profile(), true);
         let at = || NOW;
         let args = SyncScopeArgs {
