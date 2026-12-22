@@ -67,11 +67,11 @@ int main() {
   base::TimeTicks::Advance(base::Seconds(1));
   full_work = 0;
   for (int i = 0; i < 50000; ++i) say(Level::kInfo, u"flood", &frame);
-  assert(full_work == 5000);
+  assert(full_work == 10000);
   say(Level::kError, u"the one that matters", &frame);
   base::ListValue seen = console(0);
   assert(Text(seen, seen.size() - 1) == "the one that matters");
-  assert(Text(seen, seen.size() - 2) == ardia::LeftOutConsoleText(45000));
+  assert(Text(seen, seen.size() - 2) == ardia::LeftOutConsoleText(40000));
   assert(console(0).size() == seen.size());
 
   base::TimeTicks::Advance(base::Seconds(1));
@@ -79,7 +79,7 @@ int main() {
   seen = console(0);
   assert(Text(seen, seen.size() - 1) == "back to normal");
 
-  for (int i = 0; i < 6000; ++i) say(Level::kInfo, u"a flood with nothing after it", &frame);
+  for (int i = 0; i < 11000; ++i) say(Level::kInfo, u"a flood with nothing after it", &frame);
   seen = console(0);
   assert(Text(seen, seen.size() - 1) == ardia::LeftOutConsoleText(1001));
 

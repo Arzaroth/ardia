@@ -142,7 +142,7 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
     the page logged during it without having turned on `Runtime` or `Log` first. Pass the reply's `next` as `after`
     and its `generation` as `generation`: when the tab's contents were replaced (a new ring) or the watermark is past
     the ring's end, the read starts over with `reset: true` instead of skipping entries. `withheld` counts entries
-    from frames the policy says DevTools may not inspect, which are never returned. After 5,000 warnings and errors in
+    from frames the policy says DevTools may not inspect, which are never returned. After 10,000 warnings and errors in
     one second the rest of that second is left out, and one warning entry says how many.
   - `Ardia.focusedFrameOrigin {expectedOrigin?}` → `{focused, origin, opaque, secure, frameId, documentId, mainFrame,
     precursorOrigin?, matches?}`: the focused frame's committed origin as the browser process knows it, never what the

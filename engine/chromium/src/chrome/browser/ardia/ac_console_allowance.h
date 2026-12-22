@@ -13,7 +13,7 @@ namespace ardia {
 
 class ConsoleAllowance {
  public:
-  static constexpr uint32_t kEachSecond = 5000;
+  static constexpr uint32_t kEachSecond = 10000;
 
   bool Take(base::TimeTicks now) {
     if (started_.is_null() || now - started_ >= base::Seconds(1)) {
