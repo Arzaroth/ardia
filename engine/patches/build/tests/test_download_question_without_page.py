@@ -34,6 +34,8 @@ SAME_AS_UPSTREAM = ('page still there', 'page still there, then cancelled by the
                     'page still there, quitting closes its window under the question',
                     'page still there, its window closes under the question and the download with it',
                     'page still there, its window closes under the question and quitting starts',
+                    'page gone, started by an agent', 'page still there, started by an agent',
+                    'page still there, started by an agent, its window closes under the question',
                     'page gone, private session ended', 'page gone, private session ended and another profile has a window')
 EXTENSION = ('extension without a page, another profile was used last',)
 
@@ -155,6 +157,20 @@ struct WebContents {
 };
 struct DownloadManager {};
 }
+namespace base {
+struct SupportsUserData {
+  struct Data {
+    virtual ~Data() = default;
+  };
+  std::vector<std::pair<const void*, std::unique_ptr<Data>>> kept;
+  void SetUserData(const void* key, std::unique_ptr<Data> data) { kept.emplace_back(key, std::move(data)); }
+  Data* GetUserData(const void* key) const {
+    for (const auto& [name, data] : kept)
+      if (name == key) return data.get();
+    return nullptr;
+  }
+};
+}
 struct Profile : content::BrowserContext {
   bool off_the_record = false;
   bool IsOffTheRecord() const { return off_the_record; }
@@ -162,7 +178,7 @@ struct Profile : content::BrowserContext {
 };
 namespace download {
 enum class DownloadSource { NAVIGATION, EXTENSION_API };
-struct DownloadItem {
+struct DownloadItem : base::SupportsUserData {
   struct Observer {
     virtual ~Observer() = default;
     virtual void OnDownloadDestroyed(DownloadItem*) {}
@@ -278,8 +294,10 @@ BrowserWindowInterface* GetLastActiveBrowserWindowInterfaceWithAnyProfile() {
   return browsers.empty() ? nullptr : browsers.front();
 }
 content::WebContents shown_page, hidden_page, unknown_page;
+content::WebContents* agent_page = nullptr;
 namespace ardiacore {
 bool IsAutomationWindow(const BrowserWindowInterface* browser) { return browser->agent; }
+bool InAutomationWindow(content::WebContents* contents) { return contents == agent_page; }
 std::optional<bool> ShownByHost(content::WebContents* contents) {
   if (contents == &unknown_page) return std::nullopt;
   return contents == &shown_page;
@@ -288,11 +306,14 @@ std::optional<bool> ShownByHost(content::WebContents* contents) {
 '''
 
 MAIN = r'''
+#ifdef HOOK
+void (*g_ardia_download_started)(download::DownloadItem*) = nullptr;
+#endif
 int main(int, char** argv) {
   const std::string scenario = argv[1];
   const auto has = [&](const char* text) { return scenario.find(text) != std::string::npos; };
-#if defined(HOOK) && !IS_MAC
-  ardia::InstallSaveQuestionWindows();
+#if defined(HOOK)
+  ardia::InstallSaveQuestion();
 #endif
   Profile mine, other;
   mine.off_the_record = has("private session");
@@ -326,6 +347,12 @@ int main(int, char** argv) {
   download::DownloadItem item;
   item.profile = &mine;
   item.page = has("page gone") || has("without a page, another") ? nullptr : &page;
+#ifdef HOOK
+  if (has("started by an agent")) agent_page = &page;
+  item.page = &page;
+  g_ardia_download_started(&item);
+  item.page = has("page gone") || has("without a page, another") ? nullptr : &page;
+#endif
   if (has("download destroyed")) page.on_leaving_full_screen = [&] { item.observer->OnDownloadDestroyed(&item); };
   if (has("extension")) item.source = download::DownloadSource::EXTENSION_API;
 
@@ -364,13 +391,14 @@ int main(int, char** argv) {
 '''
 
 NOT_ASKED = ('page keeps full screen', 'no dialog on this system', 'download destroyed while the page leaves full screen')
-ASKED_ONCE_THEN_GONE = ('page still there, quitting closes its window under the question',
+ASKED_ONCE_THEN_GONE = ('page still there, started by an agent, its window closes under the question',
+                        'page still there, quitting closes its window under the question',
                         'page still there, its window closes under the question and the download with it',
                         'page still there, its window closes under the question and quitting starts')
 
 
 def expected(scenario, system):
-    if scenario in NOT_ASKED or 'session ended' in scenario:
+    if scenario in NOT_ASKED or 'session ended' in scenario or scenario == 'page gone, started by an agent':
         return '0 question(s) on no window, 1 answer(s): cancelled'
     if scenario in ASKED_ONCE_THEN_GONE:
         return '1 question(s) on page, 1 answer(s): cancelled'
@@ -391,18 +419,23 @@ class DownloadQuestionWithoutPageTests(unittest.TestCase):
         self.assertIn(f'chromium {NAME}', SERIES.read_text().splitlines())
         self.assertIn(NAME, WINDOWS_ACCEPTED.read_text().splitlines())
 
-    def test_both_hosts_tell_which_windows_can_ask(self):
-        for host in ('engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc', 'scripts/windows/engine/src/ardia/win/main.cc'):
-            self.assertIn('  ardia::InstallSaveQuestionWindows();\n', (REPO / host).read_text(), host)
+    def test_every_host_installs_the_hooks_and_every_download_is_noted(self):
+        for host in ('engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc', 'scripts/windows/engine/src/ardia/win/main.cc',
+                     'engine/ardiacore/src/ardia/core/ardiacore_engine.mm'):
+            self.assertIn('  ardia::InstallSaveQuestion();\n', (REPO / host).read_text(), host)
         for listed in ('scripts/windows/engine/accepted-layer-sources.txt', 'engine/chromium/src/chrome/browser/ardia/BUILD.gn'):
             self.assertIn(HOOK.name, (REPO / listed).read_text(), listed)
+        self.assertIn(' void DownloadUIController::OnDownloadCreated(content::DownloadManager* manager,\n'
+                      '                                              download::DownloadItem* item) {\n+  if (g_ardia_download_started) {\n'
+                      '+    g_ardia_download_started(item);\n+  }\n', PATCH.read_text())
 
     def build(self, root, patched):
         tree = Path(root) / ('patched' if patched else 'upstream')
         shutil.copytree(FIXTURE, tree)
         sources = [tree / HEADER, tree / PICKER]
         if patched:
-            subprocess.run(['patch', '-p1', '--fuzz=0', '-s', '-i', str(PATCH)], cwd=tree, check=True)
+            picker = PATCH.read_text().split('--- a/' + PICKER)[1].split('--- a/chrome/browser/download/download_ui_controller.cc')[0]
+            subprocess.run(['patch', '-p1', '--fuzz=0', '-s'], cwd=tree, check=True, text=True, input='--- a/' + PICKER + picker)
             sources.append(HOOK)
         code = '\n'.join(re.sub(r'^#include .*$', '', source.read_text(), flags=re.M) for source in sources)
         (tree / 'main.cc').write_text(STUBS + code + MAIN)

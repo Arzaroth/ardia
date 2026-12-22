@@ -1,6 +1,7 @@
 A download whose page closed while it waited its turn still asks where to save. Chromium cancelled it and deleted
 the finished file. On the Mac it asks on no window. On Linux and Windows it asks on the last used window of its own
-profile that shows a page, never an agent's, and asks again when that window closes under the question (#14060).
+profile that shows a page, never an agent's, and asks again when that window closes under the question. A download
+that an agent's window started is still cancelled, so it never asks the person (#14060).
 --- a/chrome/browser/download/download_file_picker.cc
 +++ b/chrome/browser/download/download_file_picker.cc
 @@ -9,7 +9,9 @@
@@ -24,10 +25,11 @@ profile that shows a page, never an agent's, and asks again when that window clo
  
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
  #include "ui/aura/window.h"
-@@ -33,6 +33,47 @@
+@@ -33,6 +33,48 @@
  using content::WebContents;
  using download::DownloadItem;
  
++bool (*g_ardia_download_from_agent)(DownloadItem*) = nullptr;
 +bool (*g_ardia_window_shows_question)(BrowserWindowInterface*) = nullptr;
 +
 +namespace {
@@ -72,7 +74,7 @@ profile that shows a page, never an agent's, and asks again when that window clo
  DownloadFilePicker::DownloadFilePicker(download::DownloadItem* item,
                                         const base::FilePath& suggested_path,
                                         ConfirmationCallback callback)
-@@ -57,11 +98,10 @@
+@@ -57,11 +99,12 @@
        download_item_
            ? content::DownloadItemUtils::GetWebContents(download_item_)
            : nullptr;
@@ -82,12 +84,14 @@ profile that shows a page, never an agent's, and asks again when that window clo
 -           download::DownloadSource::EXTENSION_API &&
 -       (!web_contents || !web_contents->GetNativeView()))) {
 +      (!web_contents &&
-+       PrivateSessionEnded(
-+           content::DownloadItemUtils::GetBrowserContext(download_item_)))) {
++       ((g_ardia_download_from_agent &&
++         g_ardia_download_from_agent(download_item_)) ||
++        PrivateSessionEnded(
++            content::DownloadItemUtils::GetBrowserContext(download_item_))))) {
      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
          FROM_HERE, base::BindOnce(&DownloadFilePicker::FileSelectionCanceled,
                                    base::Unretained(this)));
-@@ -92,8 +132,9 @@
+@@ -92,8 +135,9 @@
    file_type_info.allowed_paths =
        ui::SelectFileDialog::FileTypeInfo::NATIVE_PATH;
    gfx::NativeWindow owning_window =
@@ -99,7 +103,7 @@ profile that shows a page, never an agent's, and asks again when that window clo
  
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
    // On Aura (Linux/Win), an offscreen extension WebContents has a non-null
-@@ -109,13 +150,16 @@
+@@ -109,13 +153,16 @@
    // extension background service worker) or with a hostless Aura window, fall
    // back to the last active browser window.
    if (!owning_window) {
@@ -121,7 +125,7 @@ profile that shows a page, never an agent's, and asks again when that window clo
  
    GURL caller = download::BaseFile::GetEffectiveAuthorityURL(
        download_item_->GetURL(), download_item_->GetReferrerUrl(),
-@@ -155,12 +199,40 @@
+@@ -155,12 +202,40 @@
  }
  
  void DownloadFilePicker::FileSelectionCanceled() {
@@ -196,3 +200,19 @@ profile that shows a page, never an agent's, and asks again when that window clo
  };
  
  #endif  // CHROME_BROWSER_DOWNLOAD_DOWNLOAD_FILE_PICKER_H_
+--- a/chrome/browser/download/download_ui_controller.cc
++++ b/chrome/browser/download/download_ui_controller.cc
+@@ -191,8 +191,13 @@
+   delegate_->OnButtonClicked();
+ }
+ 
++void (*g_ardia_download_started)(download::DownloadItem*) = nullptr;
++
+ void DownloadUIController::OnDownloadCreated(content::DownloadManager* manager,
+                                              download::DownloadItem* item) {
++  if (g_ardia_download_started) {
++    g_ardia_download_started(item);
++  }
+   // Record the security level of the page triggering the download. Only record
+   // when the download occurs in the WebContents that initiated the download
+   // (e.g., not downloads in new tabs or windows, which have a different

@@ -5,7 +5,7 @@
 
 namespace ardia {
 
-void InstallSaveQuestionWindows();
+void InstallSaveQuestion();
 
 }
 

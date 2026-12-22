@@ -9121,7 +9121,7 @@ void StartLinuxHost() {
   ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   ardia::desktop::Platform().InstallReauth();
   ardia::InstallCliTabInterceptors();
-  ardia::InstallSaveQuestionWindows();
+  ardia::InstallSaveQuestion();
   ardiacore::InstallLinuxAgentPermissionPrompts();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
