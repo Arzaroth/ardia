@@ -10,7 +10,7 @@ use gpui::{
     WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
     px,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_wgpu::{CompositorGpuHint, DeviceRecovery, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 use collections::FxHashSet;
 use gpui_util::{ResultExt, maybe};
@@ -1620,15 +1620,11 @@ impl X11Window {
                 window_id: self.0.x_window,
                 visual_id: inner.visual_id,
             };
-            match renderer.recover(&raw_window) {
-                Ok(()) => {}
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
-            }
-
             inner.redraw_requested = true;
-            self.0.frame_demand.request();
+            match renderer.recover(&raw_window) {
+                DeviceRecovery::Recovered => self.0.frame_demand.request(),
+                DeviceRecovery::RetryIn(wait) => self.0.frame_demand.request_after(wait),
+            }
             return false;
         }
 
@@ -2111,6 +2107,10 @@ impl PlatformWindow for X11Window {
         self.0.native_views.attach(id, view)
     }
 
+    fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.0.native_views.leave_keys_to_pointer(leaves);
+    }
+
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
         self.0.native_views.set_focused(id);
     }
@@ -2138,12 +2138,13 @@ impl PlatformWindow for X11Window {
         self.0.native_views.set_input(steps);
     }
 
-    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) -> bool {
         let full_scene = scene.scene();
-        crate::fast::composition::x11::draw_composed(self, scene);
+        let submitted = crate::fast::composition::x11::draw_composed(self, scene);
         self.0
             .native_views
             .scene_drawn(full_scene, self.scale_factor());
+        submitted
     }
 
     fn set_native_view_corner_radius(&self, id: gpui::NativeViewId, radii: gpui::Corners<Pixels>) {

@@ -178,8 +178,13 @@ MACOS_LIBTEST_WEIGHTS = (
 LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
+WINDOWS_SINGLETON_WEIGHTS = {
+    "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
+    "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 120,
+}
 LIBTEST_SINGLETON_WEIGHTS = (
     ("stateright_adapters::model::pinned_peers", 2000),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 1550),
     (CONTROL_WRITE_ORDERINGS, 1420),
     ("race_lab::cold_init::class3_sync_cold_init", 1320),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1150),
@@ -189,10 +194,10 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("store::writer_tests::stateright_store::stateright_store", 960),
     ("tests::peek_glass::command_t_on_a_new_tab_page_", 930),
     ("groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks", 870),
-    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 740),
     ("tests::peek_glass::chip_glass_and_its_shadow_cut_out_", 680),
     ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 650),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip", 630),
+    ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 600),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_settles_from_below", 580),
     ("tests::top_apps_scale::top_apps_keep_their_columns_on_1x_and_3x_displays", 540),
     ("gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation", 520),
@@ -206,7 +211,6 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("tests::profile_swipe_backdrop::raster_top_strip_light_colour", 410),
     ("stateright_sync", 410),
     ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 410),
-    ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 400),
     ("tests::motion_check::folds_keep_drawing_when_only_their_own_frame_requests_drive_them", 390),
     ("shutdown_exit::a_", 350),
     ("shutdown_exit::stalled_sync_", 350),
@@ -1521,7 +1525,7 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     label = f"harness {selector or exe.name}"
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
-        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24", *command]
+        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24 -noreset", *command]
     if not capture_output:
         print("+", *command, flush=True)
     returncode, output = run_logged(
@@ -2466,14 +2470,20 @@ def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages
         expected |= {f"{pkg}/{target}/{name}" for name in names}
         race = [name for name in names if pkg == "ardia-app" and "lib" in kinds and name.startswith(WINDOWS_RACE_LAB_PREFIX)]
         racing = set(race)
-        singletons = [name for name in names if name not in racing and is_singleton_libtest(name)]
+        singletons = [
+            name for name in names
+            if name not in racing and (is_singleton_libtest(name) or name in WINDOWS_SINGLETON_WEIGHTS)
+        ]
         isolated = racing | set(singletons)
         rest = [name for name in names if name not in isolated]
         jobs += [
             LibtestJob(pkg, target, exe, manifest_dir, chunk, race=True, weight=WINDOWS_RACE_WEIGHTS.get(chunk[0]))
             for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
         ]
-        jobs += [LibtestJob(pkg, target, exe, manifest_dir, [name]) for name in singletons]
+        jobs += [
+            LibtestJob(pkg, target, exe, manifest_dir, [name], weight=WINDOWS_SINGLETON_WEIGHTS.get(name))
+            for name in singletons
+        ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
     if not expected and (not focused or "gpui_windows" in allowed):
         raise ValueError(

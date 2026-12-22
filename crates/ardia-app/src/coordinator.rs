@@ -38,7 +38,7 @@ mod profile_waits;
 use crate::platform::coordinator_platform as platform;
 mod pump;
 mod queued_records;
-mod quit;
+pub(crate) mod quit;
 mod spare_renderer;
 mod top_app;
 mod ui_host;
@@ -162,6 +162,7 @@ pub struct AppCoordinator {
     pub(crate) capture_possible: AtomicBool,
     pub(crate) platform: platform::State,
     effects: Mutex<Vec<ShellEffect>>,
+    pub(crate) waited_for_session_end: Mutex<std::time::Duration>,
     pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
@@ -292,6 +293,7 @@ impl AppCoordinator {
             capture_possible: AtomicBool::new(false),
             platform: platform::State::default(),
             effects: Mutex::new(Vec::new()),
+            waited_for_session_end: Mutex::default(),
             key_history: Mutex::default(),
             jobs: Mutex::new(VecDeque::new()),
             feed,

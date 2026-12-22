@@ -120,7 +120,7 @@ impl AppCoordinator {
         Ok(Action::Navigate { tab, input: home })
     }
 
-    pub(crate) fn load_into_tab(&self, tab: &TabId, url: &str) -> bool {
+    fn load_into_tab(&self, tab: &TabId, url: &str) -> bool {
         if url.is_empty() {
             return true;
         }

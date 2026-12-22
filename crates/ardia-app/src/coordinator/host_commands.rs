@@ -76,7 +76,7 @@ impl AppCoordinator {
                 if self.internal_page_of(&tab).is_some() || self.webkit_stop(&tab) {
                     return;
                 }
-                self.note_stopped_load(&tab);
+                self.remember_first_load(&tab);
                 self.with_engine_tab(&tab, "stop", |engine, id| engine.stop(id));
             }
             HostCommand::RecoverCrashedPage(tab) => self.reload(tab, false),
@@ -453,11 +453,10 @@ impl AppCoordinator {
             log::debug!("{tab} has no page yet to reload");
             return;
         };
-        if self.loads_asked_address_again(&tab) {
-            self.reload_accepted(&tab);
-            return;
-        }
-        let result = if ignore_cache {
+        self.remember_first_load(&tab);
+        let result = if let Some(address) = self.stopped_load_to_retry(&tab, engine_tab) {
+            engine.load_url(engine_tab, &address, true)
+        } else if ignore_cache {
             engine.reload_ignoring_cache(engine_tab)
         } else {
             engine.reload(engine_tab)
@@ -511,7 +510,7 @@ impl AppCoordinator {
         } else if query.is_empty() {
             self.with_engine_tab(&tab, "stop finding", |engine, id| engine.stop_finding(id));
         } else {
-            self.with_engine_tab(&tab, "find", |engine, id| engine.find(id, &query, forward));
+            self.find_after_keeping_the_field(tab, query, forward);
         }
     }
 
@@ -519,10 +518,11 @@ impl AppCoordinator {
         if !self.webkit_stop_finding(&tab) {
             self.with_engine_tab(&tab, "stop finding", |engine, id| engine.stop_finding(id));
         }
-        self.dispatch(Action::SetFind {
+        let stopped = Action::SetFind {
             tab,
             find: FindState::default(),
-        });
+        };
+        super::new_tab::dispatch(self, stopped);
     }
 
     fn enter_pip(&self, tab: TabId) {

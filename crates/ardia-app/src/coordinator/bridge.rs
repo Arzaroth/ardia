@@ -130,7 +130,7 @@ pub(crate) struct EngineTabState {
     pub theme_stale: bool,
     pub home: super::TabHomeState,
     pub first_page: FirstPage,
-    pub first_load: crate::first_load::FirstLoad,
+    pub opened_here: Option<crate::stopped_loads::OpenedHere>,
 }
 
 #[derive(Default)]
@@ -148,6 +148,7 @@ pub(crate) struct TabRuntime {
     pub action_states: Option<Arc<crate::extensions::TabActions>>,
     pub media_access: Option<ardia_engine::MediaAccess>,
     pub replace_note: Option<ardia_ui::host::ReplaceNote>,
+    pub find_field: crate::find_replace::FindField,
     link_peek: Option<std::time::Instant>,
 }
 
@@ -283,6 +284,8 @@ pub struct Bridge {
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
     pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
     pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) little_downloads:
+        HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
@@ -400,6 +403,7 @@ pub struct Bridge {
     #[cfg(test)]
     pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub import_asked: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub import_browser_scans: u64,
     pub sync_status: SyncStatus,

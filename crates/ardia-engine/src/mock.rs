@@ -9,7 +9,6 @@ mod extension_tabs;
 pub mod navigation;
 mod page_chrome;
 mod services;
-mod slow_loads;
 
 use crate::BrowserEngine;
 use crate::commands::*;
@@ -294,7 +293,9 @@ impl MockState {
         if foreground {
             out.push(EngineEvent::TabActivated { window, tab: id });
         }
-        self.open_page(id, url, out);
+        if !url.is_empty() {
+            self.finish_load(id, out);
+        }
         id
     }
 
@@ -620,6 +621,20 @@ impl MockBrowserEngine {
             .windows
             .get(&window)
             .is_some_and(|w| w.pinned.contains(&tab))
+    }
+
+    pub fn replace_target(&self, tab: EngineTabId) {
+        if let Some(t) = self.state.lock().tabs.get_mut(&tab) {
+            t.target += 1;
+        }
+    }
+
+    pub fn set_awaiting_first_document(&self, tab: EngineTabId, awaiting: bool) {
+        if let Some(t) = self.state.lock().tabs.get_mut(&tab) {
+            t.info.loading = awaiting;
+            t.info.committed_initial = awaiting;
+            t.info.initial_document_accessed = false;
+        }
     }
 
     pub fn cli_holds(&self) -> Vec<CliHold> {
@@ -1750,7 +1765,9 @@ impl BrowserEngine for MockBrowserEngine {
                 .collect();
             entry.index = entry.history.len().saturating_sub(1);
             state.note_request(profile, &last);
-            state.restore_page(tab, &last, &mut events);
+            if !last.is_empty() {
+                state.finish_load(tab, &mut events);
+            }
             tab
         };
         self.publish_all(events);
@@ -1963,7 +1980,6 @@ impl BrowserEngine for MockBrowserEngine {
                 return Err(EngineError::failed("that tab is still opening"));
             }
             match &command {
-                _ if state.takes_slow_load(tab, &command, &mut events) => {}
                 TabCommand::LoadUrl { url, .. } => {
                     let entry = state.tab(tab)?;
                     let keep = if entry.history.is_empty() {
@@ -3075,6 +3091,33 @@ mod tests {
             block_on(engine.call_service("ac_passwords_reveal", "", "{}")),
             Err(EngineError::BadArgument(_))
         ));
+    }
+
+    #[test]
+    fn an_edited_password_is_sent_under_the_name_the_engine_reads() {
+        let engine = MockBrowserEngine::started();
+        engine.set_service_handler("ac_passwords_update", |_, args| Ok(json!({ "sent": args })));
+        let edit = |new_username: Option<&str>| {
+            let services = engine.services("/mock/Default");
+            let password = zeroize::Zeroizing::new("new".to_owned());
+            let reply = services
+                .passwords()
+                .update("https://a", "me", new_username, password);
+            block_on(reply).unwrap().expose()["sent"].clone()
+        };
+        assert_eq!(
+            edit(None),
+            json!({ "origin": "https://a", "username": "me", "newPassword": "new" })
+        );
+        assert_eq!(
+            edit(Some("you")),
+            json!({
+                "origin": "https://a",
+                "username": "me",
+                "newUsername": "you",
+                "newPassword": "new"
+            })
+        );
     }
 
     #[test]

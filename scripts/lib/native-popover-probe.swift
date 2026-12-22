@@ -59,7 +59,10 @@ struct NativePopoverProbe {
       rows: [SiteRow(id: "camera", symbol: "video", title: "Camera", value: "Ask", on: false, clickable: true)],
       chip: SiteChip(id: "info", symbol: "lock", title: "Secure", tone: "normal"), more: "more")
     var actions: [String] = []
-    let panel = SitePanel(body: body, press: { actions.append($0) }, secondary: { actions.append($0) }, style: style)
+    let panel = SitePanel(
+      body: body, press: { actions.append($0) },
+      pressExtension: { id, _ in actions.append(id) },
+      secondary: { actions.append($0) }, style: style)
     let controller = panel.makeController(glass: false)
     let root = controller.view
     root.layoutSubtreeIfNeeded()
@@ -394,9 +397,9 @@ struct NativePopoverProbe {
         {"kind":"\(kind)","body":\(body),"anchor":[10,\(y),30,30],"edge":"above","dark":false,"glass":false}
         """
       }
-      func show() {
+      func show(from window: NSWindow? = nil) {
         app.events = []
-        app.selected = app.anchor
+        app.selected = window ?? app.anchor
         ardiaPopoverShow(payload(y: 530), context, nil) { context, text in
           let app = Unmanaged<PopoverTestApp>.fromOpaque(context!).takeUnretainedValue()
           app.events.append(String(cString: text!))
@@ -421,6 +424,17 @@ struct NativePopoverProbe {
       NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: app)
       precondition(app.events == ["closed"], "\(kind) must close on deactivation")
       precondition(app.anchor.keyRequests == 0, "\(kind) must not take focus back from another window")
+
+      let dialog = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 370, height: 182),
+        styleMask: [.titled], backing: .buffered, defer: false)
+      dialog.isReleasedWhenClosed = false
+      app.anchor.beginSheet(dialog)
+      for window in [app.anchor, dialog] {
+        show(from: window)
+        precondition(app.events == ["closed"], "\(kind) must not cover a dialog")
+      }
+      app.anchor.endSheet(dialog)
       app.anchor.orderOut(nil)
     }
   }
