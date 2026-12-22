@@ -80,8 +80,16 @@ struct Reason {
 const std::vector<Reason> kReasons = {
     {"a page that came from sending a form", 100,
      [](World& w, bool on) { w.entry.post = on; }},
-    {"a page that warns before leaving", 101,
-     [](World& w, bool on) { w.contents.before_unload = on; }},
+    {"a used page that warns before leaving", 101,
+     [](World& w, bool on) {
+       w.main_node.used = true;
+       w.contents.before_unload = on;
+     }},
+    {"a page that warns before leaving, used in an embedded page", 101,
+     [](World& w, bool on) {
+       w.contents.before_unload = true;
+       w.embedded_node.used = on;
+     }},
     {"a running download", 102,
      [](World& w, bool on) {
        w.item.state = on ? download::DownloadItem::IN_PROGRESS
@@ -131,6 +139,27 @@ void NoSoftKeepLetsAnUnusedTabSleepPastAReason() {
   }
 }
 
+void ALeaveWarningNobodyCouldHaveNeededLetsTheTabSleep() {
+  World untouched;
+  untouched.contents.before_unload = true;
+  assert(AskIfHidden(untouched).empty());
+  World used;
+  used.main_node.used = true;
+  assert(AskIfHidden(used).empty());
+}
+
+void ALeaveWarningKeepsTheTabWhenItsUseIsUnknown() {
+  World world;
+  world.contents.before_unload = true;
+  PerformanceManager::available = false;
+  assert(ardiacore::LinuxTabKeptAwakeCodesNow(&world.contents) ==
+         std::vector<int>{101});
+  PerformanceManager::available = true;
+  PerformanceManager::page = nullptr;
+  assert(ardiacore::LinuxTabKeptAwakeCodesNow(&world.contents) ==
+         std::vector<int>{101});
+}
+
 void AnotherTabsDownloadKeepsNothing() {
   World world;
   content::WebContents other;
@@ -161,6 +190,8 @@ void APageWithoutAnythingToAskIsNeverKept() {
 int main() {
   EachReasonKeepsTheTabAwakeUntilItEnds();
   NoSoftKeepLetsAnUnusedTabSleepPastAReason();
+  ALeaveWarningNobodyCouldHaveNeededLetsTheTabSleep();
+  ALeaveWarningKeepsTheTabWhenItsUseIsUnknown();
   AnotherTabsDownloadKeepsNothing();
   APageWithoutAnythingToAskIsNeverKept();
   std::puts("kept awake scenarios passed");
