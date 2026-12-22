@@ -1,5 +1,3 @@
-use ardia_mobile_store::{SettingKey, SettingValue};
-
 use super::*;
 use crate::Core;
 use crate::tests::config;
@@ -50,7 +48,7 @@ async fn a_reload_holds_the_engines_before_it_reads_which_one_is_chosen() {
     let inner = &core.inner;
     std::thread::scope(|scope| {
         let choosing = inner.store.update_setting(SettingKey::SearchEngine, |_| {
-            scope.spawn(|| inner.reload_engines().unwrap());
+            scope.spawn(|| inner.reload_engines());
             let give_up = Instant::now() + std::time::Duration::from_secs(10);
             while inner.omnibox.config.try_read().is_some() {
                 assert!(Instant::now() < give_up, "the reload read the choice first");

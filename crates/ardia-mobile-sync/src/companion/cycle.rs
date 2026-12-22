@@ -7,9 +7,10 @@ use super::view::{View, build_view, default_profile_id, live_profiles, visible};
 use crate::clock;
 use crate::host::{ChainStatus, Host};
 use crate::js;
-use ardia_sync_merge::{IndexMap, IndexSet, Millis};
+use ardia_sync_merge::{IndexMap, IndexSet, Millis, js_json};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -277,7 +278,7 @@ impl Companion {
             && let Some(c) = self.state()
         {
             let view = build_view(&c.scopes, &c.device);
-            if self.view_is_new(&view) {
+            if self.view_is_new(js_json(&serde_json::to_value(&view).unwrap_or(Value::Null))) {
                 out.view = Some(view);
             }
         }
@@ -287,7 +288,7 @@ impl Companion {
     pub fn view(&mut self) -> Result<View, CompanionError> {
         let c = self.state().ok_or(CompanionError::NotLoaded)?;
         let view = build_view(&c.scopes, &c.device);
-        self.view_is_new(&view);
+        self.view_is_new(js_json(&serde_json::to_value(&view).unwrap_or(Value::Null)));
         Ok(view)
     }
 }
