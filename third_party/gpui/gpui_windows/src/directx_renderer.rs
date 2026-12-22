@@ -257,11 +257,35 @@ impl DirectXRenderer {
             log::info!("Direct Composition is disabled.");
         }
 
+        let mut renderer = Self::detached(hwnd, directx_devices, disable_direct_composition)?;
+        let devices = renderer.devices.as_ref().context("devices missing")?;
+        crate::fast::dynamic_textures::init(&devices.device, &devices.device_context);
+        if !disable_direct_composition {
+            let resources = renderer.resources.as_ref().context("resources missing")?;
+            let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
+                .context("Creating DirectComposition")?;
+            composition
+                .set_swap_chain(&resources.swap_chain)
+                .context("Setting swap chain for DirectComposition")?;
+            renderer.direct_composition = Some(composition);
+        }
+        Ok(renderer)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn without_window(directx_devices: &DirectXDevices) -> Result<Self> {
+        Self::detached(HWND::default(), directx_devices, false)
+    }
+
+    fn detached(
+        hwnd: HWND,
+        directx_devices: &DirectXDevices,
+        disable_direct_composition: bool,
+    ) -> Result<Self> {
         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
             .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
         crate::fast::atlas_pool::connect(&directx_devices.fast_idle_flush, &atlas);
-        crate::fast::dynamic_textures::init(&devices.device, &devices.device_context);
 
         let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
             .context("Creating DirectX resources")?;
@@ -272,17 +296,6 @@ impl DirectXRenderer {
         let fast_frame = crate::fast::frame::FrameState::for_adapter(&atlas, &devices.adapter);
         let fast_partial = crate::fast::partial::Partial::for_adapter(&devices.adapter);
 
-        let direct_composition = if disable_direct_composition {
-            None
-        } else {
-            let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
-                .context("Creating DirectComposition")?;
-            composition
-                .set_swap_chain(&resources.swap_chain)
-                .context("Setting swap chain for DirectComposition")?;
-            Some(composition)
-        };
-
         Ok(DirectXRenderer {
             hwnd,
             atlas,
@@ -290,7 +303,7 @@ impl DirectXRenderer {
             resources: Some(resources),
             globals,
             pipelines,
-            direct_composition,
+            direct_composition: None,
             disable_direct_composition,
             font_info: Self::get_font_info(),
             pending_backdrop: None,
@@ -662,7 +675,7 @@ impl DirectXRenderer {
     /// goes through MetalRenderer; this is the Windows analogue). Draws into
     /// the existing render target, copies it into a `D3D11_USAGE_STAGING`
     /// texture, maps it, and converts BGRA to RGBA.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn render_to_image(
         &mut self,
         scene: &Scene,
@@ -1139,6 +1152,10 @@ impl DirectXRenderer {
     }
 
     pub(crate) fn get_font_info() -> &'static FontInfo {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(pinned) = crate::fast::headless::pinned_font_info() {
+            return pinned;
+        }
         static CACHED_FONT_INFO: OnceLock<FontInfo> = OnceLock::new();
         CACHED_FONT_INFO.get_or_init(|| unsafe {
             let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();

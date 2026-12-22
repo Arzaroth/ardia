@@ -177,7 +177,18 @@ pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::Platfo
             .map(|renderer| Some(Box::new(renderer) as Box<dyn gpui::PlatformHeadlessRenderer>))
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(all(target_os = "windows", feature = "test-support"))]
+    {
+        Ok(Some(
+            Box::new(gpui_windows::DirectXHeadlessRenderer::new()?),
+        ))
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        all(target_os = "windows", feature = "test-support")
+    )))]
     {
         Ok(None)
     }

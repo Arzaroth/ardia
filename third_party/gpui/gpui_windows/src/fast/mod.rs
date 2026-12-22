@@ -22,6 +22,8 @@ pub(crate) mod font_fallback;
 pub(crate) mod frame;
 pub(crate) mod frame_schedule;
 pub(crate) mod globals;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod headless;
 pub(crate) mod initial_placement;
 pub(crate) mod layers;
 #[cfg(test)]
