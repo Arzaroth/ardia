@@ -375,7 +375,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn say_the_file_picker_failed(&self, window: Option<&WindowId>, problem: &str) {
-        log::error!("the picker for files to open {problem}");
+        log::error!("the picker for files to open failed: {problem}");
         if let Some(window) = window {
             self.notify_toast(
                 window,
@@ -507,8 +507,8 @@ pub(crate) mod tests {
     #[test]
     fn a_file_picker_that_fails_says_so_in_the_window_that_asked() {
         let (app, window, _) = save_test_app("picker-failed");
-        app.say_the_file_picker_failed(Some(&window), "failed: no file chooser");
-        app.say_the_file_picker_failed(Some(&WindowId::new("gone")), "failed: closed");
+        app.say_the_file_picker_failed(Some(&window), "no file chooser");
+        app.say_the_file_picker_failed(Some(&WindowId::new("gone")), "closed");
         let state = app.store().snapshot();
         let toasts: Vec<_> = state
             .windows
@@ -520,7 +520,7 @@ pub(crate) mod tests {
             toasts,
             [(
                 ToastKind::Error,
-                "Couldn't open the file picker\nfailed: no file chooser"
+                "Couldn't open the file picker\nno file chooser"
             )]
         );
     }

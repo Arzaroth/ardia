@@ -7,7 +7,7 @@ pub async fn chosen_path<E: Display>(
     picker: &str,
 ) -> Option<PathBuf> {
     single_path(answer.await).unwrap_or_else(|problem| {
-        log::error!("the {picker} picker {problem}");
+        log::error!("the {picker} picker failed: {problem}");
         None
     })
 }
@@ -33,10 +33,13 @@ pub async fn picked_new_path<E: Display>(
 fn new_path<E: Display>(
     answer: Result<anyhow::Result<Option<PathBuf>>, E>,
 ) -> Result<Option<PathBuf>, String> {
+    answered(answer)
+}
+
+fn answered<T, E: Display>(answer: Result<anyhow::Result<T>, E>) -> Result<T, String> {
     match answer {
-        Ok(Ok(path)) => Ok(path),
-        Ok(Err(error)) => Err(format!("failed: {error:#}")),
-        Err(error) => Err(format!("closed without an answer: {error}")),
+        Ok(picked) => picked.map_err(|error| format!("{error:#}")),
+        Err(error) => Err(format!("the picker closed without an answer: {error}")),
     }
 }
 
@@ -46,18 +49,17 @@ fn single_path<E: Display>(
     match <[PathBuf; 1]>::try_from(all_paths(answer)?) {
         Ok([path]) => Ok(Some(path)),
         Err(paths) if paths.is_empty() => Ok(None),
-        Err(paths) => Err(format!("returned {} paths instead of one", paths.len())),
+        Err(paths) => Err(format!(
+            "the picker returned {} paths instead of one",
+            paths.len()
+        )),
     }
 }
 
 fn all_paths<E: Display>(
     answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, E>,
 ) -> Result<Vec<PathBuf>, String> {
-    match answer {
-        Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
-        Ok(Err(error)) => Err(format!("failed: {error:#}")),
-        Err(error) => Err(format!("closed without an answer: {error}")),
-    }
+    Ok(answered(answer)?.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -92,7 +94,7 @@ mod tests {
         ])));
         assert_eq!(
             single_path(answer),
-            Err("returned 2 paths instead of one".to_owned())
+            Err("the picker returned 2 paths instead of one".to_owned())
         );
         let answer: Answer = Ok(Ok(Some(vec![
             PathBuf::from("bookmarks.html"),
@@ -108,7 +110,7 @@ mod tests {
         assert_eq!(all_paths::<&str>(Ok(Ok(None))), Ok(Vec::new()));
         assert_eq!(
             all_paths::<&str>(Err("canceled")),
-            Err("closed without an answer: canceled".to_owned())
+            Err("the picker closed without an answer: canceled".to_owned())
         );
     }
 
@@ -123,11 +125,11 @@ mod tests {
         assert_eq!(new_path::<&str>(Ok(Ok(None))), Ok(None));
         assert_eq!(
             new_path::<&str>(Ok(Err(anyhow::anyhow!("Show failed")))),
-            Err("failed: Show failed".to_owned())
+            Err("Show failed".to_owned())
         );
         assert_eq!(
             new_path::<&str>(Err("canceled")),
-            Err("closed without an answer: canceled".to_owned())
+            Err("the picker closed without an answer: canceled".to_owned())
         );
     }
 
@@ -135,11 +137,11 @@ mod tests {
     fn failed_and_dropped_pickers_choose_nothing_and_are_logged() {
         assert_eq!(
             single_path::<&str>(Ok(Err(anyhow::anyhow!("Show failed")))),
-            Err("failed: Show failed".to_owned())
+            Err("Show failed".to_owned())
         );
         assert_eq!(
             single_path(Err("canceled")),
-            Err("closed without an answer: canceled".to_owned())
+            Err("the picker closed without an answer: canceled".to_owned())
         );
         assert_eq!(chosen(Err("canceled")), None);
     }

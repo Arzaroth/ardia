@@ -118,7 +118,7 @@ impl Shell {
                         .spawn_under(crate::counted::token(), async move {
                             let picked = picked.await;
                             if let Err(problem) = &picked {
-                                log::error!("the {picker} picker {problem}");
+                                log::error!("the {picker} picker failed: {problem}");
                             }
                             coordinator.answer_path_picker(id, picked);
                         });

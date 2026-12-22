@@ -57,8 +57,7 @@ pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
 pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-const FILE_PICKER_PORTAL_MISSING: &str =
-    "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+const FILE_PICKER_PORTAL_MISSING: &str = "Your system has no file picker for apps. Install xdg-desktop-portal and the version for your desktop, then try again.";
 
 #[derive(Default)]
 pub(crate) struct PlatformHandlers {
