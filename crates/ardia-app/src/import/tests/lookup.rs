@@ -6,21 +6,29 @@ use ardia_ui::UiHost as _;
 use ardia_ui::host_data::{HostTopics, ImportBrowser, UnreadReason};
 use parking_lot::Mutex;
 
-use super::super::lookup::{Look, Waits, refresh_with};
+use super::super::lookup::{Heard, Look, Waits, refresh_with};
 use super::*;
 
-const SOON: Waits = Waits {
-    together: Duration::from_millis(30),
-    answer: Duration::from_millis(120),
-};
-const PATIENT: Waits = Waits {
-    together: Duration::from_secs(60),
-    answer: Duration::from_secs(120),
-};
-const NEVER_LATE: Waits = Waits {
-    together: Duration::from_millis(30),
-    answer: Duration::from_secs(120),
-};
+#[derive(Clone, Default)]
+struct HandClock(Arc<Mutex<Vec<Sender<Heard>>>>);
+
+impl HandClock {
+    fn waits(&self) -> Waits {
+        Waits::ByHand(Arc::clone(&self.0))
+    }
+
+    fn time_passes(&self) {
+        for watcher in self.0.lock().iter() {
+            let _ = watcher.send(Heard::TimeUp);
+        }
+    }
+}
+
+fn all_but(app: &AppCoordinator, stuck: &[&str]) {
+    until(app, "the other answers", || {
+        app.bridge.lock().import_lookups.still_looking() == stuck
+    });
+}
 
 fn listed(browser: &BrowserDefinition) -> ImportBrowser {
     ImportBrowser {
@@ -95,7 +103,7 @@ fn browsers_that_answer_quickly_are_listed_together_and_in_order() {
             .contains(&browser.id)
             .then(|| listed(browser))
     }));
-    refresh_with(&app, look, PATIENT);
+    refresh_with(&app, &look, &HandClock::default().waits());
     assert_eq!(ids(&app), None, "nothing is listed before the first answer");
     until(&app, "the list", || ids(&app).is_some());
     assert_eq!(ids(&app).unwrap(), ["chrome", "arc", "zen"]);
@@ -106,17 +114,23 @@ fn browsers_that_answer_quickly_are_listed_together_and_in_order() {
 #[test]
 fn a_browser_that_never_answers_is_named_and_holds_up_no_other() {
     let app = crate::import_run::cases::coordinator(|_| {});
+    let clock = HandClock::default();
     let stuck = stuck_on("arc", &["chrome", "zen"]);
-    refresh_with(&app, stuck.look.clone(), SOON);
+    refresh_with(&app, &stuck.look, &clock.waits());
+    all_but(&app, &["arc"]);
+    assert_eq!(ids(&app), None, "a moment is left for the others");
+    clock.time_passes();
     until(&app, "the others", || ids(&app).is_some());
     assert_eq!(ids(&app).unwrap(), ["chrome", "zen"]);
+    assert_eq!(unread(&app), [("arc".to_owned(), UnreadReason::Looking)]);
+    clock.time_passes();
     until(&app, "its name", || {
         unread(&app) == [("arc".to_owned(), UnreadReason::NoAnswer)]
     });
 
-    refresh_with(&app, stuck.look.clone(), SOON);
-    refresh_with(&app, stuck.look.clone(), SOON);
-    until(&app, "the others again", || app.queued_jobs() == 0);
+    refresh_with(&app, &stuck.look, &clock.waits());
+    refresh_with(&app, &stuck.look, &clock.waits());
+    all_but(&app, &["arc"]);
     assert_eq!(
         stuck.asked.load(Ordering::SeqCst),
         1,
@@ -136,8 +150,11 @@ fn a_browser_that_never_answers_is_named_and_holds_up_no_other() {
 #[test]
 fn a_slow_browser_joins_the_list_in_its_place_without_being_named() {
     let app = crate::import_run::cases::coordinator(|_| {});
+    let clock = HandClock::default();
     let stuck = stuck_on("arc", &["chrome", "zen"]);
-    refresh_with(&app, stuck.look.clone(), NEVER_LATE);
+    refresh_with(&app, &stuck.look, &clock.waits());
+    all_but(&app, &["arc"]);
+    clock.time_passes();
     until(&app, "the others", || ids(&app).is_some());
     assert_eq!(unread(&app), [("arc".to_owned(), UnreadReason::Looking)]);
     stuck.release.send(()).unwrap();
@@ -159,13 +176,14 @@ fn a_crash_in_one_lookup_is_named_and_the_next_look_can_mend_it() {
             .contains(&browser.id)
             .then(|| listed(browser))
     }));
-    refresh_with(&app, look.clone(), PATIENT);
+    let clock = HandClock::default();
+    refresh_with(&app, &look, &clock.waits());
     until(&app, "the list", || ids(&app).is_some());
     assert_eq!(ids(&app).unwrap(), ["chrome"]);
     assert_eq!(unread(&app), [("helium".to_owned(), UnreadReason::Failed)]);
 
     crashes.store(false, Ordering::SeqCst);
-    refresh_with(&app, look, PATIENT);
+    refresh_with(&app, &look, &clock.waits());
     until(&app, "Helium", || unread(&app).is_empty());
     assert_eq!(ids(&app).unwrap(), ["chrome", "helium"]);
 }
@@ -212,12 +230,16 @@ fn dia_is_only_asked_for_when_it_left_data() {
 fn a_stuck_lookup_never_holds_up_quitting_or_keeps_the_app_alive() {
     let app = crate::import_run::cases::coordinator(|_| {});
     let stuck = stuck_on("arc", &["chrome"]);
-    refresh_with(&app, stuck.look.clone(), SOON);
+    let clock = HandClock::default();
+    refresh_with(&app, &stuck.look, &clock.waits());
+    all_but(&app, &["arc"]);
+    clock.time_passes();
+    clock.time_passes();
     until(&app, "the notice", || {
         unread(&app) == [("arc".to_owned(), UnreadReason::NoAnswer)]
     });
     let (quit, quitting) = channel::<()>();
-    let release = stuck.release.clone();
+    let release = stuck.release;
     let watchdog = std::thread::spawn(move || {
         let in_time = quitting.recv_timeout(Duration::from_secs(20)).is_ok();
         let _ = release.send(());
@@ -241,15 +263,20 @@ fn the_import_window_gets_every_answer_from_the_real_app(cx: &mut gpui::TestAppC
         };
     cx.update(ardia_ui::bind_global_keybindings);
     let app = crate::import_run::cases::coordinator(|_| {});
+    let clock = HandClock::default();
     let stuck = stuck_on("arc", &["chrome"]);
-    app.bridge.lock().import_lookups.stand_in = Some((stuck.look.clone(), SOON));
+    app.bridge.lock().import_lookups.stand_in = Some((stuck.look.clone(), clock.waits()));
     let host: Arc<dyn ardia_ui::UiHost> = app.clone();
     let window = cx
         .update(|cx| ardia_ui::open_import_window(host, cx))
         .expect("the window opens");
     assert!(!shows(window, cx, "import-source:chrome"));
+    all_but(&app, &["arc"]);
+    clock.time_passes();
     until(&app, "Chrome", || ids(&app).is_some());
     assert!(shows(window, cx, "import-source:chrome"));
+    assert!(shows(window, cx, "import-still-looking"));
+    clock.time_passes();
     until(&app, "the notice", || {
         unread(&app) == [("arc".to_owned(), UnreadReason::NoAnswer)]
     });

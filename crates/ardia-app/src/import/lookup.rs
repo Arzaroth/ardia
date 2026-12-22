@@ -4,7 +4,9 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::Arc;
 use std::sync::Weak;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+#[cfg(test)]
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use ardia_ui::host_data::{HostTopics, ImportBrowser, UnreadBrowser, UnreadReason};
@@ -34,16 +36,47 @@ impl Look {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Waits {
-    pub(super) together: Duration,
-    pub(super) answer: Duration,
+pub(super) enum Heard {
+    Answer(usize),
+    TimeUp,
 }
 
-const WAITS: Waits = Waits {
+#[derive(Clone)]
+pub(super) enum Waits {
+    Real {
+        together: Duration,
+        answer: Duration,
+    },
+    #[cfg(test)]
+    ByHand(Arc<parking_lot::Mutex<Vec<Sender<Heard>>>>),
+}
+
+const WAITS: Waits = Waits::Real {
     together: Duration::from_millis(400),
     answer: Duration::from_secs(10),
 };
+
+impl Waits {
+    #[cfg(test)]
+    fn watched_by(&self, watcher: &Sender<Heard>) {
+        if let Waits::ByHand(watchers) = self {
+            watchers.lock().push(watcher.clone());
+        }
+    }
+
+    fn next(&self, heard: &Receiver<Heard>, started: Instant, shown: bool) -> Heard {
+        match self {
+            Waits::Real { together, answer } => {
+                let wait = if shown { *answer } else { *together };
+                heard
+                    .recv_timeout(wait.saturating_sub(started.elapsed()))
+                    .unwrap_or(Heard::TimeUp)
+            }
+            #[cfg(test)]
+            Waits::ByHand(_) => heard.recv().unwrap_or(Heard::TimeUp),
+        }
+    }
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) enum Answer {
@@ -109,6 +142,15 @@ impl Lookups {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn still_looking(&self) -> Vec<&'static str> {
+        self.each
+            .iter()
+            .filter(|(_, lookup)| lookup.looking)
+            .map(|(at, _)| BROWSERS[*at].id)
+            .collect()
+    }
+
     pub fn found(&self) -> Option<Vec<ImportBrowser>> {
         self.shown.then(|| {
             self.each
@@ -149,26 +191,28 @@ pub fn refresh_browsers(coordinator: &AppCoordinator) {
     {
         let stand_in = coordinator.bridge.lock().import_lookups.stand_in.clone();
         if let Some((look, waits)) = stand_in {
-            return refresh_with(coordinator, look, waits);
+            return refresh_with(coordinator, &look, &waits);
         }
     }
-    refresh_with(coordinator, Look::Home(user_home()), WAITS);
+    refresh_with(coordinator, &Look::Home(user_home()), &WAITS);
 }
 
-pub(super) fn refresh_with(coordinator: &AppCoordinator, look: Look, waits: Waits) {
+pub(super) fn refresh_with(coordinator: &AppCoordinator, look: &Look, waits: &Waits) {
     let asked = coordinator.bridge.lock().import_lookups.ask(BROWSERS.len());
-    look_up(coordinator, asked, &look, waits);
+    look_up(coordinator, asked, look, waits);
 }
 
-fn look_up(coordinator: &AppCoordinator, asked: Vec<usize>, look: &Look, waits: Waits) {
+fn look_up(coordinator: &AppCoordinator, asked: Vec<usize>, look: &Look, waits: &Waits) {
     if asked.is_empty() {
         return;
     }
-    let (done, answers) = channel();
+    let (done, heard) = channel();
+    #[cfg(test)]
+    waits.watched_by(&done);
     for at in asked.iter().copied() {
         let carried = crate::counted::carried();
         let me = coordinator.weak();
-        let (own_look, done_too) = (look.clone(), done.clone());
+        let (own_look, own_waits, done_too) = (look.clone(), waits.clone(), done.clone());
         let spawned = std::thread::Builder::new()
             .name("ardia-import-lookup".into())
             .spawn(move || {
@@ -179,21 +223,22 @@ fn look_up(coordinator: &AppCoordinator, asked: Vec<usize>, look: &Look, waits: 
                     Err(_) => Answer::Failed,
                 };
                 tell(&me, move |coordinator| {
-                    take_answer(coordinator, at, answer, &own_look, waits);
+                    take_answer(coordinator, at, answer, &own_look, &own_waits);
                 });
-                let _ = done_too.send(at);
+                let _ = done_too.send(Heard::Answer(at));
             });
         if let Err(problem) = spawned {
             log::warn!("{} couldn't be looked up: {problem}", BROWSERS[at].id);
             take_answer(coordinator, at, Answer::Failed, look, waits);
-            let _ = done.send(at);
+            let _ = done.send(Heard::Answer(at));
         }
     }
     drop(done);
     let me = coordinator.weak();
+    let own_waits = waits.clone();
     let watched = std::thread::Builder::new()
         .name("ardia-import-browsers".into())
-        .spawn(move || watch(&me, &answers, asked.into_iter().collect(), waits));
+        .spawn(move || watch(&me, &heard, asked.into_iter().collect(), &own_waits));
     if let Err(problem) = watched {
         log::warn!("the search for other browsers isn't timed: {problem}");
         show(coordinator);
@@ -202,23 +247,22 @@ fn look_up(coordinator: &AppCoordinator, asked: Vec<usize>, look: &Look, waits: 
 
 fn watch(
     me: &Weak<AppCoordinator>,
-    answers: &Receiver<usize>,
+    heard: &Receiver<Heard>,
     mut left: BTreeSet<usize>,
-    waits: Waits,
+    waits: &Waits,
 ) {
     let started = Instant::now();
     let mut shown = false;
     while !left.is_empty() {
-        let wait = if shown { waits.answer } else { waits.together };
-        match answers.recv_timeout(wait.saturating_sub(started.elapsed())) {
-            Ok(at) => {
+        match waits.next(heard, started, shown) {
+            Heard::Answer(at) => {
                 left.remove(&at);
             }
-            Err(RecvTimeoutError::Timeout) if !shown => {
+            Heard::TimeUp if !shown => {
                 shown = true;
                 tell(me, show);
             }
-            Err(RecvTimeoutError::Timeout) => {
+            Heard::TimeUp => {
                 tell(me, move |coordinator| {
                     coordinator
                         .bridge
@@ -229,7 +273,6 @@ fn watch(
                 });
                 return;
             }
-            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     if !shown {
@@ -249,7 +292,13 @@ fn show(coordinator: &AppCoordinator) {
     }
 }
 
-fn take_answer(coordinator: &AppCoordinator, at: usize, answer: Answer, look: &Look, waits: Waits) {
+fn take_answer(
+    coordinator: &AppCoordinator,
+    at: usize,
+    answer: Answer,
+    look: &Look,
+    waits: &Waits,
+) {
     let (changed, again) = {
         let mut bridge = coordinator.bridge.lock();
         let lookups = &mut bridge.import_lookups;
