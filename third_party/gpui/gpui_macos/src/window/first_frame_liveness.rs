@@ -14,9 +14,16 @@ enum Event {
     ModalOpens,
     ModalCloses,
     LinkHeals,
+    RaceNextFetch,
 }
 
-const EVENTS: [Event; 12] = [
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arming {
+    OnPendingFetch,
+    OnOwedFrame,
+}
+
+const EVENTS: [Event; 13] = [
     Event::Invalidate,
     Event::FetchSlow,
     Event::FetchLands,
@@ -29,6 +36,7 @@ const EVENTS: [Event; 12] = [
     Event::ModalOpens,
     Event::ModalCloses,
     Event::LinkHeals,
+    Event::RaceNextFetch,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +44,8 @@ struct Window {
     owed: bool,
     fetch_out: bool,
     slow: bool,
+    race: bool,
+    arming: Arming,
     visible: bool,
     screen: bool,
     link_works: bool,
@@ -50,10 +60,16 @@ struct Window {
 
 impl Window {
     fn first_frame_owed(fallback: bool, link_works: bool) -> Self {
+        Self::first_frame_owed_with(fallback, Arming::OnOwedFrame, link_works, false)
+    }
+
+    fn first_frame_owed_with(fallback: bool, arming: Arming, link_works: bool, race: bool) -> Self {
         let mut window = Self {
             owed: true,
             fetch_out: false,
             slow: true,
+            race,
+            arming,
             visible: true,
             screen: true,
             link_works,
@@ -83,7 +99,7 @@ impl Window {
         }
         if self.slow {
             self.slow = false;
-            self.fetch_out = true;
+            self.fetch_out = !std::mem::take(&mut self.race);
             return false;
         }
         self.owed = false;
@@ -94,8 +110,20 @@ impl Window {
     fn after_failed_frame(&mut self) {
         self.demand = true;
         self.start_link();
-        if self.fallback && !self.link_attached && self.fetch_out {
-            self.service.arm();
+        if !self.fallback || self.link_attached {
+            return;
+        }
+        match self.arming {
+            Arming::OnPendingFetch if self.fetch_out => self.service.arm(),
+            Arming::OnPendingFetch => {}
+            Arming::OnOwedFrame if self.owed => {
+                self.service.arm();
+                let can_see = self.visible && self.screen;
+                if !self.fetch_out && self.service.landed(self.owed, can_see) == Landing::Serve {
+                    self.commit_pending = true;
+                }
+            }
+            Arming::OnOwedFrame => {}
         }
     }
 
@@ -152,6 +180,7 @@ impl Window {
                 }
             }
             Event::FetchSlow => self.slow = true,
+            Event::RaceNextFetch => self.race = true,
             Event::FetchLands => {
                 if self.fetch_out {
                     self.fetch_out = false;
@@ -327,4 +356,17 @@ fn a_frame_requested_while_a_modal_runs_inside_a_frame_is_served_when_it_returns
         window.settle();
         assert!(!window.owed);
     }
+}
+
+#[test]
+fn a_fetch_that_lands_between_the_missed_frame_and_arming_is_served_at_once() {
+    let mut old = Window::first_frame_owed_with(true, Arming::OnPendingFetch, false, true);
+    old.settle();
+    assert!(
+        old.owed,
+        "arming only on a pending fetch misses a fetch that already landed"
+    );
+    let mut fixed = Window::first_frame_owed_with(true, Arming::OnOwedFrame, false, true);
+    fixed.settle();
+    assert!(!fixed.owed, "arming on the owed frame serves it at once");
 }

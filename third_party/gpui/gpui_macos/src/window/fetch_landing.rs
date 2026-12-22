@@ -60,7 +60,7 @@ fn can_show_frames(state: &MacWindowState) -> bool {
 }
 
 pub(super) fn arm_without_link(state: &mut MacWindowState) {
-    if state.frame_source_running() || !state.drawable_acquisition.is_pending() {
+    if state.frame_source_running() || !owes_a_frame(state) {
         return;
     }
     state.fetch_service.arm();
