@@ -28,7 +28,9 @@ nonisolated public enum PageScripts {
     };
     let last = 0;
     const heard = new WeakSet();
+    let heardAny = false;
     let heardVideo = false;
+    let silentFloater = null;
     const floating = (element) => {
       try { return element.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === element; } catch (error) { return false; }
     };
@@ -38,19 +40,22 @@ nonisolated public enum PageScripts {
     const report = (target, given, force) => {
       if (!target.muted && target.volume > 0) {
         heard.add(target);
+        heardAny = true;
         if (target instanceof HTMLVideoElement) heardVideo = true;
       }
-      if (!heardVideo && !heard.has(target)) return;
+      if (!heardVideo && !silentFloater && !heard.has(target) && !floating(target)) return;
       const now = Date.now();
       if (!force && now - last < 1000) return;
-      const floater = !heardVideo || floating(target) ? null :
-        Array.prototype.find.call(document.getElementsByTagName('video'), (one) => heard.has(one) && floating(one));
+      const floater = (!heardVideo && !silentFloater) || floating(target) ? null :
+        Array.prototype.find.call(document.getElementsByTagName('video'), floating);
       const element = floater || target;
       const state = floater ? (floater.paused ? 'paused' : 'playing') : given;
-      if (!heard.has(element)) { return; }
-      last = now;
-      reported = state === 'ended' ? null : element;
       const pip = floating(element);
+      const silent = !heard.has(element);
+      if (silent && !pip && element !== silentFloater) { return; }
+      silentFloater = silent && pip ? element : null;
+      last = now;
+      reported = state === 'ended' || (silent && !pip) ? null : element;
       const request = window.__ardiaAutoPiP;
       if (request?.video === element) {
         if (pip) { request.entered = true; }
@@ -66,6 +71,7 @@ nonisolated public enum PageScripts {
         rate: Number.isFinite(element.playbackRate) ? element.playbackRate : 1,
         video: element instanceof HTMLVideoElement,
         pip,
+        sound: !silent || (pip && heardAny),
         canPip: !!supportsPiP(element),
         autoPip: pip && request?.video === element ? request.id : null
       });

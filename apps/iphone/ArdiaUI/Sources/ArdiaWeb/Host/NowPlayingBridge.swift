@@ -41,7 +41,7 @@ final class NowPlayingBridge {
       center.skipForwardCommand.preferredIntervals = [skip]
     }
     let info = MPNowPlayingInfoCenter.default()
-    guard let tab = session?.playingTab ?? session?.liveTab, !tab.isPrivate, tab.state.media != nil, let media = tab.reportedMedia ?? tab.state.media else {
+    guard let tab = session?.nowPlayingTab, !tab.isPrivate, tab.state.media != nil, let media = tab.reportedMedia ?? tab.state.media else {
       info.playbackState = .stopped
       info.nowPlayingInfo = nil
       return
@@ -67,7 +67,7 @@ final class NowPlayingBridge {
     command.isEnabled = true
     let target = command.addTarget { [weak self] _ in
       Task { @MainActor in
-        guard let tab = self?.session?.playingTab ?? self?.session?.liveTab, tab.state.media != nil else { return }
+        guard let tab = self?.session?.nowPlayingTab, tab.state.media != nil else { return }
         tab.send(action)
       }
       return .success
@@ -79,7 +79,7 @@ final class NowPlayingBridge {
     command.isEnabled = true
     let target = command.addTarget { [weak self] _ in
       Task { @MainActor in
-        guard let tab = self?.session?.playingTab ?? self?.session?.liveTab, let media = tab.state.media else { return }
+        guard let tab = self?.session?.nowPlayingTab, let media = tab.state.media else { return }
         tab.send(media.state == .playing ? .pause : .play)
       }
       return .success

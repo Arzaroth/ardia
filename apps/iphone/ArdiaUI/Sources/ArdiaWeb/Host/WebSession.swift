@@ -248,7 +248,7 @@ public final class WebSession {
     pictureInPictureReturn.resignedActive()
     cancelVideoDeparture()
     guard mediaPreferences.keepsPlaying else { return }
-    if mediaTabs.contains(where: { $0.state.media?.state == .playing }) {
+    if mediaTabs.contains(where: { $0.state.media?.playsSound == true }) {
       if nowPlaying == nil { nowPlaying = NowPlayingBridge(session: self) }
       nowPlaying?.configureAudioSessionIfNeeded()
       nowPlaying?.update()
@@ -402,7 +402,7 @@ public final class WebSession {
 
   func mediaChanged(_ tab: WebTab) {
     mediaRevision &+= 1
-    if nowPlaying == nil, tab.state.media != nil, !tab.isPrivate { nowPlaying = NowPlayingBridge(session: self) }
+    if nowPlaying == nil, tab.state.media?.hasSound == true, !tab.isPrivate { nowPlaying = NowPlayingBridge(session: self) }
     nowPlaying?.update()
   }
 
@@ -424,8 +424,9 @@ public final class WebSession {
       ?? shown.max { $0.lastShown < $1.lastShown }
   }
 
-  var playingTab: WebTab? {
-    tabs.values.filter { !$0.isPrivate && $0.state.media?.state == .playing }.max { $0.lastShown < $1.lastShown }
+  var nowPlayingTab: WebTab? {
+    tabs.values.filter { !$0.isPrivate && $0.state.media?.playsSound == true }.max { $0.lastShown < $1.lastShown }
+      ?? liveTab.flatMap { $0.state.media?.hasSound == true ? $0 : nil }
   }
 
   func openInNewTab(_ url: URL, from tab: WebTab, background: Bool) {

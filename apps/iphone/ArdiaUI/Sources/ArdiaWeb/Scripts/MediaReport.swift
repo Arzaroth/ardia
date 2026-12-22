@@ -20,6 +20,9 @@ nonisolated public struct MediaReport: Hashable, Sendable {
   public var inPictureInPicture: Bool
   var automaticRequestID: String?
   var supportsPictureInPicture = false
+  var hasSound = true
+
+  var playsSound: Bool { state == .playing && hasSound }
 
   var canPopOut: Bool {
     isVideo && state == .playing && !inPictureInPicture && supportsPictureInPicture
@@ -37,7 +40,8 @@ nonisolated public struct MediaReport: Hashable, Sendable {
   }
 
   public static func shown(_ report: MediaReport, replacing current: MediaReport?) -> MediaReport? {
-    switch report.state {
+    guard report.hasSound || report.inPictureInPicture else { return nil }
+    return switch report.state {
     case .ended: nil
     case .paused: current == nil && !report.inPictureInPicture ? nil : report
     case .playing: report
@@ -62,6 +66,7 @@ nonisolated public struct MediaReport: Hashable, Sendable {
       inPictureInPicture: (fields["pip"] as? Bool) ?? false
     )
     report.supportsPictureInPicture = fields["canPip"] as? Bool == true
+    report.hasSound = fields["sound"] as? Bool ?? true
     report.automaticRequestID = (fields["autoPip"] as? String).flatMap { UUID(uuidString: $0)?.uuidString }
     return report
   }
