@@ -403,11 +403,20 @@ fn a_quit_that_runs_out_of_time_logs_the_steps_it_was_in() {
 
 #[test]
 fn a_log_nobody_can_write_to_never_holds_up_the_end_of_a_quit() {
-    let dir = tempfile::tempdir().unwrap();
-    let (code, took, unread) = run_logging_child("store-quit", dir.path(), Some(900));
-    assert_eq!(code, Some(DRAIN_TIMEOUT_EXIT));
-    assert!(took <= QUIT_DRAIN.total + MARGIN, "the quit took {took:?}");
-    drop(unread);
+    std::thread::scope(|scope| {
+        for scenario in ["store-quit", "before-worker-quit"] {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (code, took, unread) = run_logging_child(scenario, dir.path(), Some(900));
+                assert_eq!(code, Some(DRAIN_TIMEOUT_EXIT), "{scenario}");
+                assert!(
+                    took <= QUIT_DRAIN.total + MARGIN,
+                    "{scenario} took {took:?}"
+                );
+                drop(unread);
+            });
+        }
+    });
 }
 
 #[test]
