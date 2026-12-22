@@ -795,7 +795,7 @@ fn a_large_clean_up_while_sync_is_locked_keeps_older_tabs_away() {
 }
 
 #[test]
-fn noting_what_is_already_known_saves_nothing_and_warns_about_nothing() {
+fn noting_what_is_already_known_never_tries_to_save() {
     let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
     let after = first_launch_after_the_update(0);
     let dir = after.data.path();
@@ -804,25 +804,20 @@ fn noting_what_is_already_known_saves_nothing_and_warns_about_nothing() {
     first.shutdown_by(Instant::now() + Duration::from_secs(20));
     drop(first);
     assert!(stored_time(dir, &after.tab).is_some());
-    let disk = Arc::new(FaultFs::default());
-    let engine = SyncEngine::with_fs(
-        dir,
-        true,
-        after.store,
-        None,
-        Box::new(FileKeyStore::new(dir)),
-        Arc::new(PlainFolders),
-        "second".into(),
-        DeviceDetails::default(),
-        disk.clone(),
-    );
-    let head = || engine.inner.lock().writer.head().unwrap().id;
-    let before = head();
-    disk.fail(true);
-    engine.remember_cleaned_so_far();
-    let refused = engine.inner.lock().writer.take_broken();
-    assert_eq!(refused, None, "it tried to save");
-    assert!(head() == before, "it saved");
+    let engine = open_engine(dir, after.store, "second");
+    let (done, finished) = std::sync::mpsc::channel();
+    let any_save_waits_here = engine.inner.lock();
+    let noting = std::thread::spawn({
+        let engine = engine.clone();
+        move || {
+            engine.remember_cleaned_so_far();
+            done.send(()).unwrap();
+        }
+    });
+    let in_time = finished.recv_timeout(Duration::from_secs(30)).is_ok();
+    drop(any_save_waits_here);
+    noting.join().unwrap();
+    assert!(in_time, "it went on to save, though nothing was new");
 }
 
 fn park(store: &BrowserStore, tab: &TabId) {
