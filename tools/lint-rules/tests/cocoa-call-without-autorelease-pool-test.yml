@@ -1,0 +1,44 @@
+id: cocoa-call-without-autorelease-pool
+valid:
+  - |
+    pub fn read(path: &Path) -> bool {
+        autoreleasepool(|_| {
+            let target = url(path);
+            unsafe { msg_send![&*target, isFileURL] }
+        })
+    }
+  - |
+    fn url(path: &str) -> Retained<NSURL> {
+        NSURL::fileURLWithPath(&NSString::from_str(path))
+    }
+  - |
+    fn watch() {
+        loop {
+            autoreleasepool(|_| {
+                let _: () = unsafe { msg_send![&*COORDINATOR, cancel] };
+            });
+        }
+    }
+  - |
+    pub fn os_label() -> Option<String> {
+        sysctl("kern.osproductversion")
+    }
+invalid:
+  - |
+    pub fn read(path: &Path) -> bool {
+        let target = url(path);
+        unsafe { msg_send![&*target, isFileURL] }
+    }
+  - |
+    impl Ubiquity for ICloudFolders {
+        fn downloading(&self, path: &Path) -> bool {
+            let url = NSURL::fileURLWithPath(&NSString::from_str("x"));
+            resource(&url, "NSURLIsUbiquitousItemKey").is_some()
+        }
+    }
+  - |
+    fn watch() {
+        loop {
+            let _: () = unsafe { msg_send![&*COORDINATOR, cancel] };
+        }
+    }

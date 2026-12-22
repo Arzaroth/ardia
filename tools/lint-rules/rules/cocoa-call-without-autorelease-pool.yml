@@ -1,0 +1,47 @@
+id: cocoa-call-without-autorelease-pool
+language: rust
+severity: error
+message: "calls Cocoa on a thread that may have no autorelease pool, so every object it hands back stays in memory until the thread ends"
+note: "Sync and file coordination run on threads that live as long as the app. One iCloud status check left about 8 KB behind there, and sync ran the browser out of memory (#13720). Wrap the body of each public function, trait method and endless loop that reaches Cocoa in objc2::rc::autoreleasepool, inside the loop and not around it. Shared code uses ardia_platform::scheduling::drained."
+files:
+  - crates/ardia-fs/src/**/*.rs
+  - crates/ardia-sync/src/**/*.rs
+rule:
+  all:
+    - kind: function_item
+    - any:
+        - has:
+            kind: visibility_modifier
+        - inside:
+            stopBy: end
+            kind: impl_item
+            has:
+              field: trait
+              regex: '.'
+        - has:
+            stopBy: end
+            kind: loop_expression
+    - has:
+        stopBy: end
+        any:
+          - kind: macro_invocation
+            has:
+              field: macro
+              regex: '(^|::)msg_send$'
+          - kind: call_expression
+            has:
+              field: function
+              regex: '(^|::)NS[A-Z]\w+::\w+$'
+          - kind: call_expression
+            has:
+              field: function
+              regex: '^(url|resource|with_deadline)$'
+    - not:
+        has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '(^|::)autoreleasepool$'
+    - not:
+        matches: in-test-code
