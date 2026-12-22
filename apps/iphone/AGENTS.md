@@ -190,6 +190,9 @@ UI
   The exception is a page moving to or from Tabs (`heldInsets`): its safe area shrinks as it slides down the screen,
   and following it scrolls the page, so the insets stay fixed on `.never` until the page is at rest
   (#13310). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
+- Stack puts the tab you used last on top, and bar swipes follow the same order (`stack_order` in the shared core).
+  `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab never reshuffles
+  the cards on screen (#12910). Grid, keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.

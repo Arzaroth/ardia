@@ -33,9 +33,14 @@ object TabGroupLayout {
         return slots
     }
 
-    fun deck(tabs: List<Tab>, groups: List<TabGroup>, query: String): List<GroupSlot> {
+    fun deck(tabs: List<Tab>, groups: List<TabGroup>, query: String, atLastMember: Boolean = false): List<GroupSlot> {
+        val slots = if (atLastMember) {
+            arranged(tabs.asReversed(), groups).asReversed().map { it.copy(group = it.group?.let { group -> group.copy(tabIds = group.tabIds.reversed()) }) }
+        } else {
+            arranged(tabs, groups)
+        }
         val needle = query.trim().lowercase()
-        return arranged(tabs, groups).filter { slot ->
+        return slots.filter { slot ->
             if (needle.isEmpty()) {
                 slot.group?.collapsed != true
             } else {

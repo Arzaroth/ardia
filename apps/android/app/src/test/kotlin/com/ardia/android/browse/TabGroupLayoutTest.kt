@@ -40,6 +40,7 @@ class TabGroupLayoutTest {
         val slots = TabGroupLayout.arranged(open, listOf(group))
         assertEquals(listOf(ids[0], ids[1], ids[3], ids[2]), slots.map { it.tab.id })
         assertEquals(listOf(false, true, false, false), slots.map { it.startsGroup })
+        assertEquals(listOf(ids[0], ids[2], ids[1], ids[3]), TabGroupLayout.deck(open, listOf(group), "", atLastMember = true).map { it.tab.id })
         val collapsed = group.copy(collapsed = true)
         assertEquals(listOf(ids[0], ids[2]), TabGroupLayout.deck(open, listOf(collapsed), "").map { it.tab.id })
         assertEquals(listOf(ids[1], ids[3]), TabGroupLayout.deck(open, listOf(collapsed), "news").map { it.tab.id })

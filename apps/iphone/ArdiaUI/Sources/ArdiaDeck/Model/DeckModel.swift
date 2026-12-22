@@ -22,7 +22,15 @@ public final class DeckModel {
   public private(set) var duplicateCount = 0
   public private(set) var side: DeckSide = .normal
   public private(set) var query = ""
-  public var layout: DeckLayoutMode
+  public var layout: DeckLayoutMode {
+    didSet {
+      guard layout != oldValue else { return }
+      app.swipesByUse = layout == .stack
+      stackOrder = source.snapshot.stack
+      refresh()
+    }
+  }
+  @ObservationIgnored private var stackOrder: [String] = []
   public var confirmation: DeckConfirmation?
   public var groupEditor: DeckGroupEditor?
   public private(set) var groupRevision = 0
@@ -67,7 +75,10 @@ public final class DeckModel {
     spaceShift = SpringAnimator(scale: SpringAnimator.pointScale, now: now)
     liftOffset = SpringAnimator(0, scale: SpringAnimator.pointScale, now: now)
     gapClosing = SpringAnimator(0, scale: 1, now: now)
-    snapshot = source.snapshot
+    let current = source.snapshot
+    snapshot = layout == .stack ? current.arranged(by: current.stack) : current
+    stackOrder = current.stack
+    app.swipesByUse = layout == .stack
     tabs = filtered()
     publishScope()
     reloadClosedAndDuplicates()
@@ -113,7 +124,7 @@ public final class DeckModel {
   private func reload(holding: Bool) {
     let wasIDs = tabs.map(\.id)
     let drawn = holding && layout == .stack ? drawnRelatives() : [:]
-    snapshot = source.snapshot
+    snapshot = shownSnapshot()
     let next = filtered()
     tabs = next
     let nextIDs = next.map(\.id)
@@ -214,7 +225,7 @@ public final class DeckModel {
     let shown = snapshot.tabs(on: side)
     let byID = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let searching = isSearching
-    return TabGroupLayout.arranged(shown.map(\.id), groups: snapshot.groups).compactMap { slot in
+    return TabGroupLayout.arranged(shown.map(\.id), groups: snapshot.groups, atLastMember: layout == .stack).compactMap { slot in
       guard var tab = byID[slot.tabID] else { return nil }
       tab.groupID = slot.group?.id
       tab.groupName = slot.group?.name
@@ -225,7 +236,13 @@ public final class DeckModel {
 
   public var groups: [TabGroupEntry] { snapshot.groups(on: side) }
 
+  private func shownSnapshot() -> DeckSnapshot {
+    let current = source.snapshot
+    return layout == .stack ? current.arranged(by: stackOrder) : current
+  }
+
   public func enter(focusing selectedID: String?) {
+    stackOrder = source.snapshot.stack
     if !gapClosing.isAnimating {
       gapClosing.set(0)
       gapOffsets = [:]
@@ -274,7 +291,7 @@ public final class DeckModel {
     savedScroll[side] = CGFloat(scroll.target)
     side = target
     query = ""
-    snapshot = source.snapshot
+    snapshot = shownSnapshot()
     tabs = filtered()
     let restored = savedScroll[target] ?? DeckGeometry.initialScroll(count: tabs.count)
     scroll.set(Double(min(max(restored, 0), CGFloat(max(tabs.count - 1, 0)))))
@@ -697,7 +714,7 @@ public final class DeckModel {
     guard source.perform(.selectSpace(id: space.id)) else { return }
     if keeps, scroll.isAnimating { settle(spaceID: current.id) } else if settlingSpace?.id == space.id { settlingSpace = nil }
     app.syncedLook = space.look
-    snapshot = source.snapshot
+    snapshot = shownSnapshot()
     tabs = filtered()
     let restored = spaceScroll[space.id] ?? DeckGeometry.initialScroll(count: tabs.count)
     scroll.set(Double(min(max(restored, 0), CGFloat(max(tabs.count - 1, 0)))))

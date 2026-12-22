@@ -169,6 +169,7 @@ public final class LiveDeckSource: DeckSource {
     }
     let snapshot = DeckSnapshot(
       tabs: ordered,
+      stack: deck.stack,
       selectedId: deck.selectedId,
       spaces: spaces,
       currentSpaceId: current,

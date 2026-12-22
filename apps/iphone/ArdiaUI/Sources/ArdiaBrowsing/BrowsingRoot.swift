@@ -95,7 +95,7 @@ public struct BrowsingRoot: View {
     case .folded: geometry.foldedPageBottomSlot
     case .expanded: geometry.pageBottomSlot
     }
-    let tabs = drag.tabs(for: model.tabs)
+    let tabs = drag.tabs(for: model.tabs, byUse: model.swipesByUse)
     let line = tabs.line(isPrivate: core.isPrivate, frozen: frozenOrder, scope: model.spaceScope, selectedId: core.id)
     let index = line.firstIndex { $0.id == core.id } ?? 0
     let shown = shownTab(line: line, index: index) ?? tab
@@ -566,11 +566,13 @@ final class BarDrag {
   var committedID: String?
   private var snapshot: CoreTabsSnapshot?
   private var cached = BarTabs.empty
+  private var cachedByUse = false
 
-  func tabs(for snapshot: CoreTabsSnapshot) -> BarTabs {
-    if snapshot != self.snapshot {
+  func tabs(for snapshot: CoreTabsSnapshot, byUse: Bool) -> BarTabs {
+    if snapshot != self.snapshot || byUse != cachedByUse {
       self.snapshot = snapshot
-      cached = BarTabs(snapshot)
+      cachedByUse = byUse
+      cached = BarTabs(snapshot, byUse: byUse)
     }
     return cached
   }

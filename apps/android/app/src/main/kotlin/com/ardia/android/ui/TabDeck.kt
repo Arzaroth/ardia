@@ -259,7 +259,7 @@ fun TabDeck(
     val (all, selectedId) = if (exiting && lastDeck != null) {
         requireNotNull(lastDeck)
     } else {
-        val current = remember(snapshot, incognito) { browser.visibleTabs(incognito) to snapshot.selectedId }
+        val current = remember(snapshot, incognito, grid) { browser.visibleTabs(incognito) to snapshot.selectedId }
         androidx.compose.runtime.SideEffect { lastDeck = current }
         current
     }
@@ -268,7 +268,7 @@ fun TabDeck(
     val backEnabled = !exiting && !overlayVisible && naming == null
     val ordered = remember(all, grid) { if (grid) all.sortedBy { it.position } else all }
     val groups = remember(ordered, allGroups) { TabGroupLayout.scoped(allGroups, ordered.map { it.id }) }
-    val slots = remember(ordered, groups, query) { TabGroupLayout.deck(ordered, groups, query) }
+    val slots = remember(ordered, groups, query, grid) { TabGroupLayout.deck(ordered, groups, query, atLastMember = !grid) }
     val tabs = remember(slots) { slots.map { it.tab } }
     val groupNames = remember(slots) { slots.mapNotNull { slot -> slot.group?.let { slot.tab.id to it.name } }.toMap() }
     val onNewGroup: (Tab) -> Unit = remember { { naming = GroupNaming.creating(it) } }
