@@ -1180,7 +1180,8 @@ mod tests {
         assert!(!focused(cx), "release notes left search focused");
         browser.update(cx, |_, window, cx| {
             let contexts = window.context_stack();
-            let new_tab = gpui::Keystroke::parse(&crate::tests::support::chord("cmd-t")).unwrap();
+            let keys = crate::tests::support::chord("cmd-t");
+            let new_tab = gpui::Keystroke::parse(&keys).unwrap();
             assert!(
                 crate::keybindings::reserved_command_for(&new_tab, &contexts, cx).is_some()
                     || contexts.iter().any(|entry| entry.contains("BrowserWindow")),
