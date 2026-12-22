@@ -38,6 +38,7 @@ use crate::engine_api::{
 
 #[cfg(windows)]
 use crate::windows as hidden_windows;
+mod dialog_parent;
 mod extension_requests;
 #[cfg(not(windows))]
 mod hidden_windows;
@@ -1065,6 +1066,9 @@ impl DesktopShared {
         };
         if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
             return None;
+        }
+        if question.get("question").and_then(Value::as_str) == Some("dialogParent") {
+            return self.dialog_parent(question.get("window"));
         }
         let mut question = question.clone();
         {
@@ -3426,6 +3430,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.detach_app_window_now(window)
     }
 
+    fn app_window_closed(&self, native: u64) {
+        self.app_window_closed_now(native)
+    }
+
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
         let prepared = self
             .on_owner()
@@ -3757,6 +3765,59 @@ mod tests {
             .unwrap();
         let profile = engine.default_profile().unwrap();
         (engine, host, window, profile)
+    }
+
+    struct FrontWindow(Option<u64>);
+
+    impl HostPolicy for FrontWindow {
+        fn dialog_parent(&self) -> Option<u64> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn an_engine_dialog_belongs_to_the_front_window_and_opens_alone_when_none_is_known() {
+        let (engine, _host, _window, _profile) = desktop();
+        let ask = |question: Value| engine.shared.answer(&question);
+        let front = || ask(json!({ "question": "dialogParent" }));
+        assert_eq!(front(), None);
+        engine.set_policy(Arc::new(FrontWindow(None)));
+        assert_eq!(front(), None);
+        engine.set_policy(Arc::new(FrontWindow(Some(0x7000))));
+        assert_eq!(
+            front(),
+            Some(json!({ "window": "28672", "toplevel": null }))
+        );
+        assert_eq!(
+            ask(json!({ "question": "dialogParent", "window": "42" })),
+            Some(json!({ "window": "42", "toplevel": null })),
+            "asking again after a wrong password keeps the window that asked first"
+        );
+        for broken in [json!("x"), json!(42), Value::Null] {
+            assert_eq!(
+                ask(json!({ "question": "dialogParent", "window": broken })),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn the_engine_hears_that_a_window_without_pages_closed_and_a_page_window_detaches_once() {
+        let (engine, host, _window, _profile) = desktop();
+        engine.app_window_closed(0x7000);
+        assert!(
+            host.detached.lock().is_empty(),
+            "only Linux asks from app windows"
+        );
+        *host.linux.lock() = true;
+        let pages = engine
+            .attach_app_window(NativeWindowHandle(0x6000 as *mut c_void), None)
+            .unwrap();
+        engine.app_window_closed(0x6000);
+        assert!(host.detached.lock().is_empty());
+        engine.detach_app_window(pages);
+        engine.app_window_closed(0x7000);
+        assert_eq!(*host.detached.lock(), vec![0x6000, 0x7000]);
     }
 
     fn send(host: &FakeHost, topic: &str, payload: Value) {
