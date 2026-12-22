@@ -1536,7 +1536,7 @@ impl AppCoordinator {
                     && !extension.is_empty()
                 {
                     self.close_popup(&window);
-                    self.open_extension_popup(&window, &tab, &extension);
+                    self.open_extension_popup(&window, &tab, &extension, None);
                 }
             }
             EngineEvent::NotificationRefused { tab, frame_id, id } => {
@@ -2469,7 +2469,7 @@ impl AppCoordinator {
             other => other,
         };
         let page_opener = opener.clone();
-        let outcome = self.store.dispatch(Action::NewTab {
+        let outcome = self.dispatch_to_store(Action::NewTab {
             window: window.clone(),
             tab: NewTab {
                 url: url.filter(|url| !is_blank_link(url)),
