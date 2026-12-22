@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use ardia_engine::{EngineError, EngineProfileId};
-use ardia_state::platform::PlatformProfile;
+use ardia_state::platform::Platform;
 use ardia_state::profiles::ProfileDataToDelete;
 use ardia_state::windows::ToastKind;
 use ardia_state::{BrowserState, ProfileId};
@@ -60,8 +60,6 @@ impl DataLeft {
     }
 }
 
-pub(super) const TAB_CONTAINERS: bool = PlatformProfile::current().capabilities.tab_containers();
-
 pub(crate) struct ProfileFolder {
     pub name: String,
     pub current_engine: Option<EngineProfileId>,
@@ -96,7 +94,12 @@ impl FolderUse {
                     .is_some_and(|(owned, id)| *engine == Some(*id) || same(folder, owned))
         });
         ProfileFolder {
-            deletes: DeletedData::decide(self.name == "Default", shared, self.has_containers),
+            deletes: DeletedData::decide(
+                Platform::current(),
+                self.name == "Default",
+                shared,
+                self.has_containers,
+            ),
             current_engine: owner.map(|(_, id)| id),
             name: self.name,
             shared,
@@ -115,7 +118,7 @@ impl AppCoordinator {
     ) -> FolderUse {
         FolderUse {
             name,
-            has_containers: TAB_CONTAINERS && has_containers,
+            has_containers,
             data: self
                 .engine()
                 .and_then(|engine| data_folder(engine.as_ref())),
@@ -283,7 +286,7 @@ impl AppCoordinator {
                 me.notify(kind, message);
             }
             if !left.contains(&DataLeft::Unanswered)
-                && let Err(problem) = me.store().profile_data_deleted(&note.profile)
+                && let Err(problem) = me.store().profile_data_deleted(&note)
             {
                 log::warn!("a finished profile deletion is asked for again at launch: {problem}");
             }

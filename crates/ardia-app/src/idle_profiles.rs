@@ -1910,7 +1910,8 @@ mod tests {
             pump_parked(&app);
             assert!(app.resolve_profile(&side).is_some());
             let state = app.store().snapshot();
-            let deletes_containers = has_containers && deletion::TAB_CONTAINERS;
+            let deletes_containers =
+                has_containers && ardia_ui::popovers::tab_menu_extras::TAB_CONTAINERS;
             let expected = if deletes_containers {
                 DeletedData::OnlyContainers
             } else {

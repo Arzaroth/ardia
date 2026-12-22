@@ -1,26 +1,38 @@
 use super::*;
+use crate::profiles::ProfileDataToDelete;
 use crate::store::BrowserStore;
 
 impl Tx<'_> {
     pub(super) fn note_data_to_delete(&mut self, id: &ProfileId, data: &str, unshared: bool) {
         let profile = self.s.profiles.get(id);
-        let left = profile.map(|profile| profile.data_to_delete(data.to_owned()));
+        let Some(mut new) = profile
+            .map(|profile| profile.data_to_delete(data.to_owned()))
+            .filter(|new| unshared || !new.containers.is_empty())
+        else {
+            return;
+        };
         let notes = &mut Arc::make_mut(&mut self.s.persisted).data_to_delete;
-        notes.retain(|left| left.profile != *id);
-        notes.extend(left.filter(|left| unshared || !left.containers.is_empty()));
+        let Some(old) = notes.iter_mut().find(|old| old.is_same_deletion(&new)) else {
+            return notes.push(new);
+        };
+        old.containers.retain(|id| !new.containers.contains(id));
+        new.containers.append(&mut old.containers);
+        new.extra = std::mem::take(&mut old.extra);
+        *old = new;
     }
 
-    fn data_deleted(&mut self, id: &ProfileId) {
-        let notes = &self.s.persisted.data_to_delete;
-        if notes.iter().any(|left| left.profile == *id) {
+    fn data_deleted(&mut self, finished: &ProfileDataToDelete) {
+        let mut notes = self.s.persisted.data_to_delete.iter();
+        if notes.any(|left| left.is_same_deletion(finished)) {
             let persisted = Arc::make_mut(&mut self.s.persisted);
             persisted.data_to_delete.retain_mut(|left| {
-                let done = left.profile == *id;
-                if done {
-                    left.containers.clear();
-                    left.chromium_done = true;
+                if !left.is_same_deletion(finished) {
+                    return true;
                 }
-                !done || !left.extra.is_empty()
+                left.containers
+                    .retain(|id| !finished.containers.contains(id));
+                left.chromium_done = left.containers.is_empty();
+                !left.chromium_done || !left.extra.is_empty()
             });
             self.out.changes.note(Topics::PROFILES, false);
         }
@@ -28,9 +40,9 @@ impl Tx<'_> {
 }
 
 impl BrowserStore {
-    pub fn profile_data_deleted(&self, profile: &ProfileId) -> Result<(), ActionError> {
+    pub fn profile_data_deleted(&self, finished: &ProfileDataToDelete) -> Result<(), ActionError> {
         self.dispatch_batch_with(|tx| {
-            tx.data_deleted(profile);
+            tx.data_deleted(finished);
             Ok(())
         })
         .map(drop)
@@ -113,8 +125,8 @@ mod tests {
             .collect();
         assert_eq!(noted, [(&bank, "work", of_bank), (&work, "work", of_work)]);
 
-        store.profile_data_deleted(&bank).unwrap();
-        store.profile_data_deleted(&bank).unwrap();
+        store.profile_data_deleted(&notes[0]).unwrap();
+        store.profile_data_deleted(&notes[0]).unwrap();
         assert_eq!(reloaded(&store).persisted.data_to_delete, notes[1..]);
     }
 
@@ -122,7 +134,6 @@ mod tests {
     fn a_part_only_a_newer_build_knows_stays_in_the_note_when_this_builds_part_is_done() {
         let store = BrowserStore::in_memory(BrowserState::default(), IdGen::new(1));
         let state = store.snapshot();
-        let ids = ["known", "newer"].map(ProfileId::new);
         let mut saved = state.to_session_value();
         saved["profileDataToDelete"] = json!([
             { "profile": "known", "data": "known", "name": "Known", "containers": ["known-work"] },
@@ -140,12 +151,156 @@ mod tests {
         let notes = || reloaded(&store).to_session_value()["profileDataToDelete"].clone();
         assert_eq!(notes(), saved["profileDataToDelete"]);
 
-        for id in &ids {
-            store.profile_data_deleted(id).unwrap();
+        for note in &store.snapshot().persisted.data_to_delete {
+            store.profile_data_deleted(note).unwrap();
         }
         let mut left = saved["profileDataToDelete"][1].clone();
         left["containers"] = json!([]);
         left["chromiumDone"] = json!(true);
         assert_eq!(notes(), json!([left]));
+    }
+
+    fn with_notes(notes: Value) -> BrowserStore {
+        let mut saved = BrowserState::default().to_session_value();
+        saved["profileDataToDelete"] = notes;
+        let Value::Object(saved) = saved else {
+            panic!("a session is an object");
+        };
+        let (data, _) = session_from_doc(saved, LoadOptions::default());
+        let store = BrowserStore::in_memory(BrowserState::from_session(data, 0), IdGen::new(1));
+        for id in ["work", "side"] {
+            store
+                .dispatch(Action::CreateProfileAs {
+                    id: ProfileId::new(id),
+                    name: id.into(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap();
+        }
+        store
+    }
+
+    fn noted(store: &BrowserStore) -> Value {
+        reloaded(store).to_session_value()["profileDataToDelete"].clone()
+    }
+
+    #[test]
+    fn deleting_a_profile_again_keeps_what_an_earlier_note_still_has_to_do() {
+        let own = [
+            "side-personal",
+            "side-work",
+            "side-banking",
+            "side-shopping",
+        ];
+        for shared in [false, true] {
+            for with_containers in [false, true] {
+                let data = if shared { "work" } else { "side" };
+                let old = |data: &str| {
+                    json!({
+                        "profile": "side", "data": data, "name": "Old",
+                        "containers": ["old-one", "side-work"], "webkit": "waiting"
+                    })
+                };
+                for (earlier, same_folder) in [(data, true), ("elsewhere", false)] {
+                    let case = format!("{shared} {with_containers} {earlier}");
+                    let store = with_notes(json!([old(earlier)]));
+                    let side = ProfileId::new("side");
+                    if shared {
+                        store
+                            .dispatch(Action::ShareProfileData {
+                                profile: side.clone(),
+                                with: ProfileId::new("work"),
+                            })
+                            .unwrap();
+                    }
+                    for container in own.iter().filter(|_| !with_containers) {
+                        store
+                            .dispatch(Action::DeleteContainer {
+                                profile: side.clone(),
+                                container: ContainerId::new(container),
+                            })
+                            .unwrap();
+                    }
+                    store
+                        .dispatch(Action::DeleteProfile { profile: side })
+                        .unwrap();
+
+                    let containers = if with_containers { &own[..] } else { &[] };
+                    let mut new = json!({
+                        "profile": "side", "data": data, "name": "side", "containers": containers
+                    });
+                    let needed = !shared || with_containers;
+                    let expected = if !needed {
+                        json!([old(earlier)])
+                    } else if same_folder {
+                        let left = new["containers"].as_array_mut().unwrap();
+                        left.push(json!("old-one"));
+                        if !with_containers {
+                            left.push(json!("side-work"));
+                        }
+                        new["webkit"] = json!("waiting");
+                        json!([new])
+                    } else {
+                        json!([old(earlier), new])
+                    };
+                    assert_eq!(noted(&store), expected, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_deletion_leaves_other_folders_and_containers_noted() {
+        let note = |data: &str, containers: Value| json!({ "profile": "gone", "data": data, "name": "Gone", "containers": containers });
+        let store = with_notes(json!([
+            note("one", json!(["a", "b"])),
+            note("two", json!(["a"]))
+        ]));
+        let mut finished = store.snapshot().persisted.data_to_delete[0].clone();
+        finished.containers.pop();
+        store.profile_data_deleted(&finished).unwrap();
+        assert_eq!(
+            noted(&store),
+            json!([note("one", json!(["b"])), note("two", json!(["a"]))])
+        );
+    }
+
+    #[test]
+    fn a_note_is_loaded_for_every_profile_that_can_be_saved_and_for_no_private_one() {
+        let note = |profile: &str, data: &str| json!({ "profile": profile, "data": data, "name": "", "containers": ["bank"] });
+        let store = with_notes(json!([
+            note("work@example", ""),
+            note("incognito:w-1@work", "work"),
+            note("private", "incognito:w-1@work"),
+            note("constructor", "work"),
+        ]));
+        assert_eq!(noted(&store), json!([note("work@example", "")]));
+
+        let store = with_notes(json!([]));
+        let id = ProfileId::new("work@example");
+        store
+            .dispatch(Action::CreateProfileAs {
+                id: id.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap();
+        store
+            .dispatch(Action::ShareProfileData {
+                profile: id.clone(),
+                with: ProfileId::new("work"),
+            })
+            .unwrap();
+        assert!(reloaded(&store).profiles.contains_key(&id));
+        store
+            .dispatch(Action::DeleteProfile {
+                profile: id.clone(),
+            })
+            .unwrap();
+        let notes = reloaded(&store).persisted.data_to_delete.clone();
+        assert_eq!((notes.len(), &notes[0].profile), (1, &id));
+        assert!(!notes[0].containers.is_empty());
     }
 }

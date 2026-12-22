@@ -162,13 +162,18 @@ impl Profile {
 }
 
 impl ProfileDataToDelete {
+    pub(crate) fn is_same_deletion(&self, other: &Self) -> bool {
+        self.profile == other.profile && self.data == other.data
+    }
+
     pub(crate) fn rows(saved: Option<Value>) -> Vec<Self> {
         let Some(Value::Array(rows)) = saved else {
             return Vec::new();
         };
         let usable = |left: &Self| {
-            let id = left.profile.as_str();
-            crate::ids::is_own_id(id) && !id.contains('@') && !left.data.contains('@')
+            crate::ids::is_own_id(left.profile.as_str())
+                && !left.profile.is_incognito()
+                && !left.data.contains('@')
         };
         rows.into_iter()
             .filter_map(|row| serde_json::from_value(row).ok())

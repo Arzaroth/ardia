@@ -11,9 +11,10 @@ use ardia_state::persistence::session::{LoadOptions, SESSION};
 use ardia_state::profiles::Profile;
 use ardia_state::{BrowserState, BrowserStore, ContainerId, ProfileId};
 use ardia_theme::ProfileColor;
+use ardia_ui::popovers::tab_menu_extras::TAB_CONTAINERS;
 use serde_json::json;
 
-use super::{DELETE_PROFILE_DATA, TAB_CONTAINERS};
+use super::DELETE_PROFILE_DATA;
 use crate::control_scope::ControlScope;
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 
@@ -401,7 +402,8 @@ fn a_note_kept_for_a_newer_builds_part_asks_nothing_and_says_nothing_at_the_next
         note.extra.insert("webkit".into(), json!("waiting"));
     });
     let store = computer.open();
-    store.profile_data_deleted(&side()).unwrap();
+    let note = store.snapshot().persisted.data_to_delete[0].clone();
+    store.profile_data_deleted(&note).unwrap();
     assert!(store.flush(WAIT));
     drop(store);
     let kept = computer.saved().persisted.data_to_delete.clone();

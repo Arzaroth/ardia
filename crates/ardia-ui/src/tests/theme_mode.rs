@@ -459,10 +459,15 @@ fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_wi
                 .all(|appearance| *appearance == gpui::BackdropAppearance::Light),
         "Settings popovers pin their NSVisualEffectView appearance to light: {popover_appearances:?}"
     );
+    let containers = if crate::popovers::tab_menu_extras::TAB_CONTAINERS {
+        "the data of its containers will be deleted"
+    } else {
+        "its browsing data stays on this computer"
+    };
     for (profile, shares, said) in [
         ("default", false, "its browsing data stays on this computer"),
         ("work", false, "will be removed."),
-        ("work", true, "the data of its containers will be deleted"),
+        ("work", true, containers),
     ] {
         if shares {
             let work = host.store().snapshot().profile_order[1].clone();
