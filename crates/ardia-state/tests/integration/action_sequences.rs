@@ -812,7 +812,7 @@ fn no_order_keeps_groups_whole(state: &BrowserState, window: &WindowId) -> bool 
         .cloned()
         .collect();
     if order.len() > 8 {
-        return true;
+        return has_multiple_splits_with_loose_and_grouped_panes(state, window);
     }
 
     let members = ardia_state::groups::pinned_group_members(&state.groups);
@@ -838,6 +838,23 @@ fn no_order_keeps_groups_whole(state: &BrowserState, window: &WindowId) -> bool 
     !any_order(&mut order, 0, &|order| {
         order.is_sorted_by_key(rank) && blocks.iter().all(|tabs| contiguous(order, tabs))
     })
+}
+
+fn has_multiple_splits_with_loose_and_grouped_panes(
+    state: &BrowserState,
+    window: &WindowId,
+) -> bool {
+    state
+        .splits
+        .values()
+        .filter(|s| s.window_id == *window)
+        .filter(|s| {
+            let panes = s.tab_ids();
+            let grouped = |id: &TabId| state.group_of(id.as_str()).is_some();
+            panes.iter().any(grouped) && !panes.iter().all(grouped)
+        })
+        .nth(1)
+        .is_some()
 }
 
 fn contiguous(order: &[TabId], tabs: &[TabId]) -> bool {
@@ -885,6 +902,12 @@ fn only_two_loose_panes_can_border_a_whole_group_in_separate_splits() {
     spec.tabs.push(loose);
     spec.splits.push(pair(6, 4));
     assert!(impossible(&spec));
+    let unsplit = Crafted {
+        tabs: vec![grouped; 9],
+        splits: Vec::new(),
+        ..spec
+    };
+    assert!(!impossible(&unsplit));
 }
 
 fn replay(ops: &[Op]) {
