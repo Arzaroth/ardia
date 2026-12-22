@@ -1268,7 +1268,7 @@ impl SyncEngine {
     pub fn run_cycle_now(&self, retiring: bool, force_passwords: bool) {
         self.exclusively(false, || {
             let _span = ardia_profile::span(ardia_profile::Span::SyncCycle);
-            self.cycle(retiring, force_passwords);
+            ardia_platform::scheduling::drained(|| self.cycle(retiring, force_passwords));
         });
     }
 
