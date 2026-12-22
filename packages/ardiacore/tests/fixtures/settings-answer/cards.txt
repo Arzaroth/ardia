@@ -1,0 +1,45 @@
+autofill::ContentAutofillClient*
+AutofillPrivateExtensionFunction::autofill_client() {
+  if (browser_context()) {
+    AutofillPrivateEventRouterFactory::GetForProfile(browser_context());
+  }
+  return autofill::ContentAutofillClient::FromWebContents(
+      GetSenderWebContents());
+}
+
+autofill::PaymentsDataManager*
+AutofillPrivateExtensionFunction::payments_data_manager() {
+  autofill::ContentAutofillClient* client = autofill_client();
+  return client ? &client->GetPersonalDataManager().payments_data_manager()
+                : nullptr;
+}
+
+void AutofillPrivateGetLocalCardFunction::OnReauthFinished(bool can_retrieve) {
+  if (!can_retrieve) {
+    LogMandatoryReauthSettingsPageEditCardEvent(
+        MandatoryReauthAuthenticationFlowEvent::kFlowFailed);
+    Respond(NoArguments());
+    return;
+  }
+  base::RecordAction(base::UserMetricsAction(
+      "PaymentsUserAuthSuccessfulToShowEditLocalCardDialog"));
+  LogMandatoryReauthSettingsPageEditCardEvent(
+      MandatoryReauthAuthenticationFlowEvent::kFlowSucceeded);
+  ReturnCreditCard();
+}
+
+void AutofillPrivateGetLocalCardFunction::ReturnCreditCard() {
+  PaymentsDataManager* paydm = payments_data_manager();
+  CHECK(paydm);
+
+  std::optional<autofill_private::GetLocalCard::Params> parameters =
+      autofill_private::GetLocalCard::Params::Create(args());
+  if (auto* card_from_guid = paydm->GetCreditCardByGUID(parameters->guid)) {
+    return Respond(ArgumentList(autofill_private::GetLocalCard::Results::Create(
+        autofill_util::CreditCardToCreditCardEntry(
+            *card_from_guid, *paydm,
+            /*mask_local_cards=*/false))));
+  }
+  return Respond(Error(
+      base::StrCat({"Get local card - ", kErrorPaymentMethodUnavailable})));
+}

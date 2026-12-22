@@ -1,0 +1,111 @@
+Lands only together with `chromium-mac-password-prompt-on-worker.patch`, never alone: that patch lets a page close while
+its password prompt is open, and this one makes the late answer harmless.
+
+A password prompt opened from Chromium's own Settings or password page answers only while that page is open. The prompt
+no longer holds the browser still, so its page can close first.
+Cards: the functions behind the card and autofill settings keep themselves alive, and after the answer used the
+`ContentAutofillClient` of a tab that was gone, a `CHECK` or a null pointer. They now stop.
+Passwords: the delegate that asks is shared by every password page of the profile and by Ardia's own settings, and
+cancels its prompt only when the last of them lets go. A closing page now cancels it, so "Delete all", import, copy and
+the reauthentication switch can't act for a page that is gone. If another password page opened that prompt, it gets a
+"no" and the person can ask again. Ardia's own settings ask through `ac_reauth.cc` and aren't affected.
+
+--- a/chrome/browser/extensions/api/autofill_private/autofill_private_api.cc
++++ b/chrome/browser/extensions/api/autofill_private/autofill_private_api.cc
+@@ -288,8 +288,9 @@ AutofillPrivateExtensionFunction::autofill_client() {
+   if (browser_context()) {
+     AutofillPrivateEventRouterFactory::GetForProfile(browser_context());
+   }
+-  return autofill::ContentAutofillClient::FromWebContents(
+-      GetSenderWebContents());
++  content::WebContents* sender = GetSenderWebContents();
++  return sender ? autofill::ContentAutofillClient::FromWebContents(sender)
++                : nullptr;
+ }
+ 
+ autofill::EntityDataManager*
+@@ -1072,6 +1073,10 @@ ExtensionFunction::ResponseAction AutofillPrivateGetLocalCardFunction::Run() {
+ // returned based on the auth result. We also log whether the auth was
+ // successful or not.
+ void AutofillPrivateGetLocalCardFunction::OnReauthFinished(bool can_retrieve) {
++  if (!autofill_client()) {
++    Respond(Error(kErrorAutofillClientUnavailable));
++    return;
++  }
+   if (!can_retrieve) {
+     LogMandatoryReauthSettingsPageEditCardEvent(
+         MandatoryReauthAuthenticationFlowEvent::kFlowFailed);
+@@ -1424,6 +1429,10 @@ AutofillPrivateGetEntityInstanceByGuidFunction::Run() {
+ void AutofillPrivateGetEntityInstanceByGuidFunction::OnReauthCompleted(
+     const autofill::EntityInstance& entity_instance,
+     bool auth_succeeded) {
++  if (!autofill_client()) {
++    Respond(Error(kErrorAutofillClientUnavailable));
++    return;
++  }
+   if (auth_succeeded) {
+     Respond(ArgumentList(
+         api::autofill_private::GetEntityInstanceByGuid::Results::Create(
+@@ -1755,6 +1764,10 @@ AutofillPrivateToggleAutofillAiReauthRequirementFunction::Run() {
+ 
+ void AutofillPrivateToggleAutofillAiReauthRequirementFunction::
+     OnReauthCompleted(bool auth_succeeded) {
++  if (!autofill_client()) {
++    Respond(Error(kErrorAutofillClientUnavailable));
++    return;
++  }
+   if (auth_succeeded) {
+     const bool new_val =
+         !autofill::prefs::IsAutofillAiReauthBeforeFillingEnabled(
+--- a/chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h
++++ b/chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h
+@@ -313,6 +313,8 @@ class PasswordsPrivateDelegate
+   virtual void DeleteAllPasswordManagerData(
+       base::OnceCallback<void(bool)> success_callback) = 0;
+ 
++  virtual void CancelAuthentication() = 0;
++
+   virtual std::optional<password_manager::CredentialUIEntry>
+   GetCredentialFromId(int credential_id) = 0;
+ 
+--- a/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
++++ b/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
+@@ -1198,6 +1198,12 @@ void PasswordsPrivateDelegateImpl::OnSyncShutdown(syncer::SyncService* sync) {
+   sync_service_observation_.Reset();
+ }
+ 
++void PasswordsPrivateDelegateImpl::CancelAuthentication() {
++  if (device_authenticator_) {
++    device_authenticator_->Cancel();
++  }
++}
++
+ void PasswordsPrivateDelegateImpl::OnReauthCompleted(bool authenticated) {
+   device_authenticator_.reset();
+ 
+--- a/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.h
++++ b/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.h
+@@ -210,6 +210,8 @@ class PasswordsPrivateDelegateImpl
+   void DeleteAllPasswordManagerData(
+       base::OnceCallback<void(bool)> success_callback) override;
+ 
++  void CancelAuthentication() override;
++
+   std::optional<password_manager::CredentialUIEntry> GetCredentialFromId(
+       int credential_id) override;
+ 
+--- a/chrome/browser/ui/webui/password_manager/password_manager_ui.cc
++++ b/chrome/browser/ui/webui/password_manager/password_manager_ui.cc
+@@ -859,7 +859,11 @@ PasswordManagerUI::PasswordManagerUI(content::WebUI* web_ui)
+                 PasswordManagerUI::kSharePasswordElementId});
+ }
+ 
+-PasswordManagerUI::~PasswordManagerUI() = default;
++PasswordManagerUI::~PasswordManagerUI() {
++  if (passwords_private_delegate_) {
++    passwords_private_delegate_->CancelAuthentication();
++  }
++}
+ 
+ // static
+ scoped_refptr<base::RefCountedMemory>
