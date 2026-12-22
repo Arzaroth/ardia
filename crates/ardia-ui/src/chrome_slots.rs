@@ -1525,6 +1525,7 @@ pub fn forget_window_views(window: &str) -> usize {
     window_views::forget_window(window)
 }
 
+#[cfg(test)]
 pub fn kept_window_views(window: &str) -> Vec<(&'static str, usize)> {
     window_views::kept_for(window)
 }

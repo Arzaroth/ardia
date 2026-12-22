@@ -45,6 +45,7 @@ pub fn forget_window(window: &str) -> usize {
     count
 }
 
+#[cfg(test)]
 pub fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     let kept = live_caches()
         .iter()
