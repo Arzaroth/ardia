@@ -9,6 +9,7 @@ struct HistoryList: View {
   @Environment(AppModel.self) private var app
   @Environment(LibraryStore.self) private var store
   @State private var visits: [HistoryVisit]?
+  @State private var shownQuery: String?
   @State private var changes = 0
   @State private var deleted: Set<String> = []
 
@@ -47,7 +48,9 @@ struct HistoryList: View {
       }
       let result = try? await store.source.history(query: query)
       guard !Task.isCancelled else { return }
-      visits = result?.filter { !deleted.contains($0.id) } ?? visits ?? []
+      if result == nil, shownQuery == query { return }
+      visits = result?.filter { !deleted.contains($0.id) } ?? []
+      shownQuery = query
     }
   }
 
@@ -55,7 +58,14 @@ struct HistoryList: View {
     let source = store.source
     deleted.formUnion(ids)
     withAnimation { visits?.removeAll { ids.contains($0.id) } }
-    Task { try? await source.deleteVisits(ids: ids) }
+    Task {
+      do {
+        try await source.deleteVisits(ids: ids)
+      } catch {
+        deleted.subtract(ids)
+        changes += 1
+      }
+    }
   }
 }
 
