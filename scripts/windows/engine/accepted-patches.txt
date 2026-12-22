@@ -114,6 +114,7 @@ chromium-linux-window-minimum-size.patch
 chromium-linux-geolocation.patch
 chromium-blink-page-snapshot.patch
 chromium-agent-tab-interceptors.patch
+chromium-desktop-leave-question.patch
 chromium-lean-mode-loader-hook.patch
 chromium-ardia-container-partitions.patch
 chromium-web-app-clean-up-keeps-containers.patch
