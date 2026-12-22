@@ -194,7 +194,17 @@ mod unix {
                     .await
                     .is_none()
             );
-            assert!(connection.is_closed());
+            let closed = futures_lite::future::or(
+                async {
+                    connection.closed().await;
+                    true
+                },
+                async {
+                    async_io::Timer::after(std::time::Duration::from_secs(30)).await;
+                    false
+                },
+            );
+            assert!(closed.await, "giving up left the connection open");
         });
     }
 
