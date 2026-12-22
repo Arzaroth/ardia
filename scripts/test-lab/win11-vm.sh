@@ -198,6 +198,7 @@ check_iso() {
 }
 
 put_key_on_disc() {
+  lab_key_only "$key"
   cp "$key.pub" "$dir/unattend/authorized_keys"
   cp "$test_lab_dir/win11/lab-ssh-key.ps1" "$dir/unattend/lab-ssh-key.ps1"
 }

@@ -437,6 +437,70 @@ test("lab host aliases come from the caller, never from the repo", () => {
   }
 });
 
+test("up adds this Mac's lab key to a Linux VM that takes no passwords, once, and keeps the keys already there", () => {
+  const root = mkdtempSync(join(scratch, "vm-key-"));
+  const [bin, guest, pins, calls, key] = ["bin", "guest", "known_hosts", "calls", "vm_ed25519"].map((name) => join(root, name));
+  for (const dir of [bin, join(guest, ".ssh"), pins]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(pins, "lab"), "lab ssh-ed25519 AAAA\n");
+  const keys = join(guest, ".ssh/authorized_keys");
+  writeFileSync(keys, "ssh-ed25519 OTHERMAC vm-tests");
+  const stub = (name, body) => writeFileSync(join(bin, name), `#!/bin/bash\necho "${name} $*" >>"${calls}"\n${body}\n`, { mode: 0o755 });
+  stub("tart", `case "$1" in list) [ "$2" = --quiet ] && echo lab || echo '[{"Name":"lab","State":"running"}]' ;; ip) echo 127.0.0.1 ;; exec) [ -z "$AGENT_DOWN" ] || { echo "no guest agent" >&2; exit 1; }; shift 2; exec "$@" ;; esac`);
+  stub("sudo", `[ "$1 $2 $3 $4" = "-n -H -u admin" ] || exit 9; shift 4; HOME="${guest}" exec "$@"`);
+  stub("ssh", `grep -v '^ *#' "${keys}" | grep -F -- "$(ssh-keygen -y -f "$2" | cut -d' ' -f1,2)" >/dev/null || exit 255`);
+  stub("sshpass", "exit 5");
+  stub("sleep", "");
+  const script = join(root, "linux-vm.sh");
+  writeFileSync(script, readFileSync(join(here, "linux-vm.sh"), "utf8").replace('. "$(dirname "$0")/lib.sh"', `. "${join(here, "lib.sh")}"\nexport PATH="${bin}:$PATH"`));
+  const up = (env = {}) => {
+    writeFileSync(calls, "");
+    const res = spawnSync("bash", [script, "up"], { encoding: "utf8", timeout: 20_000, env: { ...process.env, ARDIA_LAB_ROOT: root, ARDIA_LAB_VM_KEY: key, ARDIA_LAB_LINUX_VM: "lab", AGENT_DOWN: "", ...env } });
+    return { ...res, calls: readFileSync(calls, "utf8") };
+  };
+  const lines = () => readFileSync(keys, "utf8").trimEnd().split("\n");
+  const first = up();
+  assert.equal(first.status, 0, first.stderr);
+  const lab = readFileSync(`${key}.pub`, "utf8").trim();
+  assert.deepEqual(lines(), ["ssh-ed25519 OTHERMAC vm-tests", lab]);
+  assert.doesNotMatch(first.calls, /PRIVATE|sshpass/);
+  const again = up();
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.calls, /tart exec/, "a guest that knows the key isn't touched");
+  for (const file of [key, `${key}.pub`]) rmSync(file);
+  assert.equal(up().status, 0, "a new key is added too");
+  assert.equal(lines().length, 3);
+  for (const file of [key, `${key}.pub`]) rmSync(file);
+  const down = up({ AGENT_DOWN: "1" });
+  assert.equal(down.status, 1);
+  assert.match(down.stderr, /doesn't accept .*vm_ed25519; the guest agent said: no guest agent/);
+  assert.equal(lines().length, 3);
+});
+
+test("neither VM ever gets a personal key, not even through a link", () => {
+  const root = mkdtempSync(join(scratch, "personal-"));
+  const [bin, vm, calls] = [join(root, "bin"), join(root, "vm"), join(root, "calls")];
+  mkdirSync(bin);
+  mkdirSync(join(vm, "unattend"), { recursive: true });
+  writeFileSync(join(vm, "disk.qcow2"), "");
+  writeFileSync(join(root, "id_ed25519"), "private");
+  writeFileSync(join(root, "id_ed25519.pub"), "ssh-ed25519 MINE me\n");
+  symlinkSync(join(root, "id_ed25519"), join(root, "vm_link"));
+  symlinkSync(join(root, "id_ed25519.pub"), join(root, "vm_link.pub"));
+  for (const name of ["tart", "qemu-system-aarch64", "hdiutil"]) writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >>"${calls}"\n`, { mode: 0o755 });
+  writeFileSync(calls, "");
+  for (const [script, command] of [["linux-vm.sh", "up"], ["win11-vm.sh", "run"]]) {
+    for (const key of ["id_ed25519", "vm_link"]) {
+      const copy = join(root, script);
+      writeFileSync(copy, readFileSync(join(here, script), "utf8").replace('. "$(dirname "$0")/lib.sh"', `. "${join(here, "lib.sh")}"\nexport PATH="${bin}:$PATH"`));
+      const res = spawnSync("bash", [copy, command], { encoding: "utf8", timeout: 20_000, env: { ...process.env, HOME: root, ARDIA_LAB_ROOT: root, ARDIA_LAB_WIN_ROOT: root, ARDIA_LAB_WIN_DIR: vm, ARDIA_LAB_VM_KEY: join(root, key), ARDIA_LAB_WIN_KEY: join(root, key), ARDIA_LAB_LINUX_VM: "lab" } });
+      assert.equal(res.status, 1, `${script} ${key}: ${res.stderr}`);
+      assert.match(res.stderr, /looks like a personal key/);
+    }
+  }
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /run|clone|qemu|hdiutil/);
+  assert.deepEqual(readdirSync(join(vm, "unattend")), []);
+});
+
 test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps status read-only", async () => {
   const root = mkdtempSync(join(scratch, "vm space-"));
   const bin = join(root, "bin");

@@ -15,6 +15,13 @@ export test_lab_dir repo_root lab_root lab_remote_root linux_vm linux_vm_key lin
 die() { echo "error: $*" >&2; exit 1; }
 note() { echo "==> $*" >&2; }
 
+lab_key_only() {
+  local name
+  for name in "$1" "$(real_path "$1")"; do
+    [[ "$(basename "$name")" != id_* ]] || die "$1 looks like a personal key; a VM only ever gets a lab key"
+  done
+}
+
 ask_build_gate() {
   local gate="$HOME/.config/ardia/build-gate"
   [ ! -x "$gate" ] || "$gate" vm "$$" "$1" || exit 75
