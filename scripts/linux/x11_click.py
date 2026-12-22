@@ -1,4 +1,4 @@
-"""usage: x11_click.py --display DISPLAY (--at X,Y [--button N] | --keys KEYS | --focus)
+"""usage: x11_click.py --display DISPLAY (--at X,Y [--button N] | --keys KEYS | --focus | --close WINDOW)
 
 Moves the pointer of an X display to X,Y on its root window and presses and
 releases button N (default 1) there through the XTEST extension, so the server
@@ -6,6 +6,7 @@ routes it like a person's click: to whichever window takes input at that point.
 With --keys it types one chord instead, such as ctrl+t or Escape: the keys are
 pressed in order and released in reverse, and go wherever the keyboard focus is.
 With --focus it presses nothing and prints that window as JSON, with its parents.
+With --close it asks the window with that id to close, as its title bar button does.
 The Linux smoke test uses it to right-click Ardia's sidebar, click its page and
 open the command bar on X11 without xdotool."""
 
@@ -129,6 +130,38 @@ def keyboard_focus(display_name):
     return found
 
 
+def parse_window(text):
+    try:
+        window = int(text, 0)
+    except ValueError:
+        window = 0
+    if not 1 < window < 1 << 32:
+        raise argparse.ArgumentTypeError(f'{text!r} is not a window id such as 0x1a00004')
+    return window
+
+
+class CloseRequest(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_int), ('serial', ctypes.c_ulong), ('send_event', ctypes.c_int), ('display', ctypes.c_void_p),
+                ('window', ctypes.c_ulong), ('message_type', ctypes.c_ulong), ('format', ctypes.c_int), ('data', ctypes.c_long * 5),
+                ('padding', ctypes.c_long * 24)]
+
+
+CLIENT_MESSAGE = 33
+
+
+def close_window(display_name, window):
+    def fake(xlib, xtst, display):
+        xlib.XInternAtom.restype = ctypes.c_ulong
+        xlib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        xlib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        request = CloseRequest(type=CLIENT_MESSAGE, window=window, message_type=xlib.XInternAtom(display, b'WM_PROTOCOLS', 0), format=32)
+        request.data[0] = xlib.XInternAtom(display, b'WM_DELETE_WINDOW', 0)
+        if not xlib.XSendEvent(display, window, 0, 0, ctypes.byref(request)):
+            raise RuntimeError(f'{display_name} took no close request for {window:#x}')
+
+    send(display_name, fake)
+
+
 def click(display_name, point, button):
     def fake(xlib, xtst, display):
         x, y = point
@@ -163,11 +196,14 @@ def main(argv=None):
     target.add_argument('--at', type=parse_point)
     target.add_argument('--keys', type=parse_keys)
     target.add_argument('--focus', action='store_true')
+    target.add_argument('--close', type=parse_window)
     parser.add_argument('--button', type=parse_button, default=1)
     args = parser.parse_args(argv)
     try:
         if args.focus:
             print(json.dumps(keyboard_focus(args.display)))
+        elif args.close:
+            close_window(args.display, args.close)
         elif args.keys:
             type_chord(args.display, args.keys)
         else:

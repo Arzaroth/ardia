@@ -58,6 +58,16 @@ class DescribedFocusTest(unittest.TestCase):
         self.assertEqual(self.described(0), {'kind': 'none', 'windows': []})
 
 
+class ParseWindowTest(unittest.TestCase):
+    def test_reads_the_ids_xwininfo_prints(self):
+        self.assertEqual(x11_click.parse_window('0x1a00004'), 0x1a00004)
+
+    def test_refuses_anything_that_is_no_window(self):
+        for text in ('', '0', '1', 'settings', '-5', '0x100000000'):
+            with self.subTest(text=text), self.assertRaises(argparse.ArgumentTypeError):
+                x11_click.parse_window(text)
+
+
 class ArgumentsTest(unittest.TestCase):
     def test_takes_a_point_or_a_chord_but_not_both(self):
         for argv in (['--display', ':9'], ['--display', ':9', '--at', '1,2', '--keys', 'Escape'], ['--display', ':9', '--focus', '--at', '1,2']):

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as check from "./reauth-check.mjs";
-import { CODE_BOX, CONFIRM_TITLE, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, droppedError, fieldChanges, gapLine, keyboardWith, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, typingMissed, viewableWindow } from "./reauth-check.mjs";
+import { CODE_BOX, CONFIRM_TITLE, DIALOG_PARENT_MARKER, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, closedWindowLine, codeDrawn, droppedError, fieldChanges, gapLine, helperRunning, keyboardWith, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, settingsWindowId, typingMissed, viewableWindow } from "./reauth-check.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke-gpui.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
@@ -182,12 +182,14 @@ test("a run that skipped a step is incomplete, whatever the other steps said (#1
   const cancel = "PASS  cancel: closed";
   const wrong = "PASS  wrong-password: asked again";
   const login = "PASS  login-password: granted";
-  assert.deepEqual(check.missingSteps([cancel, wrong, login]), []);
-  assert.deepEqual(check.missingSteps([cancel, "GAP   wrong-password: dropped", "SKIP  login-password: not set"]), []);
-  assert.deepEqual(check.missingSteps(["GAP   cancel: dropped", login]), ["wrong-password"]);
-  assert.deepEqual(check.missingSteps([cancel, "SKIP  wrong-password: not run", login]), ["wrong-password"]);
-  assert.deepEqual(check.missingSteps([cancel, "INFO  wrong-password: mentioned", login]), ["wrong-password"]);
-  assert.deepEqual(check.missingSteps([]), ["cancel", "wrong-password", "login-password"]);
+  const closed = "SKIP  closed-window: an older engine";
+  assert.deepEqual(check.missingSteps([cancel, wrong, login, closed]), []);
+  assert.deepEqual(check.missingSteps([cancel, "GAP   wrong-password: dropped", "SKIP  login-password: not set", closed]), []);
+  assert.deepEqual(check.missingSteps(["GAP   cancel: dropped", login, closed]), ["wrong-password"]);
+  assert.deepEqual(check.missingSteps([cancel, "SKIP  wrong-password: not run", login, closed]), ["wrong-password"]);
+  assert.deepEqual(check.missingSteps([cancel, "INFO  wrong-password: mentioned", login, closed]), ["wrong-password"]);
+  assert.deepEqual(check.missingSteps([cancel, wrong, login]), ["closed-window"]);
+  assert.deepEqual(check.missingSteps([]), ["cancel", "wrong-password", "login-password", "closed-window"]);
 });
 
 test("a step passes only if the engine's last page was open when the question was asked and then closed", async () => {
@@ -219,7 +221,7 @@ test("a step passes only if the engine's last page was open when the question wa
   assert.deepEqual([shown.json.ok, shown.json.unproven, shown.annotations.length], [true, 1, 1]);
   assert.match(shown.summary, /\*\*Not proven:\*\* .* 1 step,/);
   assert.match(shown.annotations[0], /^::warning title=Linux reauth check not proven::UNPROVEN/);
-  assert.deepEqual(check.missingSteps(["PASS  cancel: closed", "PASS  wrong-password: asked again", unproven]), []);
+  assert.deepEqual(check.missingSteps(["PASS  cancel: closed", "PASS  wrong-password: asked again", unproven, "PASS  closed-window: refused once"]), []);
 });
 
 test("openPages counts pages and says nothing when DevTools can't tell", async () => {
@@ -293,8 +295,41 @@ test("a password that drew nothing names the window that had the keyboard before
   assert.equal(keyboardWith({ kind: "window", windows: [{ id: "0x9", name: "" }] }, dialog), "a window without a name (0x9)");
   assert.equal(keyboardWith({ kind: "pointer", windows: [] }, dialog), "the window under the pointer");
   assert.equal(keyboardWith({ kind: "none", windows: [] }, dialog), "no window");
-  assert.match(typingMissed(0, settings, settings, dialog), /\(0 pixels changed\)\. The keyboard was with "Settings" \(0xc00011\); see window-tree\.txt$/);
-  assert.match(typingMissed(3, inDialog, settings, dialog), /with "Confirm It's You", and after typing "Settings" \(0xc00011\);/);
+  assert.match(typingMissed("wrong-password", 0, settings, settings, dialog), /\(0 pixels changed\)\. The keyboard was with "Settings" \(0xc00011\); see window-tree\.txt$/);
+  assert.match(typingMissed("wrong-password", 3, inDialog, settings, dialog), /with "Confirm It's You", and after typing "Settings" \(0xc00011\);/);
+});
+
+test("closing the window that asked passes only with one refusal, nothing open and the check still running", () => {
+  const seen = { closed: true, checking: true, answers: ["Denied"], asking: false };
+  assert.match(closedWindowLine(seen), /^PASS  closed-window: /);
+  assert.match(closedWindowLine({ ...seen, checking: false }), /^UNPROVEN  closed-window: /);
+  assert.throws(() => closedWindowLine({ ...seen, closed: false }), /Settings stayed open/);
+  assert.throws(() => closedWindowLine({ ...seen, asking: true }), /was still open after the window that asked had closed/);
+  assert.throws(() => closedWindowLine({ ...seen, answers: [] }), /answered nothing/);
+  assert.throws(() => closedWindowLine({ ...seen, answers: ["Denied", "Denied"] }), /answered Denied, then Denied/);
+  assert.throws(() => closedWindowLine({ ...seen, answers: ["Granted"] }), /answered Granted/);
+  const { summary, json } = report([closedWindowLine({ ...seen, checking: false })]);
+  assert.equal(json.unproven, 1);
+  assert.match(summary, /password check ended before Settings closed/);
+  assert.doesNotMatch(summary, /last page/);
+});
+
+test("helperRunning sees only the password helper this Ardia started", () => {
+  const stats = { 7: "7 (ardia) S 1 7", 8: "8 (unix_chkpwd) S 7 7", 9: "9 (unix_chkpwd) S 70 70", 10: "10 (a) b) R 7 7" };
+  const proc = (pids) => ({ list: () => [...pids.map(String), "self"], read: (pid) => { if (!stats[pid]) throw new Error("gone"); return stats[pid]; } });
+  assert.equal(helperRunning([7], proc([7, 8, 9])), true);
+  assert.equal(helperRunning([7], proc([7, 9, 10, 11])), false);
+  assert.equal(helperRunning([], proc([8])), false);
+});
+
+test("settingsWindowId reads the id closeX11 needs, and nothing once Settings is gone", () => {
+  assert.equal(settingsWindowId('     0xc00010 "Settings": ("ardia-settings" "ardia-settings")  900x660+0+0  +190+182\n     0x1a00004 "Confirm": ("ardia" "Ardia")'), "0xc00010");
+  assert.equal(settingsWindowId('     0x1a00004 "Confirm": ("ardia" "Ardia")'), null);
+});
+
+test("the engine's own question name tells whether it ties the dialog to its window (#13521)", () => {
+  const host = readFileSync(new URL("../../engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc", import.meta.url), "utf8");
+  assert.ok(host.includes(`question.Set("question", "${DIALOG_PARENT_MARKER}")`));
 });
 
 test("noWindow tells an owner check that answered without asking from a click that missed", () => {

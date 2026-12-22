@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { cdpTargets, freePort } from "../verify-packaged-features.mjs";
-import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keyboardFocusX11, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
+import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, closeX11, encodePng, isTransientStartupTimeout, keyboardFocusX11, keysX11, markedEnvirons, markedPids, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
 
 const USAGE = `usage: node scripts/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox] [--record] [--allow-lost-answer]
 
 Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase:
 with no system bus, Show Code in Settings › Sync must open "Confirm It's You", and its Cancel button and a wrong password
 must reveal nothing. With ARDIA_LOGIN_PASSWORD set to a throwaway user's login password, which it types for real, that
-password must reveal the code. --allow-lost-answer is for an engine without the fix for #13236: a question its log proves it
+password must reveal the code. With an engine that ties the question to the window that asked (#13521), closing Settings while a
+wrong password is being checked must refuse exactly once and leave nothing open; if that check ends before Settings has closed, the
+step is UNPROVEN. --allow-lost-answer is for an engine without the fix for #13236: a question its log proves it
 dropped after a wrong password, and the app refused, is a GAP. An engine that has the fix gets none, and must
 keep each question open after its last page closes; a step that never saw that page close is UNPROVEN, not a PASS. --record saves reauth-<launch>.mp4 with ffmpeg. See scripts/linux/linux-ci.md › Reauth check.`
 
@@ -32,7 +34,10 @@ export const LOST_ANSWER = /\[sync\] device owner check refused by the engine on
 export const FIX_MARKER = "Ardia reauth: couldn't hold the profile";
 export const HOLD_MS = 30_000;
 export const AFTER_CLOSE_MS = 2_000;
-export const STEPS = ["cancel", "wrong-password", "login-password"];
+export const STEPS = ["cancel", "wrong-password", "login-password", "closed-window"];
+export const OPTIONAL_STEPS = ["login-password", "closed-window"];
+export const DIALOG_PARENT_MARKER = "dialogParent";
+export const LATE_ANSWER_MS = 3_000;
 export const GAP_ISSUE = "https://github.com/ardia-browser/ardia/issues/13236";
 const WAIT_MS = 30_000;
 
@@ -86,20 +91,20 @@ export async function sawSecondDialog(secondDialog, wait) {
 }
 
 export function missingSteps(results) {
-  return STEPS.filter((step) => !results.some((line) => /^(PASS|GAP|SKIP|UNPROVEN) +(\S+):/.exec(line)?.[2] === step && (step === "login-password" || !line.startsWith("SKIP"))));
+  return STEPS.filter((step) => !results.some((line) => /^(PASS|GAP|SKIP|UNPROVEN) +(\S+):/.exec(line)?.[2] === step && (OPTIONAL_STEPS.includes(step) || !line.startsWith("SKIP"))));
 }
 
-export function engineHasFix(runtime, chunk = 1 << 24) {
+export function engineHasFix(runtime, chunk = 1 << 24, marker = FIX_MARKER) {
   const binary = existsSync(join(runtime, PACKAGED_BROWSER)) ? PACKAGED_BROWSER : BUILT_BROWSER;
   const fd = openSync(join(runtime, binary), "r");
   try {
-    const kept = FIX_MARKER.length - 1;
+    const kept = marker.length - 1;
     const bytes = Buffer.alloc(chunk + kept);
     for (let held = 0; ; ) {
       const read = readSync(fd, bytes, held, chunk, null);
       if (!read) return false;
       const end = held + read;
-      if (bytes.subarray(0, end).includes(FIX_MARKER)) return true;
+      if (bytes.subarray(0, end).includes(marker)) return true;
       held = Math.min(kept, end);
       bytes.copy(bytes, 0, end - held, end);
     }
@@ -137,7 +142,11 @@ export function gapLine(error, allowed) {
 export function report(results) {
   const gaps = results.filter((line) => line.startsWith("GAP"));
   const unproven = results.filter((line) => line.startsWith("UNPROVEN"));
-  const open = unproven.length ? [`> **Not proven:** the engine's last page wasn't seen closing in ${unproven.length} step${unproven.length === 1 ? "" : "s"}, so this run doesn't show that "${CONFIRM_TITLE}" outlives it (#13236).`, ""] : [];
+  const pages = unproven.filter((line) => line.includes("#13236")).length;
+  const open = [
+    ...(pages ? [`> **Not proven:** the engine's last page wasn't seen closing in ${pages} step${pages === 1 ? "" : "s"}, so this run doesn't show that "${CONFIRM_TITLE}" outlives it (#13236).`, ""] : []),
+    ...(unproven.length > pages ? ["> **Not proven:** the password check ended before Settings closed, so this run doesn't show that a late result is dropped.", ""] : []),
+  ];
   const known = gaps.length ? [`> **Known bug hit, not a pass:** [#13236](${GAP_ISSUE}). The engine dropped "${CONFIRM_TITLE}" while it was open.`, ""] : [];
   return {
     summary: ["### Linux reauth check (no polkit)", ...known, ...open, "```", ...results, "```", ""].join("\n"),
@@ -158,6 +167,31 @@ export function viewableWindow(xwininfo) {
 export function settingsOrigin(tree) {
   const match = /\("ardia-settings" "ardia-settings"\)\s+\d+x\d+\+-?\d+\+-?\d+\s+\+(-?\d+)\+(-?\d+)/.exec(tree);
   return match ? { x: Number(match[1]), y: Number(match[2]) } : null;
+}
+
+export function settingsWindowId(tree) {
+  return /(0x[0-9a-f]+) [^\n]*\("ardia-settings" "ardia-settings"\)/.exec(tree)?.[1] ?? null;
+}
+
+export function helperRunning(ours, { list = () => readdirSync("/proc"), read = (pid) => readFileSync(`/proc/${pid}/stat`, "latin1") } = {}) {
+  const parents = new Set(ours.map(Number));
+  return list().filter((name) => /^\d+$/.test(name)).some((pid) => {
+    try {
+      const [, name, parent] = /^\d+ \((.*)\) \S (\d+)/s.exec(read(pid)) ?? [];
+      return name === "unix_chkpwd" && parents.has(Number(parent));
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function closedWindowLine({ closed, checking, answers, asking }) {
+  if (!closed) throw new Error("closed-window: Settings stayed open after its close request");
+  if (asking) throw new Error(`closed-window: "${CONFIRM_TITLE}" was still open after the window that asked had closed`);
+  if (answers.length !== 1 || answers[0] !== "Denied") throw new Error(`closed-window: closing the window that asked must refuse exactly once, but the engine answered ${answers.length ? answers.join(", then ") : "nothing"}`);
+  return checking
+    ? "PASS  closed-window: Settings closed while the password was being checked; the engine answered Denied once and nothing stayed open"
+    : "UNPROVEN  closed-window: the engine answered Denied once and nothing stayed open, but the password check had ended before Settings closed, so this doesn't show what a late result does";
 }
 
 export function codeDrawn({ width, pixels }, origin) {
@@ -195,10 +229,10 @@ export function keyboardWith({ kind, windows }, dialog) {
   return `${named ? `"${named.name}"` : "a window without a name"} (${windows[0].id})`;
 }
 
-export function typingMissed(typed, before, after, dialog) {
+export function typingMissed(label, typed, before, after, dialog) {
   const [first, last] = [before, after].map((focus) => keyboardWith(focus, dialog));
   const held = first === last ? first : `${first}, and after typing ${last}`;
-  return `wrong-password: typing drew nothing in the field (${typed} pixels changed). The keyboard was with ${held}; see window-tree.txt`;
+  return `${label}: typing drew nothing in the field (${typed} pixels changed). The keyboard was with ${held}; see window-tree.txt`;
 }
 
 export function noWindow(newChecks) {
@@ -315,6 +349,34 @@ export async function runCheck(options, env = process.env) {
       const checks = () => output.match(OWNER_CHECK) ?? [];
       const answers = () => checks().map((line) => ENGINE_ANSWER.exec(line)?.[1]).filter(Boolean);
       const type = (text) => [...text].forEach((key) => keysX11(display, key));
+      const typeSeen = async (label, window, text) => {
+        const empty = captureX11Frame(display, join(scratch, "frame.ppm"));
+        const heldBefore = keyboardFocusX11(display);
+        type(text);
+        await sleep(500);
+        const typed = fieldChanges(empty, capture(`${label}-typed`), window);
+        if (typed >= 200) return typed;
+        const heldAfter = keyboardFocusX11(display);
+        const tree = xwininfo(display, ["-root", "-tree"]);
+        writeFileSync(join(options.out, "window-tree.txt"), `${JSON.stringify({ heldBefore, heldAfter, dialog: window }, null, 2)}\n${tree}`, "utf8");
+        throw new Error(typingMissed(label, typed, heldBefore, heldAfter, window));
+      };
+      const closeAsker = async (answered, window) => {
+        const settings = () => settingsWindowId(xwininfo(display, ["-root", "-tree"]));
+        const asker = settings();
+        if (!asker) throw new Error("closed-window: found no Settings window to close");
+        const checking = () => helperRunning(markedPids(marker));
+        keysX11(display, "Return");
+        for (const deadline = Date.now() + WAIT_MS; dialog()?.id === window.id && Date.now() < deadline; ) await sleep(10);
+        closeX11(display, asker);
+        for (const deadline = Date.now() + WAIT_MS; settings() && Date.now() < deadline; ) await sleep(10);
+        const closed = !settings();
+        const wasChecking = closed && checking();
+        await until(Date.now() + WAIT_MS, () => !checking(), alive);
+        await sleep(LATE_ANSWER_MS);
+        capture("closed-window-after");
+        return closedWindowLine({ closed, checking: wasChecking, answers: answers().slice(answered), asking: Boolean(dialog()) });
+      };
       const drawn = (label) => {
         const origin = settingsOrigin(xwininfo(display, ["-root", "-tree"]));
         if (!origin) throw new Error("the Settings window is gone");
@@ -379,7 +441,7 @@ export async function runCheck(options, env = process.env) {
         clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
         return { held, ...seen };
       };
-      return { display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages };
+      return { display, alive, call, capture, dialog, answers, type, typeSeen, closeAsker, ask, settle, failIfDropped, outlivePages };
     };
     const quitUnlessGap = async (step) => {
       try {
@@ -394,7 +456,7 @@ export async function runCheck(options, env = process.env) {
       await call("quit");
     };
 
-    let { display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages } = await launch();
+    let { display, alive, call, capture, dialog, answers, type, typeSeen, closeAsker, ask, settle, failIfDropped, outlivePages } = await launch();
     await quitUnlessGap(async () => {
       let { answered, window } = await ask("cancel");
       clickX11(display, { x: window.x + Math.round(window.width * CANCEL_AT.x), y: window.y + Math.round(window.height * CANCEL_AT.y) }, 1);
@@ -403,16 +465,7 @@ export async function runCheck(options, env = process.env) {
 
       const wrong = await ask("wrong-password");
       ({ answered, window } = wrong);
-      const empty = captureX11Frame(display, join(scratch, "frame.ppm"));
-      const heldBefore = keyboardFocusX11(display);
-      type(`wrong${randomBytes(6).toString("hex")}`);
-      await sleep(500);
-      const typed = fieldChanges(empty, capture("wrong-password-typed"), window);
-      if (typed < 200) {
-        const heldAfter = keyboardFocusX11(display);
-        writeFileSync(join(options.out, "window-tree.txt"), `${JSON.stringify({ heldBefore, heldAfter, dialog: window }, null, 2)}\n${xwininfo(display, ["-root", "-tree"])}`, "utf8");
-        throw new Error(typingMissed(typed, heldBefore, heldAfter, window));
-      }
+      const typed = await typeSeen("wrong-password", window, `wrong${randomBytes(6).toString("hex")}`);
       keysX11(display, "Return");
       const again = await until(Date.now() + WAIT_MS, askedAgain({ answers, answered, dialog, window }), alive);
       capture("wrong-password-checked");
@@ -441,6 +494,16 @@ export async function runCheck(options, env = process.env) {
       });
     } else {
       results.push(`SKIP  login-password: ${LOGIN_PASSWORD_ENV} is not set`);
+    }
+    if (engineHasFix(layout.runtime, undefined, DIALOG_PARENT_MARKER)) {
+      ({ call, ask, typeSeen, closeAsker } = await launch());
+      await quitUnlessGap(async () => {
+        const { answered, window } = await ask("closed-window");
+        await typeSeen("closed-window", window, `wrong${randomBytes(6).toString("hex")}`);
+        results.push(await closeAsker(answered, window));
+      });
+    } else {
+      results.push("SKIP  closed-window: this engine doesn't tie the question to the window that asked (#13521)");
     }
     const missing = missingSteps(results);
     if (missing.length) throw new Error(`incomplete: no result for ${missing.join(", ")}`);
