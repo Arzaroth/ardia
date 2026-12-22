@@ -22,7 +22,7 @@ mod settings;
 
 #[cfg(test)]
 pub(crate) use settings::unreadable;
-pub use settings::{PREFS_FLUSH_AT_QUIT, Prefs};
+pub use settings::{Flushed, PREFS_FLUSH_AT_QUIT, Prefs};
 
 pub const RELEASE_FEED: &str = "https://github.com/ardia-browser/ardia/releases/latest/download/";
 pub const STABLE_FEED: &str = "windows-update-stable.feed";
