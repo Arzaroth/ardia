@@ -230,7 +230,6 @@ fn writing_into_a_watched_folder_reports_that_folder() {
     assert!(rx.recv_timeout(Duration::from_millis(800)).is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_stop_with_no_time_left_returns_while_a_change_is_still_being_handled() {
     use std::sync::Arc;
@@ -277,6 +276,7 @@ fn a_stop_with_time_left_finishes_before_it_returns() {
     assert!(left.upgrade().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn renaming_or_symlinking_a_watched_ancestor_reanchors_before_the_leaf_appears() {
     let (dir, parent) = tmp_sub("config");
