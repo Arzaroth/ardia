@@ -372,7 +372,8 @@ public final class WebSession {
   }
 
   public var tabIDsInUse: Set<String> {
-    Set(tabs.values.filter {
+    _ = mediaRevision
+    return Set(tabs.values.filter {
       $0.state.isFloatingVideo || $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true || $0.isCapturing
     }.map(\.id))
   }

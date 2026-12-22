@@ -41,6 +41,7 @@ public final class LiveServices {
   private var recentTabsWatch: Task<Void, Never>?
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
+  private var tabsInUseWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -153,6 +154,7 @@ public final class LiveServices {
     watchPrivateBrowsingEnd()
     watchRecentTabs()
     watchChosenLook()
+    watchTabsInUse()
     web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
@@ -206,6 +208,17 @@ public final class LiveServices {
         notifications.dismissPrivatePreview()
         web.sync(with: model.tabs)
         nightShade.endPrivateBrowsing()
+      }
+    }
+  }
+
+  private func watchTabsInUse() {
+    let web = web
+    tabsInUseWatch = Task { [weak self] in
+      var known = web.tabIDsInUse
+      for await inUse in Observations({ web.tabIDsInUse }) where inUse != known {
+        known = inUse
+        if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
       }
     }
   }

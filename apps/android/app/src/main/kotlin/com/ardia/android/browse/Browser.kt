@@ -270,7 +270,7 @@ class Browser(
     fun runAutoArchive() {
         scope.launch {
             val action = TabAction.RunAutoArchive(archiveInterval(), tabsInUse())
-            withContext(Dispatchers.IO) { store.apply(action) }?.endedPageIds?.forEach(::forgetPage)
+            withContext(Dispatchers.IO) { store.apply(action) }?.endedPageIds?.filter { tab(it) == null }?.forEach(::forgetPage)
         }
     }
 
