@@ -42,7 +42,7 @@
     "crates/ardia-app/src/import_run/platform/macos.rs": ["read_safari"],
     "crates/ardia-app/src/import_run/read/mod.rs": ["dia_profile_tabs"],
     "crates/ardia-app/src/import_run/spaces.rs": ["import_space"],
-    "crates/ardia-app/src/last_window.rs": ["opens_a_fresh_window", "restore_properties"],
+    "crates/ardia-app/src/last_window.rs": ["closed_window_waits", "opens_a_fresh_window", "restore_properties"],
     "crates/ardia-app/src/live/mod.rs": ["close_completed_tabs_with", "close_folder_tabs", "mark_completed_tabs_for", "sync_tabs"],
     "crates/ardia-app/src/media.rs": ["apply_auto_pip_for"],
     "crates/ardia-app/src/media_artwork.rs": ["artwork_settled"],

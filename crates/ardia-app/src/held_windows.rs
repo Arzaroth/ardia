@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use ardia_state::actions::{ActionError, Outcome};
 use ardia_state::{Action, BrowserState, ProfileId, TabId, WindowId};
@@ -55,7 +56,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn show_held_window_in(&self, profile: Option<&ProfileId>) -> bool {
-        if !self.show_held_windows() {
+        if !self.show_held_windows() && !self.reopen_owed_window() {
             return false;
         }
         let state = self.store().snapshot();
@@ -67,6 +68,16 @@ impl AppCoordinator {
             return false;
         };
         self.dispatch_quietly(Action::FocusWindow { window });
+        true
+    }
+
+    fn reopen_owed_window(&self) -> bool {
+        if !self.closed_window_owed.swap(false, Ordering::Relaxed)
+            || !crate::last_window::closed_window_waits(&self.store().snapshot())
+        {
+            return false;
+        }
+        self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         true
     }
 
@@ -546,6 +557,35 @@ mod tests {
         ardia_ui::host::UiHost::dispatch(&*launch.app, Action::NewTab { window, tab });
         settle(&launch.app);
         launch.assert_shown("a tab clicked open in the background");
+    }
+
+    #[test]
+    fn a_store_page_asked_for_shows_the_window_it_went_to() {
+        let launch = Launch::private(false);
+        let state = launch.app.store().snapshot();
+        let profile = state.windows[&launch.held[0]].profile_id.clone();
+        let page = "https://chromewebstore.google.com/detail/abc".to_owned();
+        launch.app.open_in_extension_profile(&profile, &[page]);
+        settle(&launch.app);
+        launch.assert_shown("a store page");
+    }
+
+    #[test]
+    fn new_window_brings_back_a_session_that_ended_by_closing_its_last_window() {
+        let launch = Launch::after(false, |store| {
+            for window in store.snapshot().window_order.iter().cloned() {
+                store.dispatch(Action::CloseWindow { window }).unwrap();
+            }
+        });
+        assert!(launch.held.is_empty() && !launch.app.holds_windows());
+        launch.app.open_home_window_now(None);
+        settle(&launch.app);
+        assert_eq!(launch.regular().len(), 1, "no empty window next to it");
+        let state = launch.app.store().snapshot();
+        assert!(state.tabs.values().any(|t| t.url == "https://second.test/"));
+        launch.app.open_home_window_now(None);
+        settle(&launch.app);
+        assert_eq!(launch.regular().len(), 2, "the next one is a new window");
     }
 
     #[test]

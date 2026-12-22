@@ -54,6 +54,11 @@ pub fn opens_a_fresh_window(state: &BrowserState) -> bool {
         && !state.closed.windows.last().is_some_and(|c| c.last_window)
 }
 
+pub fn closed_window_waits(state: &BrowserState) -> bool {
+    state.main_window_for(None).is_none()
+        && state.closed.windows.last().is_some_and(|c| c.last_window)
+}
+
 pub fn quits_without_windows(state: &BrowserState, background: bool, downloading: u32) -> bool {
     !background && downloading == 0 && state.windows.is_empty()
 }
