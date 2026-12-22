@@ -526,7 +526,21 @@ fn click(
     handle: WindowHandle<SettingsWindowView>,
     selector: &'static str,
 ) {
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let center = visual.debug_bounds(selector).expect(selector).center();
+    let window = visual.update(|window, _| window.viewport_size());
+    assert!(
+        Bounds::new(Point::default(), window).contains(&center),
+        "{selector} is outside the window, so a click can't reach it"
+    );
     super::support::click_selector(cx, handle.into(), selector);
+}
+
+fn show_the_whole_section(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) {
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_resize(size(px(850.), px(1600.)));
+    visual.run_until_parked();
 }
 
 #[gpui::test]
@@ -1152,6 +1166,16 @@ fn a_long_stall_reason_wraps_inside_the_section_instead_of_running_off_the_windo
 fn a_pause_after_crashes_says_why_and_keeps_every_row(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     let handle = open(cx, &host);
+    show_the_whole_section(cx, handle);
+    host.set_sync_status(on(SyncState::Updated));
+    cx.run_until_parked();
+    click(cx, handle, "sync-connect");
+    assert_eq!(sheet(cx, handle), Some("connect"));
+    run(cx, handle, "close");
+    run(cx, handle, "stop");
+    click(cx, handle, "sync-stop-kit");
+    assert_eq!(sheet(cx, handle), Some("recoveryKit"));
+    run(cx, handle, "close");
     let mut status = on(SyncState::Paused);
     status.engine.error = Some(PAUSED_AFTER_CRASHES.into());
     status.data_types = [("history".to_owned(), true)].into();
@@ -1217,6 +1241,7 @@ fn a_refused_delete_leads_to_the_phrase_and_a_later_one_clears_the_message(
 ) {
     let host = MockUiHost::fresh();
     let handle = open(cx, &host);
+    show_the_whole_section(cx, handle);
     let delete = |cx: &mut TestAppContext, answer| {
         for step in ["stop", "stopConfirm", "understood"] {
             run(cx, handle, step);
