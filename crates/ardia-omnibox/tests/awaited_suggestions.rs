@@ -13,12 +13,14 @@ struct Typed<'a> {
     open_tabs: bool,
     remote_rows: RemoteRows,
     remote: &'a [String],
+    sites: &'a [(String, String)],
+    guides: Option<usize>,
     providers: &'a [ProviderSection],
     limit: Option<usize>,
 }
 
 fn listed(typed: Typed<'_>) -> Vec<Suggestion> {
-    let pages: Vec<_> = (0..8)
+    let pages: Vec<_> = (0..typed.guides.unwrap_or(8))
         .map(|n| {
             let url = format!("https://docs.example.com/react-{n}");
             (TabId::new(format!("t{n}")), url, format!("React guide {n}"))
@@ -48,6 +50,7 @@ fn listed(typed: Typed<'_>) -> Vec<Suggestion> {
     options.website_first = typed.website_first;
     options.remote_rows = typed.remote_rows;
     options.remote = typed.remote;
+    options.remote_sites = typed.sites;
     options.providers = typed.providers;
     options.limit = typed.limit.unwrap_or(options.limit);
     build_suggestions("react", &index, &tabs, &options).items
@@ -109,5 +112,47 @@ fn a_provider_row_and_open_tabs_keep_their_place_when_the_wait_ends() {
         };
         let (awaited, settled) = (with(RemoteRows::Awaited), with(RemoteRows::Settled));
         assert_eq!(settled[..awaited.len()], awaited, "open tabs: {open_tabs}");
+    }
+}
+
+#[test]
+fn a_late_answer_goes_below_every_row_already_listed() {
+    let remote = ["react hooks", "react router"].map(String::from);
+    let sites = [("https://react.dev/".to_owned(), "React".to_owned())];
+    let sections = [ProviderSection {
+        id: "docs".into(),
+        title: "Docs".into(),
+        rows: vec![ProviderRow {
+            title: "React notes".into(),
+            url: "https://notes.example.com/react".into(),
+            subtitle: None,
+            icon: None,
+        }],
+    }];
+    for guides in [0, 2, 5, 8] {
+        for open_tabs in [false, true] {
+            for providers in [&sections[..], &[]] {
+                let without = Typed {
+                    website_first: true,
+                    open_tabs,
+                    providers,
+                    guides: Some(guides),
+                    limit: Some(8),
+                    ..Typed::default()
+                };
+                let before = listed(without);
+                let after = listed(Typed {
+                    remote_rows: RemoteRows::Late,
+                    remote: &remote,
+                    sites: &sites,
+                    ..without
+                });
+                let case = format!("{guides} guides, open tabs: {open_tabs}");
+                assert_eq!(after[..before.len()], before, "{case}");
+                if guides < 5 {
+                    assert_eq!(after.len(), before.len() + 3, "{case}: {after:?}");
+                }
+            }
+        }
     }
 }

@@ -1008,6 +1008,14 @@ impl CommandPanel {
         self.show_waiting_rows(cx);
     }
 
+    fn waiting_rows_add_below(&self) -> bool {
+        let shown = &self.result.items;
+        self.waiting_rows
+            .as_ref()
+            .and_then(|rows| rows.result.items.get(..shown.len()))
+            .is_some_and(|start| same_rows(shown, start))
+    }
+
     fn show_waiting_rows(&mut self, cx: &mut gpui::App) {
         let Some(rows) = self.waiting_rows.take() else {
             return;
@@ -1720,7 +1728,7 @@ impl CommandPanel {
             self.drop_remote(state, window, now, cx);
             return;
         }
-        self.engine_reply.reset();
+        self.engine_reply.came(self.remote_key());
         self.remote = parsed.queries;
         self.remote_sites = parsed.sites;
         self.remote_for = ask.key.clone();
@@ -1741,14 +1749,14 @@ impl CommandPanel {
         now: i64,
         cx: &mut gpui::App,
     ) {
-        let held_back = self.engine_rows(state, window) == RemoteRows::Awaited;
+        let held_back = self.scope.is_none() && self.engine_reply.is_due(&self.remote_key());
         let shown = self.remote_fits_typed();
         self.engine_reply.never_came();
         self.forget_remote();
         if shown || held_back {
             self.rebuild_for_remote(state, window, now, cx);
         }
-        if shown {
+        if shown || self.waiting_rows_add_below() {
             self.show_waiting_rows(cx);
         }
     }

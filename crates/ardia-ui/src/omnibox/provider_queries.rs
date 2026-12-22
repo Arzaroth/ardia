@@ -68,12 +68,15 @@ impl CommandPanel {
     }
 
     pub(super) fn engine_rows(&self, state: &BrowserState, window: &WindowId) -> RemoteRows {
+        let typed = self.remote_key();
         let awaited = self.scope.is_none()
-            && self.engine_reply.is_due(&self.remote_key())
+            && self.engine_reply.is_due(&typed)
             && !self.remote_fits_typed()
             && self.remote_request(state, window).is_some();
         if awaited {
             RemoteRows::Awaited
+        } else if self.engine_reply.is_late(&typed) {
+            RemoteRows::Late
         } else {
             RemoteRows::Settled
         }
