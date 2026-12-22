@@ -22,6 +22,18 @@ impl AppCoordinator {
         reply
     }
 
+    pub(crate) fn ask_for_files_to_open(
+        &self,
+        window: Option<WindowId>,
+        private: bool,
+    ) -> Result<(), String> {
+        if self.config.background || self.is_shutting_down() {
+            return Err("a hidden or closing instance doesn't show the file picker".into());
+        }
+        self.effect(crate::coordinator::ShellEffect::ChooseFilesToOpen { window, private });
+        Ok(())
+    }
+
     pub(crate) fn show_text_prompt(
         &self,
         window: &WindowId,
@@ -98,8 +110,4 @@ impl AppCoordinator {
         }
         Some(self.ask_confirmation(Some(window.clone()), question, cancel))
     }
-}
-
-pub(crate) fn ask_extension_link() -> Option<impl Future<Output = Option<String>> + Send> {
-    None::<std::future::Ready<Option<String>>>
 }

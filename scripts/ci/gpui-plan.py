@@ -21,7 +21,11 @@ LINT_ONLY = (
     "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
 )
 CLIPPY_ONLY = ("clippy.toml",)
-CHECKS_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh")
+CHECKS_SCRIPTS = (
+    "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
+    "scripts/lib/current-copy.sh", "scripts/agent/deadline",
+)
+MAC_BUNDLE_ONLY = ("scripts/release/gpui-premain-dylibs.mjs",)
 GPUI_INPUTS = (
     "crates/*", "third_party/*",
     "packages/core-rs/crates/ardia-crypto/*", "packages/core-rs/crates/ardia-sync-core/*",
@@ -36,14 +40,14 @@ GPUI_INPUTS = (
     "scripts/ci/gpui-plan.py", "scripts/ci/gpui-plan.test.py",
     "engine/chromium/*.icns", "engine/chromium/resources/*", "engine/chromium/*/resources/*",
     "engine/patches/build/chromium-originals/resources/*", "engine/patches/build/chromium-originals/*/resources/*",
-    ".github/workflows/agent-check.yml", ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
+    ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", "scripts/gpui-checks.sh",
     "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh",
     "scripts/lib/releases.sh", "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
     "sgconfig.yml", "tools/lint-rules/*", "scripts/agent/deadline",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/metal-fallback/xcrun",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/rustup.sh", "scripts/ci/free-disk.sh",
-    "scripts/ci/gpui-film-tools.sh", "scripts/ci/gpui-rustdoc.rs",
+    "scripts/ci/gpui-rustdoc.rs",
     "scripts/ci/gpui-tests.py", "scripts/ci/gpui-tests.test.py", "scripts/ci/xcode-cache-build.sh",
     "engine/chromium/src/chrome/browser/ardia/*", "engine/ardiacore/src/ardia/core/*",
     "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
@@ -63,7 +67,7 @@ MAC_ONLY = (
     "crates/ardia-engine/tests/appkit_main_thread/*", "crates/ardia-engine/tests/framework_load/*",
     "*/macos/*", "*_macos.rs", "*_mac.rs",
     *MAC_SOURCES,
-    "scripts/build-gpui-macos.sh", "scripts/release/gpui-premain-dylibs.mjs", "scripts/ci/gpui-film-tools.sh",
+    "scripts/build-gpui-macos.sh",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-fallback/xcrun", "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh",
 )
 LINUX_ONLY = (
@@ -109,7 +113,7 @@ PACKAGE_IGNORED = MOBILE_ONLY_PATHS + (
 ALL_OS = frozenset(BACKENDS)
 ALL_BUILDS = frozenset((os_name, test) for os_name in ALL_OS for test in (False, True))
 MACOS_CLIPPY_CRATES = frozenset({"ardia-webkit", "ardia-engine", "ardia-app", "ardia-hotpatch"})
-LINUX_SHARDS = 12
+LINUX_SHARDS = 8
 WINDOWS_SHARDS = 5
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
@@ -933,7 +937,8 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     lint_only = any(matches(path, LINT_ONLY) for path in paths)
     clippy_only = any(matches(path, CLIPPY_ONLY) for path in paths)
     checks_script = any(matches(path, CHECKS_SCRIPTS) for path in paths)
-    build_paths = [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY + CHECKS_SCRIPTS)]
+    mac_bundle_only = any(matches(path, MAC_BUNDLE_ONLY) for path in paths)
+    build_paths = [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY + CHECKS_SCRIPTS + MAC_BUNDLE_ONLY)]
     only = {path: platform_path(path) or file_only.get(path) for path in build_paths}
     roots = {path: input_roots(packages, path, only[path]) for path in build_paths}
     shared = [path for path in build_paths if not only[path]]
@@ -969,6 +974,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     bundle = full or (
         land and (
             checks_script
+            or mac_bundle_only
             or any(
                 only[path] in (None, "macos") and not matches(path, ("*/tests/*",)) and matches(path, MAC_BUNDLE)
                 for path in build_paths
@@ -1079,7 +1085,7 @@ def package_rules(platform):
         "packages/core-rs/Cargo.toml", "packages/core-rs/Cargo.lock", "packages/core-rs/rust-toolchain.toml",
         "packages/core-rs/crates/ardia-update-verify/*", "packages/core-rs/crates/ardia-update-core/*",
         "packages/core-rs/crates/ardia-crypto/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/ci/rustup.sh",
+        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/lib/control-start.mjs", "scripts/ci/rustup.sh",
         f"crates/*/{platform}_*",
     )
     if platform == "linux":

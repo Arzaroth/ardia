@@ -1488,6 +1488,9 @@ longer reached from the GPUI app.
     falls back to a window manager frame and Ardia suppresses its own buttons. `WindowFrame` in
     `crates/ardia-ui/src/window/caption_buttons.rs` keeps layout and drawing in agreement. Resize edges and corner
     radii always follow the actual decorations. A decoration configure fires GPUI's appearance callback to redraw.
+    On a tiling desktop (`XDG_CURRENT_DESKTOP`, the list in `client_frame.rs`) the outer corners stay square even in
+    Ardia's own frame: niri grants the client frame Ardia asks for and then doesn't report the window as tiled. The
+    desktop's own border radius then clips the window.
   - **Resize edges.** A window that draws its own frame, isn't maximized or full screen and can be resized gets
     resize edges: 5 pt along each side and 10 pt squares at the corners, inside the window, skipping any edge the
     compositor reports as tiled (`resize_edges`). A press starts the compositor's own resize
@@ -2141,8 +2144,9 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     `ardia-default-search-engine`: Chrome resolves the default engine's searches by keyword, so Ardia's own shortcut
     could otherwise send them to another engine that shares it, an extension's say.
   - GPUI sends the user's choice. Chromium preserves policy and extension overrides in each affected profile
-    without copying them into other profiles. The request is checked first (name up to 256
-    characters, keyword up to 256, an http or https URL up to 2048 with `%s`, no control characters).
+    without copying them into other profiles. The desktop service accepts saved names, shortcuts and full
+    HTTP(S) templates with `%s`, and rejects control characters. Only the legacy shell's `search.setEngineName`
+    caps the name and keyword at 256 Unicode code points each and the template at 2048 bytes.
 - **Suggestions from extension engines.** A provider's `suggest_url` gets suggestions, as on macOS. Besides the
   built-in engines' endpoints, `CanFetchSuggestions` (`ac_linux_suggest.cc`) accepts the suggestions endpoint (https
   origin and path, then `?`) of an engine an extension controls in a loaded regular profile's TemplateURLService.
@@ -2374,8 +2378,11 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 - **Sources.** Chromium-family profiles under `$XDG_CONFIG_HOME`: Chrome, Chromium, Brave, Edge, Vivaldi, Opera and
   Helium, plus Flatpak and Snap variants. Also Firefox (native, Flatpak, Snap), LibreWolf and Zen (native and
   Flatpak). Firefox 147 and Zen follow the XDG layout: a new install lives in `$XDG_CONFIG_HOME/mozilla/firefox` or
-  `$XDG_CONFIG_HOME/zen`, and an older one stays in `~/.mozilla/firefox` or `~/.zen`. Import reads the older folder
-  when it holds a `profiles.ini`, which an install from before the change keeps using, and otherwise the XDG one; the Flatpaks have the
+  `$XDG_CONFIG_HOME/zen`, and an older one stays in `~/.mozilla/firefox` or `~/.zen`. The GPUI app reads the folder
+  whose profiles were written last (`crates/ardia-app/src/import/paths.rs`), chooses the same way for a Chromium
+  browser between `$XDG_CONFIG_HOME` and `~/.config`, and lists a profile reached through a
+  linked folder once. The engine's own importer reads the older folder when it holds a `profiles.ini`, which an
+  install from before the change keeps using, and otherwise the XDG one. It also reads the Flatpaks, which have the
   same pair under `~/.var/app/<app id>/` (`.mozilla/firefox` or `.zen`, then `config/…`).
 - **Kinds.** Bookmarks, history, passwords, cookies, addresses, cards, open tabs and favicons. Zen also brings its
   sidebar, as on the Mac and Windows (`ac_linux_import_zen.cc`): its spaces, Essentials, pinned tabs and folders, and
@@ -2521,6 +2528,14 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
   without a crash (`DumpWithoutCrashing`) is skipped. Nothing else from the dump leaves the shell: it holds stack
   memory, which can hold page content. The shared client sends it under the same consent as the Mac (sharing on only);
   the browser binary is stripped, so its frames are offsets, named later against the engine's symbols by build ID.
+- **Core dumps.** A page has over 1 TB of address space reserved, so when one crashed, handing its memory to
+  `systemd-coredump` kept the dead process running for minutes with a core busy, and Ardia didn't see that the page was
+  gone (#14134). `ardia-launch` therefore starts the app with a `coredump_filter` that leaves memory out, which page, GPU
+  and helper processes inherit, and the app gives its own main process back the filter the launcher found
+  (`crates/ardia-app-host/src/linux.rs`). So a core dump of the main process is as complete as before, except in the first
+  moments of a launch. To debug a page with a full core dump, start Ardia with `ARDIA_CORE_DUMPS=full`. A filter that
+  already asks for more than the kernel's default is left alone, and core size limits are never changed. Ardia's own crash
+  dumps (above) don't depend on any of this.
 - **One owner for the choice.** A window that isn't the telemetry owner (Settings, a second browser window) doesn't
   write `telemetry.json`. Turning sharing on or off, dismissing the new-tab question, starting or stopping a report's
   14-day watch and making the first anonymous ID are `choice` requests the owner runs (`telemetryChoice.ts`,
@@ -2632,8 +2647,10 @@ Mac leaves `source` out too when it doesn't know.
   as on the Mac.
 - **`--incognito` and `--new-window` (GPUI app).** The app library adds `--no-startup-window`, so Chromium opens no
   window of its own for either switch. At launch the app reads them from its launch arguments (`take_launch` in
-  `crates/ardia-app/src/launch_open.rs`): once the restored windows are up, `--incognito` opens an Ardia private window
-  holding all the launch's links, which never reach a regular window or Little Ardia, and `--new-window` with links
+  `crates/ardia-app/src/launch_open.rs`): a cold `--incognito` launch shows only an Ardia private window
+  holding all the launch's links, which never reach a regular window or Little Ardia. The session loads, saves and syncs
+  as usual, but its regular windows are held (`crates/ardia-app/src/held_windows.rs`): no native window, no page and no
+  auto clean-up until something asks for a regular window. `--new-window` with links
   opens them all in a new window after `tab.opening` decides its first link, as for a link from another app. A second
   launch with either switch reaches a running Ardia through Chromium's singleton. `ShellWindowFor`
   (`ac_linux_open_urls.cc`) turns it into a window request with `private` set for `--incognito` and the launch's links
@@ -3085,10 +3102,10 @@ A background instance rejects without fetching.
 - **Choosers.** File and folder choosers go through `ui::SelectFileDialog`: the XDG portal, GTK or KDE, as Chromium
   picks. Each window has one chooser; a stale one is replaced and answered as cancelled. Background instances answer
   from `<user data>/file-chooser.txt` or cancel.
-- **Show in Folder.** It tries, in order:
-  1. the portal's `OpenDirectory`;
-  2. `org.freedesktop.FileManager1.ShowItems`;
-  3. `xdg-open` on the folder.
+- **Show in Files.** For a regular file, the GPUI app asks the desktop portal to select it with
+  `OpenDirectory`. Cancellation stops the request. If the portal is unavailable or fails, the app tries
+  `org.freedesktop.FileManager1.ShowItems` directly. When neither can select the file, it tries
+  `gio open` and then `xdg-open` on the containing folder. Neither command receives the downloaded file.
 - **Trash.** Move to Trash follows the freedesktop spec per volume (`$topdir/.Trash/$uid`, else `.Trash-$uid`). It
   opens through handles and refuses symlinks.
 - **Private downloads.** These always ask where to save, as Chrome's incognito does. They reach only their own window

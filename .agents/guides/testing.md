@@ -54,6 +54,9 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   update both coverage checks in `release.yml`. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
   the median per-file timings in several full runs. Each shard computes the whole partition independently, so the
   shard 1 allowance uses fixed weights for four workers per runner, independent of local CPU availability.
+- **Skipped root tests**: the root test job prints a `SKIP` line for every test that skips, and fails on one whose
+  reason isn't about needing a Mac or listed in `scripts/ci/select-root-tests.mjs`. Always give a skip a reason. Get Chromium from
+  `scripts/lib/test-chromium.mjs` and a built uBlock Origin from `patchedUblock` in `scripts/lib/ublock-pinned.mjs`.
 - Local `test:root` runs its files 12 at a time (`--test-concurrency=12` in `package.json`), so its wall time is the
   slowest file's. A root test file stays under about 30 s on a 4-vCPU runner: shrink a script's budgets through an
   environment variable it reads (`AC_LOCKED_SLICE` under `AC_LOCK_ROOT`, `APPCAST_DELTA_FETCH_PAUSE_SECONDS`) or an
@@ -142,7 +145,8 @@ failed or were not run. Simulator Face ID and Keychain checks do not prove hardw
 
 The Mac app's tests are written in Rust. `scripts/gpui-checks.sh` runs the Rust checks locally, and
 `scripts/check-fast.sh` runs the quick subset (`.agents/guides/gpui-checks.md`). View tests render
-without a window (`ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots`), the configuration matrix runs every layout
+without a window (`ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots`; on Linux add `--features gpui_platform/x11` and
+`FONTCONFIG_FILE=third_party/gpui/gpui_linux/src/linux/test-fonts.conf`, or no text is drawn), the configuration matrix runs every layout
 and mode (`scripts/agent/config-matrix`), and a hidden instance is driven through its control socket
 (`spec/control-socket.md`; `ARDIA_TEST_INPUT=1` for real mouse and keys) and CDP for pages. The React Native Mac app's
 harnesses (`apps/browser/scripts/*-test.mjs`, the ArdiaCore acceptance run) were deleted with it; git history keeps
@@ -415,3 +419,6 @@ free `windows-latest`. `GPUI macOS (native)` and `GPUI macOS bundle` both run on
 Both jobs and the Windows test build skip draft pull requests unless labelled `full-ci` or `land`. Marking a draft
 ready for review runs them, and the Land gate refuses a draft. The Agent check workflow reads the macOS cache for
 its Xcode version.
+
+`crates/ardia-engine/tests/kept_panels.mm` opens real windows and file panels, because AppKit only drops a sheet that is really
+on screen. It runs on CI and is skipped elsewhere: set `ARDIA_TEST_DESKTOP=1` on a Mac nobody is using to run it.

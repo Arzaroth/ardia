@@ -38,6 +38,33 @@ impl AppCoordinator {
         reply
     }
 
+    pub(crate) fn ask_for_files_to_open(
+        &self,
+        window: Option<WindowId>,
+        private: bool,
+    ) -> Result<(), String> {
+        let engine = self.engine().ok_or("there's no engine")?;
+        let parent = window
+            .as_ref()
+            .filter(|_| self.config.hosts_native_windows)
+            .and_then(|id| self.engine_window(id));
+        let reply = engine.choose_files_to_open(parent);
+        let me = self.weak();
+        self.spawn(async move {
+            let answer = reply.await;
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            match answer {
+                Ok(paths) => me.open_chosen_files(window.as_ref(), private, paths),
+                Err(problem) => {
+                    me.say_the_file_picker_failed(window.as_ref(), &problem.to_string());
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub(crate) fn show_text_prompt(
         &self,
         window: &WindowId,
@@ -190,23 +217,37 @@ impl AppCoordinator {
     }
 }
 
-pub(crate) fn ask_extension_link() -> Option<impl Future<Output = Option<String>> + Send> {
-    use ardia_engine::macos::dialogs::Alert;
-    let asked = Alert::prompt(
-        "Add Extension from a Link",
-        "Paste a Chrome Web Store link or extension ID.",
-        "",
-        "chromewebstore.google.com/detail/…",
-        "Add",
-    )
-    .show(None);
-    Some(async move {
-        asked
-            .await
-            .ok()
-            .filter(|response| response.chose(0))
-            .and_then(|response| response.entered_text().map(str::to_owned))
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
-    })
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use ardia_engine::mock::MockCall;
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_state::ids::IdGen;
+
+    use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+
+    #[test]
+    fn open_file_asks_the_engine_and_opens_what_was_chosen() {
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "open-file",
+        )));
+        let engine = Arc::new(MockBrowserEngine::started());
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+        app.start();
+        app.poll_parked();
+        engine.set_chosen_files([
+            PathBuf::from("/tmp/ardia notes.html"),
+            PathBuf::from("relative.txt"),
+        ]);
+        app.run_command("openFile", None).unwrap();
+        app.poll_parked();
+        assert!(engine.calls().contains(&MockCall::ChooseFilesToOpen(None)));
+        let state = app.store().snapshot();
+        let opened: Vec<&str> = state.tabs.values().map(|tab| tab.url.as_str()).collect();
+        assert!(opened.contains(&"file:///tmp/ardia%20notes.html"));
+        assert!(opened.iter().all(|url| !url.contains("relative")));
+    }
 }

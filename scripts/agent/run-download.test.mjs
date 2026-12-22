@@ -26,7 +26,7 @@ writeFileSync(
   `#!/bin/bash
 echo "$*" >> "${ghLog}"
 case "$*" in
-  "auth status" | "run download"*) ;;
+  "auth token" | "run download"*) ;;
   *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
   *"actions/runs/5150 --jq"*) echo "completed success" ;;
@@ -105,7 +105,7 @@ function agentRun(...args) {
     cwd: repo,
     encoding: "utf8",
     timeout: 60_000,
-    env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0" }),
+    env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0" }),
   });
   const calls = existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n") : [];
   return { ...result, dispatch: calls.find((line) => line.includes("dispatches")) };

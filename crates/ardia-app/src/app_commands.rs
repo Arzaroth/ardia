@@ -355,6 +355,10 @@ impl AppCoordinator {
             self.save_release_notes_in_background(plan);
             return;
         }
+        if self.holds_windows() {
+            self.note_release_notes_launch(plan);
+            return;
+        }
         self.after_first_windows(move |coordinator| {
             coordinator.open_release_notes_after_update(plan);
         });
@@ -719,6 +723,52 @@ mod tests {
             .map(|tab| tab.url.clone())
             .collect();
         assert_eq!(relaunch_urls, vec!["https://restored.example/".to_owned()]);
+    }
+
+    #[test]
+    fn release_notes_after_an_update_wait_until_a_private_launch_shows_a_regular_window() {
+        let dir = tempfile::tempdir().expect("dir");
+        let data = ardia_state::DataDir::new(dir.path());
+        save_tracked_release_notes(&data, "0.2.50-nightly.2");
+        let (app, wakes) = build_release_notes_coordinator(
+            dir.path(),
+            "0.2.50-nightly.3",
+            true,
+            "https://restored.example/",
+            crate::CoordinatorConfig {
+                dev_build: false,
+                launch_window: Some(crate::launch_open::LaunchWindow::Private),
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        let shown = |app: &AppCoordinator| -> Vec<String> {
+            let state = app.store().snapshot();
+            let window = state.main_window_for(None).expect("the saved window");
+            let tabs = state.view_tabs(window.as_str(), None);
+            tabs.into_iter().map(|tab| tab.url.clone()).collect()
+        };
+        app.take_launch(&["--incognito".to_owned()], Vec::new());
+        app.start();
+        settle_release_notes(&app, &wakes);
+        app.pump();
+        assert!(
+            app.holds_windows(),
+            "release notes showed the saved windows"
+        );
+        assert_eq!(shown(&app), vec!["https://restored.example/".to_owned()]);
+        assert_eq!(marker(&data).as_deref(), Some("0.2.50-nightly.2"));
+        app.open_home_window_now(None);
+        settle_release_notes(&app, &wakes);
+        app.pump();
+        assert!(!app.holds_windows());
+        assert_eq!(
+            shown(&app),
+            vec![
+                "https://restored.example/".to_owned(),
+                "https://ardia.dev/release-notes#0.2.50-nightly.3".to_owned(),
+            ]
+        );
+        wait_for_marker(&data, "0.2.50-nightly.3");
     }
 
     #[test]
@@ -1771,6 +1821,7 @@ mod tests {
         fn devtools_tool_step_reaches_the_engine_and_resets_on_close(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             use ardia_engine::{BrowserEngine, TabCommand, mock::MockCall};
             use ardia_ui::DevToolsTool::{Console, Network};
 
@@ -1824,6 +1875,7 @@ mod tests {
 
         #[gpui::test]
         fn menu_copy_url_copies_the_clean_link_like_the_shortcut(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             app.dispatch_action(Action::NewTab {
                 window,
@@ -1843,6 +1895,7 @@ mod tests {
         fn menu_copy_url_in_little_ardia_copies_the_clean_link_and_toasts(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, _) = opened(cx);
             let little = app
                 .dispatch_action(Action::OpenWindow {
@@ -1885,6 +1938,7 @@ mod tests {
 
         #[gpui::test]
         fn menu_copy_url_copies_the_peek_over_the_tab_under_it(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             let source = app
                 .dispatch_action(Action::NewTab {
@@ -1915,6 +1969,7 @@ mod tests {
         fn copying_the_url_of_a_page_still_waiting_for_its_first_document_is_counted(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let _started = crate::telemetry::test_client::start(true);
             let (app, window, mock) = opened_with_engine(cx);
             let tab = app
@@ -1955,6 +2010,7 @@ mod tests {
         fn menu_new_tab_opens_the_new_tab_bar_when_that_is_the_setting(
             cx: &mut gpui::TestAppContext,
         ) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             settings(
                 &app,
@@ -1983,6 +2039,7 @@ mod tests {
 
         #[gpui::test]
         fn menu_new_tab_opens_the_custom_new_tab_page(cx: &mut gpui::TestAppContext) {
+            let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
             let (app, window) = opened(cx);
             settings(
                 &app,

@@ -8,10 +8,12 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { INJECTION_ENTITLEMENTS, markAppCopyForgotten, prepareApp } from "../lib/app-copy.mjs";
+import { waitForStart } from "../lib/control-start.mjs";
 import { installedCopy } from "../lib/launchservices.mjs";
 import { appStatus, resolveSha } from "./warm-main-lib.mjs";
 
 import { isLinuxPackage, linuxDeps } from "./film-flow-linux.mjs";
+import { isWindowsPackage, windowsDeps } from "./film-flow-windows.mjs";
 
 export const DEFAULT_FPS = 60;
 export const HIGH_FPS = 120;
@@ -23,10 +25,16 @@ export const MODES = ["dark", "light", "both"];
 export const LAUNCHSERVICES_HELPER = fileURLToPath(new URL("../lib/launchservices.sh", import.meta.url));
 
 const filmPlatform = () => process.env.ARDIA_FILM_PLATFORM || process.platform;
+const PLATFORMS = Object.freeze({
+  darwin: { takes: "a .app bundle path", isPackage: (path) => path.endsWith(".app"), deps: () => ({}) },
+  linux: { takes: "a Linux package, as .tar.xz or its extracted folder", isPackage: isLinuxPackage, deps: linuxDeps },
+  win32: { takes: "a Windows package, as its -setup.exe or the installed folder's copy", isPackage: isWindowsPackage, deps: windowsDeps },
+});
+const platformOf = (name) => PLATFORMS[name] ?? PLATFORMS.darwin;
 const DECIDED_TELEMETRY = Object.freeze({ sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 });
 const UNDECIDED_TELEMETRY = Object.freeze({ sharing: false, installId: null });
 
-const INSTALLED_ROOTS = [/^\/applications(\/|$)/i, /^\/system(\/|$)/i, /^\/(opt|usr)\/(lib|share)?\/?ardia/i];
+const INSTALLED_ROOTS = [/^\/applications(\/|$)/i, /^\/system(\/|$)/i, /^\/(opt|usr)\/(lib|share)?\/?ardia/i, /\\appdata\\local\\programs\\ardia(\\|$)/i];
 
 const swipeAt = { x: 700, y: 420 };
 const swipeStep = (phase, dx) => ({ type: "scroll", native: true, ...swipeAt, dx, phase });
@@ -60,6 +68,7 @@ const scrollTabList = (label) => [
   { type: "rpc", method: "input", params: { actions: [listStep("ended", 0)] }, label: `${label}-lift` },
 ];
 
+const whatsSentAt = filmPlatform() === "win32" ? { x: 260, y: 730 } : { x: 279, y: 723 };
 const inSettings = (actions) => ({ window: "settings", actions });
 const lastRowAt = { x: 100, y: 133 };
 const lastRowCloseAt = { x: 168, y: 133 };
@@ -331,9 +340,9 @@ export const SCENARIOS = Object.freeze({
     },
     actions: [
       { type: "wait", ms: 1500, label: "settle-new-tab" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 279, y: 723 }, { type: "down", x: 279, y: 723 }] }, label: "press-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", ...whatsSentAt }, { type: "down", ...whatsSentAt }] }, label: "press-whats-sent" },
       { type: "wait", ms: 90, label: "hold-whats-sent" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "up", x: 279, y: 723 }] }, label: "release-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "up", ...whatsSentAt }] }, label: "release-whats-sent" },
       { type: "wait", ms: 4000, label: "settle-settings" },
     ],
     keyframes: [
@@ -732,7 +741,7 @@ export const SCENARIOS = Object.freeze({
     },
     actions: [
       { type: "wait", ms: 1200, label: "settle-start" },
-      ...Array.from({ length: 16 }, (_, n) => ({
+      ...Array.from({ length: 40 }, (_, n) => ({
         type: "rpc",
         method: "new_tab",
         params: { url: "ardia://newtab", background: true },
@@ -1037,8 +1046,8 @@ export function checkAppPath(appPath, { real = realizePath, home = homedir(), re
       throw new UsageError(`refusing installed app bundle: ${appPath}`);
     }
   }
-  if (platform === "linux" ? !isLinuxPackage(resolved) : !resolved.endsWith(".app")) {
-    throw new UsageError(`expected ${platform === "linux" ? "a Linux package, as .tar.xz or its extracted folder" : "a .app bundle path"}, got ${appPath}`);
+  if (!platformOf(platform).isPackage(resolved)) {
+    throw new UsageError(`expected ${platformOf(platform).takes}, got ${appPath}`);
   }
   if (requireExists && !existsSync(resolved)) {
     throw new Error(`app bundle does not exist: ${resolved}`);
@@ -1871,7 +1880,7 @@ export function connectControlSocket(socketPath) {
         const waiter = pending.get(msg.id);
         if (!waiter) continue;
         pending.delete(msg.id);
-        if (msg.error) waiter.reject(new Error(`${msg.error.code ?? "rpc_error"}: ${msg.error.message ?? JSON.stringify(msg.error)}`));
+        if (msg.error) waiter.reject(Object.assign(new Error(`${msg.error.code ?? "rpc_error"}: ${msg.error.message ?? JSON.stringify(msg.error)}`), { code: msg.error.code }));
         else waiter.resolve(msg.result);
       }
     });
@@ -1976,7 +1985,7 @@ export function defaultDeps() {
     statMtimeMs: (path) => statSync(path).mtimeMs,
     mkdir: (path, opts) => mkdirSync(path, opts),
     mkdtemp: (prefix) => realpathSync(mkdtempSync(prefix)),
-    removeDir: (path) => rmSync(path, { recursive: true, force: true }),
+    removeDir: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }),
     pathExists: (path) => {
       try {
         lstatSync(path);
@@ -2006,11 +2015,13 @@ export function defaultDeps() {
     assertMotionCoverage,
     inspectFootage,
     asPressed: (params) => params,
+    realInput: () => null,
+    appVersion: (appCopy) => bundleShortVersion(readFileSync(join(appCopy, "Contents", "Info.plist"), "utf8")),
     waitUntilDrawn: async () => {},
     stopFilming: async () => {},
     finishRecording: async () => {},
     keepRejected: (videoPath, keptPath) => copyFileSync(videoPath, keptPath),
-    ...(filmPlatform() === "linux" ? linuxDeps() : {}),
+    ...platformOf(filmPlatform()).deps(),
   };
 }
 
@@ -2077,18 +2088,18 @@ export function bundleShortVersion(infoPlist) {
 }
 
 function seedSeenReleaseNotes(side, copy, deps) {
-  if (filmPlatform() === "linux") throw new Error("this scenario marks release notes as seen, which needs a Mac build");
-  const version = bundleShortVersion(deps.readFile(join(copy, "Contents", "Info.plist")));
-  if (!version) throw new Error(`${copy} has no CFBundleShortVersionString to mark its release notes seen`);
+  const version = deps.appVersion(copy);
+  if (!version) throw new Error(`${copy} names no version to mark its release notes seen`);
   deps.writeFile(join(side.dataDir, "release-notes.json"), JSON.stringify({ version: 1, lastVersion: version, versionSource: "app" }));
 }
 
 async function waitForSocket(socketPath, deadlineMs, deps) {
   let lastError = "socket did not appear";
   while (deps.now() < deadlineMs) {
-    if (deps.pathExists(socketPath)) {
+    const found = deps.findSocket ? deps.findSocket(socketPath) : deps.pathExists(socketPath) && socketPath;
+    if (found) {
       try {
-        return await deps.connectSocket(socketPath);
+        return await deps.connectSocket(found);
       } catch (error) {
         lastError = error.message;
       }
@@ -2154,21 +2165,19 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
   try {
     if (fixture) served = await deps.startFixture(fixture);
     const launchMs = deps.now();
-    await deps.launchApp({ appCopy: copy, env: side.env, logPath: side.logPath });
+    await deps.launchApp({ appCopy: copy, env: side.env, logPath: side.logPath, side, actions, windowKind });
     const deadline = deps.now() + timeoutSeconds * 1000;
     client = await waitForSocket(side.socketPath, deadline, deps);
-    const hello = await client.request(seq++, "hello", { protocol: CONTROL_PROTOCOL });
-    if (hello?.app && hello.app !== "Ardia") throw new Error(`unexpected app "${hello.app}" on ${side.socketPath}`);
-    let started = false;
-    while (deps.now() < deadline) {
-      const status = await client.request(seq++, "status", {});
-      if (status?.started && Number(status.windows) >= 1) {
-        started = true;
-        break;
-      }
-      await deps.waitMs(150);
-    }
-    if (!started) throw new Error(`Ardia did not report a started window on ${side.socketPath}`);
+    await waitForStart({
+      protocol: CONTROL_PROTOCOL,
+      request: (method, params) => client.request(seq++, method, params),
+      now: deps.now,
+      wait: deps.waitMs,
+      everyMs: 150,
+      deadline,
+    }).catch((error) => {
+      throw new Error(`${error.message} on ${side.socketPath}`);
+    });
     launchedPids = deps.listPids(copy).filter((pid) => !beforePids.has(pid));
     await deps.waitUntilDrawn(side.frameTapDir, deadline);
     const saved = served ? { fixture: { url: served.url } } : {};
@@ -2187,7 +2196,8 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
         if (checkMotion && action.motionMs) {
           motions.push({ label: action.label, startMs: deps.now(), durationMs: action.motionMs });
         }
-        const result = await requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved);
+        const real = deps.realInput(side.frameTapDir, action.method, params);
+        const result = await (real ?? requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved));
         if (action.saveAs) saved[action.saveAs] = result;
       }
     }
@@ -2198,7 +2208,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
     client = null;
     await waitForExit(launchedPids, 15_000, deps);
     launchedPids = [];
-    const videoPath = deps.pickTapVideo(side.frameTapDir, windowKind);
+    const videoPath = await deps.pickTapVideo(side.frameTapDir, windowKind);
     const intervals = motions.length
       ? motionIntervals(deps.readFile(videoPath.replace(/\.mp4$/, ".frames.txt")), motions, syncAnchor.leadInSec, finishedMs)
       : [];

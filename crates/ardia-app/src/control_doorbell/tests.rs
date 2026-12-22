@@ -184,6 +184,21 @@ fn denying_refuses_and_keeps_the_program_quiet_for_30_seconds() {
         refusal(Outcome::Quiet),
         "You chose Don't Allow when Ardia asked whether this program may control it."
     );
+    assert_eq!(doorbell_outcome_field(Outcome::Quiet), None);
+}
+
+fn assert_timeout_retry(ring: Ring) {
+    let Ring::Refused(outcome) = ring else {
+        panic!("expected a refusal, got {ring:?}");
+    };
+    assert_eq!(outcome, Outcome::QuietTimeout);
+    assert_eq!(doorbell_outcome_field(outcome), None);
+    let reply = refusal_line(outcome);
+    assert_eq!(reply["error"]["code"], "refused");
+    assert_eq!(
+        reply["error"]["message"],
+        "Ardia asked whether this program may control it, and nobody answered in time."
+    );
 }
 
 #[test]
@@ -195,10 +210,7 @@ fn asks_time_out_after_a_minute_and_end_when_the_program_leaves() {
     let ended = bell.check(60.0, |_| true);
     assert_eq!(ended[0].outcome, Outcome::Timeout);
     assert_eq!(ended[0].connections, vec![1]);
-    assert_eq!(
-        bell.ring(2, &p, p.approval_key(), token(7), 61.0),
-        Ring::Refused(Outcome::Quiet)
-    );
+    assert_timeout_retry(bell.ring(2, &p, p.approval_key(), token(7), 61.0));
     let (ok, _) = bell.answer(q.ask, Outcome::Once, 61.0, |_| true, |_| true);
     assert!(!ok);
     let anon = ControlPeer::unknown(1);
@@ -211,6 +223,18 @@ fn asks_time_out_after_a_minute_and_end_when_the_program_leaves() {
     let ended = bell.check(1.0, |_| false);
     assert_eq!(ended[0].ask, q.ask);
     assert_eq!(ended[0].outcome, Outcome::Left);
+}
+
+#[test]
+fn an_answer_at_the_deadline_keeps_the_timeout_reason_for_retries() {
+    let mut bell = Doorbell::default();
+    let p = peer("agent");
+    let q = asked(bell.ring(1, &p, p.approval_key(), token(7), 0.0));
+    let (ok, ended) = bell.answer(q.ask, Outcome::Deny, q.deadline, |_| true, |_| true);
+    assert!(!ok);
+    assert_eq!(ended[0].outcome, Outcome::Timeout);
+    assert_timeout_retry(bell.ring(2, &p, p.approval_key(), token(7), 89.0));
+    asked(bell.ring(3, &p, p.approval_key(), token(7), 90.0));
 }
 
 #[test]
@@ -275,6 +299,36 @@ fn an_ask_stopped_by_turning_control_off_counts_under_the_consent_of_that_write(
     );
     assert!(gate.state.lock().doorbell.open_asks().is_empty());
     assert_eq!(stopped(), 0, "control was turned off while sharing was off");
+}
+
+#[test]
+fn an_ask_another_app_stops_at_the_same_time_never_counts_in_a_labs_period() {
+    let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
+        telemetry: true,
+        ..crate::race_lab::LabOptions::default()
+    });
+    let field = doorbell_outcome_field(Outcome::Stopped).expect("stops are counted");
+    let period = ardia_telemetry::consent_now();
+    assert!(period.is_some());
+    let _ = ardia_telemetry::counts::take(period.as_ref());
+    std::thread::spawn(|| {
+        let (app, gate) = settling_rig();
+        let a = peer("a");
+        let _ = asked(gate.state.lock().doorbell.ring(
+            1,
+            &a,
+            a.approval_key(),
+            token(1),
+            now_seconds(),
+        ));
+        app.retire_control_programs();
+        assert!(gate.state.lock().doorbell.open_asks().is_empty());
+    })
+    .join()
+    .expect("the other app");
+    let counts = ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(counts.get(field), None);
+    drop(lab);
 }
 
 #[test]
