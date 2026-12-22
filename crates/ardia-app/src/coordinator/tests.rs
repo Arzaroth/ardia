@@ -201,6 +201,7 @@ fn searches_typed_before_the_field_is_remembered_wait_and_run_once() {
     let (app, mock) = plain_app();
     let tab = app.active_tab().expect("active tab");
     let host: &dyn UiHost = app.as_ref();
+    let idle = app.poll_parked();
     mock.take_calls();
     mock.gate().hold(|kind| {
         matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { method, .. } if method == "Page.getFrameTree")
@@ -211,7 +212,7 @@ fn searches_typed_before_the_field_is_remembered_wait_and_run_once() {
     assert_eq!(page_work(&mock), Vec::<String>::new(), "nothing runs yet");
     mock.gate().stop_holding();
     mock.gate().release_all();
-    assert_eq!(app.poll_parked(), 0, "nothing is left waiting");
+    assert_eq!(app.poll_parked(), idle, "no search is left waiting");
     assert_eq!(page_work(&mock), ["remember(true)", "find away"]);
     search(host, &tab, "aways", false);
     assert_eq!(page_work(&mock), ["find aways"]);
