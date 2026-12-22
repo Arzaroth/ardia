@@ -162,15 +162,23 @@ if [ -f "$dest/.complete" ] && [ -n "$recorded" ] && [ "$recorded" != "$tree" ];
     rm -rf "$dest"
   fi
 fi
+cached=0
+if [ "$stale" = 0 ] && [ -f "$dest/.complete" ]; then
+  if [ "$(awk '{ print $1, $3; exit }' "$dest/.complete")" = "$tree $sha" ]; then
+    cached=1
+  elif [ "$describe" != 1 ]; then
+    echo "the engine cached in $dest isn't recorded with the SHA-256 $short's row names; fetching it again" >&2
+  fi
+fi
 downloading=0
-[ "$describe" = 1 ] || [ -f "$dest/.complete" ] || downloading=1
+[ "$describe" = 1 ] || [ "$cached" = 1 ] || downloading=1
 [ "$stale" = 0 ] || downloading=1
 match_line="match=$match key=$tree version=$version source=$(published_source "$(release_tag "$version")" "$tree" "$downloading") public_tree=$("$match_script" public-hash "$root" "$base")"
 if [ "$describe" = 1 ]; then
   echo "$match_line"
   exit 0
 fi
-if [ ! -f "$dest/.complete" ]; then
+if [ "$cached" = 0 ]; then
   file="ArdiaCore-${built:0:12}.tar.xz"
   url="$assets/$(release_tag "$version")/$file"
   tmp="$store/.tmp-$$"
@@ -182,7 +190,7 @@ if [ ! -f "$dest/.complete" ]; then
   tar -xJf "$tmp/$file" -C "$tmp" || die "couldn't unpack $file"
   [ -f "$tmp/$name.framework/Versions/Current/$name" ] || die "$file holds no $name.framework"
   rm -f "$tmp/$file"
-  touch "$tmp/.complete"
+  printf '%s %s %s\n' "$tree" "$version" "$sha" >"$tmp/.complete"
   rm -rf "$dest"
   mv "$tmp" "$dest"
   trap - EXIT

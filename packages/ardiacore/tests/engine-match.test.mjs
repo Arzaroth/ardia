@@ -64,7 +64,7 @@ function checkout({ row = true, archive = false } = {}) {
   const store = join(root, "apps/browser/build-ardiacore/prebuilt", key.slice(0, 12));
   if (!archive) {
     write(store, "Chromium Framework.framework/Versions/Current/Chromium Framework", "binary");
-    write(store, ".complete", "");
+    write(store, ".complete", `${key} ${tag} ${sha}\n`);
   }
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "published from here");
@@ -310,6 +310,28 @@ test("fetch-engine.sh refetches a cached engine recorded for another key instead
   assert.match(r.stderr, /recorded for bbbbbbbbbbbb, not /);
   assert.equal(fs.readFileSync(join(framework, "Versions/Current/Chromium Framework"), "utf8"), "binary");
   assert.equal(field(record(store), "key"), key);
+});
+
+test("a cached engine is reused only while its recorded archive SHA-256 is the row's, and a failed download keeps it on disk", () => {
+  const { root, key, tag, store, assets, framework } = checkout({ archive: true });
+  const online = { ARDIACORE_PREBUILT_ASSETS: `file://${assets}` };
+  const binary = join(framework, "Versions/Current/Chromium Framework");
+  for (const marker of ["", `${key} ${tag}\n`, `${key} ${tag} ${"0".repeat(64)}\n`, `${"b".repeat(64)} ${tag}\n`]) {
+    write(store, "Chromium Framework.framework/Versions/Current/Chromium Framework", "bytes nobody checked");
+    write(store, ".complete", marker);
+    const offline = fetchEngine(root);
+    assert.notEqual(offline.status, 0, `${JSON.stringify(marker)} was trusted`);
+    assert.equal(offline.stdout, "");
+    assert.equal(fs.readFileSync(binary, "utf8"), "bytes nobody checked");
+    const fetched = fetchEngine(root, [], online);
+    assert.equal(fetched.status, 0, fetched.stderr);
+    assert.match(fetched.stderr, /isn't recorded with the SHA-256/);
+    assert.equal(fs.readFileSync(binary, "utf8"), "binary");
+  }
+  const again = fetchEngine(root);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.stdout.trim(), framework);
+  assert.doesNotMatch(again.stderr, /downloading|isn't recorded/);
 });
 
 test("a framework in a prebuilt store with no record is unknown, never local; one elsewhere is local", () => {

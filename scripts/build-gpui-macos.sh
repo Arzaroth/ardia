@@ -338,6 +338,10 @@ gh_download_within() {
   wait "$pid"
 }
 
+cached_engine_is() {
+  [[ -f "$1/.complete" && "$(awk '{ print $1, $3; exit }' "$1/.complete")" == "$2 $3" ]]
+}
+
 download_prebuilt() {
   local key="$1" version="$2" sha="$3" built="$4" dest="$5"
   local tag asset partial
@@ -366,26 +370,33 @@ download_prebuilt() {
     fail "$asset holds no $framework_name"
   fi
   rm -f "$partial/$asset"
-  printf '%s %s\n' "$key" "$tag" >"$partial/.complete"
-  if ! mv "$partial" "$dest" 2>/dev/null; then
-    rm -rf "$partial"
-    [[ -f "$dest/.complete" ]] || fail "couldn't move the engine into $dest"
+  printf '%s %s %s\n' "$key" "$tag" "$sha" >"$partial/.complete"
+  if ! cached_engine_is "$dest" "$key" "$sha"; then
+    rm -rf "$dest"
+    mv "$partial" "$dest" 2>/dev/null || true
   fi
+  rm -rf "$partial"
+  cached_engine_is "$dest" "$key" "$sha" || fail "couldn't move the engine into $dest"
 }
 
 resolve_prebuilt() {
   local key="$1" row version sha built dest
   dest="$engine_cache/${key:0:12}$engine_cache_suffix"
-  if [[ ! -f "$dest/.complete" || "$(awk '{ print $1; exit }' "$dest/.complete")" != "$key" ]]; then
-    row="$(prebuilt_row "$key")"
-    [[ -n "$row" ]] || fail "no prebuilt engine is published for $engine_commit's engine key ${key:0:12}; \
+  row="$(prebuilt_row "$key")"
+  if [[ -z "$row" ]]; then
+    if engine_strict || [[ ! -f "$dest/.complete" || "$(awk '{ print $1; exit }' "$dest/.complete")" != "$key" ]]; then
+      fail "no prebuilt engine is published for $engine_commit's engine key ${key:0:12}; \
 pass --engine-commit <a commit with a published engine, e.g. origin/main>, --framework <path> or --local-engine"
-    read -r _ version sha built <<<"$row"
-    built="${built:-$key}"
+    fi
+    printf '%s' "$dest/$framework_name"
+    return
+  fi
+  read -r _ version sha built <<<"$row"
+  built="${built:-$key}"
+  if ! cached_engine_is "$dest" "$key" "$sha"; then
     if [[ $dry -eq 1 ]]; then
       printf '+ download engine %s (%s, %s) into %q\n' "${key:0:12}" "$version" "$(mac_engine_asset "$built" "${arch:-arm64}")" "$dest" >&2
     else
-      [[ ! -e "$dest" ]] || rm -rf "$dest"
       download_prebuilt "$key" "$version" "$sha" "$built" "$dest"
     fi
   fi

@@ -18,11 +18,13 @@ function writeTool(file, body) {
   chmodSync(file, 0o755);
 }
 
-function cacheEngine(cache, name, { key = name.slice(0, 12).padEnd(40, "0"), binary = true, age = 0 } = {}) {
+const rowSha = "0".repeat(64);
+
+function cacheEngine(cache, name, { key = name.slice(0, 12).padEnd(40, "0"), binary = true, age = 0, sha = rowSha } = {}) {
   const dir = join(cache, name);
   mkdirSync(join(dir, framework), { recursive: true });
   if (binary) writeTool(join(dir, framework, "Chromium Framework"), "exit 0");
-  writeFileSync(join(dir, ".complete"), `${key} engine-${key.slice(0, 12)}\n`);
+  writeFileSync(join(dir, ".complete"), `${key} engine-${key.slice(0, 12)}${sha && ` ${sha}`}\n`);
   const when = new Date(Date.UTC(2026, 11, 1) + age * 60_000);
   utimesSync(join(dir, ".complete"), when, when);
   return join(dir, framework);
@@ -41,7 +43,7 @@ function fakeTree(t, { published = false, git = true } = {}) {
   copyFileSync(join(root, "scripts/build-gpui-macos.sh"), join(repo, "scripts/build-gpui-macos.sh"));
   copyFileSync(join(root, "scripts/lib/releases.sh"), join(repo, "scripts/lib/releases.sh"));
   copyFileSync(join(root, "scripts/lib/runtime-shaders.sh"), join(repo, "scripts/lib/runtime-shaders.sh"));
-  const row = (key) => `${key}\tengine-${key.slice(0, 12)}\t${"0".repeat(64)}\n`;
+  const row = (key) => `${key}\tengine-${key.slice(0, 12)}\t${rowSha}\n`;
   writeFileSync(join(repo, "packages/ardiacore/prebuilt-engines.tsv"), published ? `# key\tversion\tsha256\n${row(older)}${row(requested)}` : "");
   if (git) assert.equal(spawnSync("git", ["init", "-q", repo]).status, 0);
   writeTool(join(repo, "engine/engine-key.sh"), `[[ -d ${JSON.stringify(join(repo, ".git"))} ]] || { echo "engine-key: not a git checkout" >&2; exit 1; }\n[[ " $* " == *" --paths "* ]] && { echo engine; exit 0; }\necho ${requested}`);
@@ -91,7 +93,21 @@ exit "$DECODER_STATUS"`);
   assert.throws(() => readFileSync(join(cache, requested.slice(0, 12), ".complete")), { code: "ENOENT" });
   const ok = run(["--release"], { ...env, DECODER_STATUS: "0" });
   assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(readFileSync(join(ok.stdout.trim(), "Chromium Framework"), "utf8"), readFileSync(join(source, "Chromium Framework"), "utf8"));
+  const unpacked = join(ok.stdout.trim(), "Chromium Framework");
+  assert.equal(readFileSync(unpacked, "utf8"), readFileSync(join(source, "Chromium Framework"), "utf8"));
+
+  for (const stale of ["", "f".repeat(64)]) {
+    cacheEngine(cache, requested.slice(0, 12), { key: requested, sha: stale });
+    writeTool(unpacked, "echo bytes nobody checked");
+    assert.notEqual(run(["--release"], env).status, 0, "a release trusted a cached engine whose archive it can't name");
+    assert.match(readFileSync(unpacked, "utf8"), /bytes nobody checked/);
+    const refetched = run(["--release"], { ...env, DECODER_STATUS: "0" });
+    assert.equal(refetched.status, 0, refetched.stderr);
+    assert.equal(readFileSync(unpacked, "utf8"), readFileSync(join(source, "Chromium Framework"), "utf8"));
+  }
+  const reused = run(["--release"], env);
+  assert.equal(reused.status, 0, reused.stderr);
+  assert.doesNotMatch(reused.stderr, /downloading/);
 });
 
 function seedCache(cache) {
@@ -169,8 +185,17 @@ test("a strict build whose published engine can't be downloaded fails too", (t) 
   assert.doesNotMatch(result.stderr, /WARNING/);
 });
 
+test("a cached engine whose key has no row serves a dev build, never a strict one", (t) => {
+  const { cache, run } = fakeTree(t);
+  const exact = cacheEngine(cache, requested.slice(0, 12), { key: requested });
+  assert.equal(run().stdout.trim(), exact);
+  const strict = run(["--release"]);
+  assert.notEqual(strict.status, 0);
+  assert.equal(strict.stdout, "");
+});
+
 test("the engine cached under the exact key is used by every build, strict or not, without a warning", (t) => {
-  const { cache, run, curlCalls } = fakeTree(t);
+  const { cache, run, curlCalls } = fakeTree(t, { published: true });
   seedCache(cache);
   const exact = cacheEngine(cache, requested.slice(0, 12), { key: requested, age: 0 });
   for (const args of [[], ["--release"], ["--strict-engine"]]) {
