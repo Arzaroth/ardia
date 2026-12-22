@@ -48,6 +48,29 @@ import Testing
     #expect(try await load("http://public.example/silent.png", from: web) == nil)
   }
 
+  @Test func anImageThatBreaksOffIsRefused() async throws {
+    let web = try await FakeWeb()
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n"
+    web.reply("public.example/whole.png", head + "Transfer-Encoding: chunked\r\n\r\n4\r\nicon\r\n0\r\n\r\n")
+    web.reply("public.example/broken.png", head + "Transfer-Encoding: chunked\r\n\r\n4\r\nicon\r\n9\r\n by")
+    web.reply("public.example/short.png", head + "Content-Length: 10\r\n\r\nicon")
+    #expect(try await load("http://public.example/whole.png", from: web) == Data("icon".utf8))
+    #expect(try await load("http://public.example/broken.png", from: web) == nil)
+    #expect(try await load("http://public.example/short.png", from: web) == nil)
+  }
+
+  @Test(arguments: [(64, 60, true), (4, 60, false), (64, -1, false)])
+  func onlyABodyReadToItsEndIsWhole(limit: Int, secondsLeft: Int, isWhole: Bool) async throws {
+    let sent = Data("icon bytes".utf8)
+    let bytes = AsyncStream<UInt8> { continuation in
+      for byte in sent { continuation.yield(byte) }
+      continuation.finish()
+    }
+    let answer = try await ResearchPageFetcher.read(bytes, limit: limit, deadline: .now + .seconds(secondsLeft))
+    #expect(answer.isWhole == isWhole)
+    #expect((answer.body == sent) == isWhole)
+  }
+
   @Test func readerImagesMustBeImages() async throws {
     let web = try await FakeWeb()
     web.image("public.example/page", "<html>", type: "text/html")

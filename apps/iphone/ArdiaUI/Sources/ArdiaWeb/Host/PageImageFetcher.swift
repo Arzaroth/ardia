@@ -45,8 +45,8 @@ nonisolated public final class PageImageFetcher: Sendable {
     defer { finished() }
     let headers = ["User-Agent": Self.userAgent, "Accept": "image/*"]
     let answer = try? await fetcher.exchange(url, headers: headers, limit: limit + 1, timeout: timeout, allowsHost: { _ in true }, admits: admits)
-    guard let body = answer?.body, !body.isEmpty, body.count <= limit else { return nil }
-    return body
+    guard let answer, answer.isWhole, !answer.body.isEmpty, answer.body.count <= limit else { return nil }
+    return answer.body
   }
 
   private func finished() {

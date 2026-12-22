@@ -143,6 +143,10 @@ nonisolated final class FakeWeb: @unchecked Sendable {
     }
   }
 
+  func reply(_ hostAndPath: String, _ response: String) {
+    routes.withLock { $0[hostAndPath] = response }
+  }
+
   func redirect(_ hostAndPath: String, to location: String) {
     routes.withLock { $0[hostAndPath] = Self.response("302 Found", "Location: \(location)", "") }
   }
