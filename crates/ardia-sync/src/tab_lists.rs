@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -164,11 +164,18 @@ fn open_here<'a>(s: &'a BrowserState, profile: &'a ProfileId) -> impl Iterator<I
 }
 
 pub fn cleaned_so_far(s: &BrowserState) -> Vec<CleanedUp> {
+    let profiles = s.profiles.keys();
+    let open: HashMap<&ProfileId, HashSet<&str>> = profiles
+        .map(|profile| (profile, open_here(s, profile).collect()))
+        .collect();
     let recent = s.closed.cleaned_tabs.iter();
     let recent = recent.filter_map(ClosedTab::cleaned_up);
     let all = s.closed.aged_out.iter().cloned().chain(recent);
-    all.filter(|(profile, key, _)| !open_here(s, profile).any(|open| open == key))
-        .collect()
+    all.filter(|(profile, key, _)| {
+        let open = open.get(profile);
+        open.is_none_or(|open| !open.contains(key.as_str()))
+    })
+    .collect()
 }
 
 pub fn note(doc: &Mutex<SyncDoc>, prev: &BrowserState, next: &BrowserState) -> bool {
@@ -274,6 +281,22 @@ pub fn too_old_to_join(cx: &CycleContext, profile: &ProfileId, now: Millis) -> H
 impl SyncEngine {
     pub fn note_cleaned_tabs(&self, prev: &BrowserState, next: &BrowserState) {
         if !self.quitting.load(Ordering::Acquire) && note(&self.doc, prev, next) {
+            self.schedule(Duration::from_millis(AFTER_EDIT_MS));
+        }
+    }
+
+    pub fn drop_open_cleaned_tabs(&self) {
+        let mut doc = self.doc.lock();
+        let s = self.host.state();
+        let dropped = edit_cleaned(&mut doc, |all| {
+            for (profile, keys) in all.iter_mut() {
+                for open in open_here(&s, &ProfileId::new(profile.as_str())) {
+                    keys.shift_remove(open);
+                }
+            }
+        });
+        drop(doc);
+        if dropped && !self.quitting.load(Ordering::Acquire) {
             self.schedule(Duration::from_millis(AFTER_EDIT_MS));
         }
     }

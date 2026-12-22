@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ardia_state::ProfileId;
+use ardia_state::{ProfileId, actions::Topics};
 pub use ardia_sync::choices::{ChoiceAck, SyncChoice};
 use ardia_sync::choices::{WriteChoices, write_choices_each};
 use ardia_ui::host_data::{HostTopics, SyncDevice, SyncFolderState, SyncStatus, SyncedProfile};
@@ -491,7 +491,6 @@ pub fn shared_folders(
 }
 
 fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
-    use ardia_state::actions::Topics;
     let previous = parking_lot::Mutex::new(
         coordinator
             .store
@@ -541,6 +540,7 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                 }
             });
     std::mem::forget(subscription);
+    engine.drop_open_cleaned_tabs();
 }
 
 pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
