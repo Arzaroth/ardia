@@ -3281,7 +3281,7 @@ fn reveal_card(
     };
     let reply = view.host.settings_call(SettingsCall::CardNumber {
         profile,
-        id: saved.id.clone(),
+        id: saved.id,
     });
     let editor = view.sub.editor;
     let window_handle = window.window_handle();
