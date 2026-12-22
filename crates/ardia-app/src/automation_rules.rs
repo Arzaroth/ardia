@@ -152,11 +152,20 @@ fn refresh_detached(slot: &Mutex<Option<Loaded>>, config_dir: &Path, data_dir: &
     }
 }
 
+fn seen(loaded: &Loaded) -> (bool, Stamp, Stamp, bool) {
+    (
+        loaded.read,
+        loaded.hooks_stamp,
+        loaded.approvals_stamp,
+        loaded.approvals_unread,
+    )
+}
+
 fn reread(mut copy: Loaded, config_dir: &Path, data_dir: &Path) -> (Loaded, u64, bool) {
     let generation = copy.generation;
-    let before = (copy.read, copy.hooks_stamp, copy.approvals_stamp);
+    let before = seen(&copy);
     refresh(&mut copy, config_dir, data_dir);
-    let changed = before != (copy.read, copy.hooks_stamp, copy.approvals_stamp);
+    let changed = before != seen(&copy);
     (copy, generation, changed)
 }
 
@@ -373,13 +382,12 @@ impl AppCoordinator {
         let (result, changed) = {
             let mut guard = slot.loaded.lock();
             let loaded = guard.get_or_insert_with(Loaded::default);
-            let before = (loaded.read, loaded.hooks_stamp, loaded.approvals_stamp);
+            let before = seen(loaded);
             refresh(loaded, &config, &data);
             save_approval_changes(loaded, &data.join(APPROVALS_DOC));
             loaded.generation += 1;
             let folders_stale = std::mem::take(&mut loaded.folders_stale);
-            let changed = folders_stale
-                || before != (loaded.read, loaded.hooks_stamp, loaded.approvals_stamp);
+            let changed = folders_stale || before != seen(loaded);
             (read(loaded), changed.then(|| download_folders(loaded)))
         };
         if let Some(folders) = changed {
@@ -793,9 +801,13 @@ pub(crate) mod tests {
             let change = ApprovalChange::Approve(added.clone(), 2.0);
             change.apply(&mut loaded.approvals);
             loaded.unsaved_approvals.push(change);
+            loaded.approvals_stamp = stamp_of(&path);
         }
+        read_snapshot(&slot, |_| ()).expect("a snapshot");
         drop(unread);
         refresh_detached(&slot, dir.path(), dir.path());
+        let recovered = read_snapshot(&slot, |_| ()).expect("a snapshot");
+        assert!(recovered.folders.is_some(), "the folders are sent again");
         assert!(ardia_fs::durable::flush_path(
             &path,
             Duration::from_secs(10)
