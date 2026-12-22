@@ -901,7 +901,7 @@ test("gpui.yml builds the Windows tests once, runs them in shards by the plan's 
   );
   const shards = text.match(/^  windows-shards:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.match(shards, /^    needs: \[plan, windows-build, windows\]$/m);
-  assert.match(shards, /if \[ "\$WINDOWS_TESTS" = none \]; then\n[^\n]*\n {12}exit 0\n/);
+  assert.match(shards, /^    if: \$\{\{ always\(\) && !cancelled\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.windows_tests != 'none' \}\}$/m);
   assert.match(shards, /\[ "\$BUILD_RESULT" = success \] \|\| \{ echo "::error::GPUI Windows \(x64\) build ended \$BUILD_RESULT"; exit 1; \}/, "a failed build fails the shard check, not just skips the shards");
   assert.equal(shards.match(/^        if: needs\.plan\.outputs\.windows_tests != 'none'$/gm)?.length, 3);
   const plan = text.match(/^  plan:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
@@ -1116,29 +1116,47 @@ test("GPUI aggregators allow planned skips and reject missing jobs and failed re
     assert.equal(result.status, success ? 0 : 1, result.stdout + result.stderr);
     return result.stdout;
   };
-  for (const [job, flags] of [["linux-shards", { NEED_LINUX: "false", LINUX_RESULT: "skipped" }], ["windows-shards", { WINDOWS_TESTS: "none", WINDOWS_RESULT: "skipped" }]]) {
+  for (const [job, cond, okEnv, badEnv] of [
+    [
+      "linux-shards",
+      /if: \$\{\{ always\(\) && !cancelled\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.run_linux_portable == 'true' \}\}/,
+      { NEED_LINUX: "true", BUILD_RESULT: "success", LINUX_RESULT: "success" },
+      { NEED_LINUX: "true", BUILD_RESULT: "success", LINUX_RESULT: "skipped" },
+    ],
+    [
+      "windows-shards",
+      /if: \$\{\{ always\(\) && !cancelled\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.windows_tests != 'none' \}\}/,
+      { WINDOWS_TESTS: "focused", BUILD_RESULT: "success", WINDOWS_RESULT: "success" },
+      { WINDOWS_TESTS: "focused", BUILD_RESULT: "success", WINDOWS_RESULT: "failure" },
+    ],
+  ]) {
     const block = text.split("\n  " + job + ":\n")[1].split("\n\n")[0];
-    assert.match(block, /if: \$\{\{ always\(\) && !cancelled\(\) && needs.plan.result == 'success' \}\}/);
-    assert.match(check(job, flags, true), /::notice::/);
-    check(job, { NEED_LINUX: "true", WINDOWS_TESTS: "focused", LINUX_RESULT: "skipped", WINDOWS_RESULT: "failure" }, false);
+    assert.match(block, cond);
+    check(job, okEnv, true);
+    check(job, badEnv, false);
   }
   const env = {
     NEED_PLANNER_TESTS: "true", PLANNER_TESTS_RESULT: "success",
     NEED_LINUX: "true", LINT_RESULT: "success", LINUX_RESULT: "success", LINUX_SHARDS_RESULT: "success",
     NEED_MACOS_LINT: "false", MACOS_LINT_RESULT: "skipped",
     NEED_MACOS: "false", MACOS_RESULT: "skipped", NEED_BUNDLE: "false", BUNDLE_RESULT: "skipped",
-    NEED_WINDOWS_LINT: "false", WINDOWS_LINT_RESULT: "skipped", WINDOWS_SHARDS_RESULT: "success",
+    NEED_WINDOWS_LINT: "false", WINDOWS_LINT_RESULT: "skipped",
+    NEED_WINDOWS: "false", WINDOWS_SHARDS_RESULT: "skipped",
   };
   assert.match(check("coverage", env, true), /::notice::/);
   check("coverage", { ...env, NEED_PLANNER_TESTS: "false", PLANNER_TESTS_RESULT: "skipped" }, true);
+  check("coverage", { ...env, NEED_LINUX: "false", LINUX_RESULT: "skipped", LINUX_SHARDS_RESULT: "skipped" }, true);
   for (const result of ["skipped", "failure", "cancelled"]) check("coverage", { ...env, PLANNER_TESTS_RESULT: result }, false);
+  for (const result of ["skipped", "failure", "cancelled"]) check("coverage", { ...env, NEED_LINUX: "true", LINUX_SHARDS_RESULT: result }, false);
+  for (const result of ["skipped", "failure", "cancelled"]) check("coverage", { ...env, NEED_WINDOWS: "true", WINDOWS_SHARDS_RESULT: result }, false);
+  check("coverage", { ...env, NEED_WINDOWS: "true", WINDOWS_SHARDS_RESULT: "success" }, true);
   check("coverage", { ...env, NEED_MACOS: "true", MACOS_RESULT: "success" }, true);
   const mac = { ...env, NEED_MACOS: "true", MACOS_RESULT: "success", NEED_MACOS_LINT: "true" };
   check("coverage", { ...mac, MACOS_LINT_RESULT: "success" }, true);
   for (const result of ["skipped", "failure", "cancelled"]) check("coverage", { ...mac, MACOS_LINT_RESULT: result }, false);
   check("coverage", { ...env, NEED_BUNDLE: "true", BUNDLE_RESULT: "success" }, true);
   for (const name of ["NEED_MACOS", "NEED_BUNDLE", "NEED_WINDOWS_LINT"]) check("coverage", { ...env, [name]: "true" }, false);
-  for (const name of ["LINUX_SHARDS_RESULT", "WINDOWS_SHARDS_RESULT", "LINT_RESULT", "LINUX_RESULT"]) check("coverage", { ...env, [name]: "failure" }, false);
+  for (const name of ["LINUX_SHARDS_RESULT", "LINT_RESULT", "LINUX_RESULT"]) check("coverage", { ...env, [name]: "failure" }, false);
 });
 
 test("Linux GPUI consumers wait only for their own architecture's build", () => {
@@ -5607,4 +5625,64 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
   ]) {
     assert.equal(macMatch(miss), false, `core_macos should skip ${miss}`);
   }
+});
+
+
+test("Verus and Kani use parallel checkouts and Verus caches tools with blobless sparse checkout", (t) => {
+  const kani = YAML.parse(workflow("kani.yml"));
+  assert.match(kani.jobs.plan.steps[0].run ?? "", /checkout\.workers 0/);
+  const verus = YAML.parse(workflow("verus.yml"));
+  const { steps } = verus.jobs["trust-gate"];
+  assert.match(steps[0].run ?? "", /checkout\.workers 0/);
+  const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkout.with.filter, "blob:none");
+  assert.equal(checkout.with["fetch-depth"], 1);
+  assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
+  const selected = sparseSelection(t, () => checkout.with);
+  const required = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/config.toml",
+    "crates/ardia-sync-merge/Cargo.toml",
+    "crates/ardia-sync-merge/src/lib.rs",
+    "packages/core-rs/.cargo/config.toml",
+    "packages/core-rs/Cargo.toml",
+    "packages/core-rs/crates/ardia-sync-core/Cargo.toml",
+    "third_party/gpui/gpui/Cargo.toml",
+    ".github/pdd-kit/trust-gate.mjs",
+    "scripts/ci/linux-node24.sh",
+    "scripts/ci/rustup.sh",
+  ];
+  const excluded = [
+    "apps/videos/probe.mp4",
+    "apps/iphone/probe.yml",
+    "engine/probe.cc",
+    "extras/plugins/pdf-viewer/engine/Cargo.toml",
+    "packages/core-rs/scripts/build-xcframework.sh",
+    "spec/probe.md",
+  ];
+  assert.deepEqual(selected("verus", [...required, ...excluded]), required);
+  const probe = steps.findIndex((s) => s.id === "node");
+  const setup = steps.findIndex((s) => s.uses?.startsWith("actions/setup-node@"));
+  assert.ok(probe >= 0 && setup === probe + 1);
+  assert.equal(steps[setup].if, "steps.node.outputs.ready != 'true'");
+  assert.equal(steps[setup].with["package-manager-cache"], false);
+  for (const id of ["pdd-cache", "rustup-cache", "cargo-cache"]) {
+    const restore = steps.find((s) => s.id === id);
+    assert.ok(restore?.uses?.startsWith("actions/cache/restore@"), `verus restores ${id}`);
+    const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@") && s.with?.key === restore.with.key);
+    assert.ok(save, `verus saves ${id}`);
+    assert.match(save.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  }
+  const install = steps.find((s) => s.name === "Install PDD Kit and its pinned Verus");
+  const rustupStart = install.run.indexOf('scripts/ci/rustup.sh toolchain install "$VERUS_RUST_TOOLCHAIN"');
+  const pddInstall = install.run.indexOf('"$HOME/.local/bin/pdd-kit" tool verus install');
+  const rustupWait = install.run.lastIndexOf('wait "$rustup_pid"');
+  const rustupExit = install.run.indexOf('exit "$rustup_rc"', rustupWait);
+  assert.ok(rustupStart >= 0 && pddInstall >= 0 && rustupWait >= 0 && rustupExit > rustupWait);
+  assert.ok(rustupStart < pddInstall && pddInstall < rustupWait);
+  const verify = steps.find((s) => s.name === "Verify every Verus crate and require a justified trust account");
+  assert.match(verify.run, /manifests="\$\(git grep --cached -l '\^\\\[package\\\.metadata\\\.verus\\\]'/);
+  assert.match(verify.run, /\[ ! -f "\$manifest" \]/);
 });
