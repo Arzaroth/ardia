@@ -301,6 +301,7 @@ impl Tx<'_> {
             e.pinned_favicon = ta.pinned_favicon.clone();
             e.pin_key = key_field(b.as_str(), &key);
         });
+        self.swap_openers((a, &ta.window_id), (b, &tb.window_id));
         let touched: Vec<SplitId> = self
             .s
             .splits

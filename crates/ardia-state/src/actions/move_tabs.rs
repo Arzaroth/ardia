@@ -76,16 +76,7 @@ impl Tx<'_> {
                     .position(|t| t == b)
             })
             .unwrap_or(usize::MAX);
-        let emptied = self
-            .s
-            .windows
-            .get(&source)
-            .is_some_and(|w| w.tab_ids.iter().all(|t| moving.contains(t)));
-        self.move_tabs_across(&moving, window, index)?;
-        if emptied && self.s.windows.contains_key(&source) {
-            self.close_window(&source, false);
-        }
-        Ok(())
+        self.move_tabs_across(&moving, window, index)
     }
 }
 
@@ -108,6 +99,7 @@ impl Tx<'_> {
     ) -> Result<(), ActionError> {
         let carried = self.groups_held_by(tabs);
         let before = self.landing_before(tabs, window, index);
+        let emptied = self.moves_whole_window(tabs);
         let mut pins = Vec::new();
         for tab in tabs {
             if let Some(landed) = self.move_pin(tab, window)? {
@@ -122,6 +114,7 @@ impl Tx<'_> {
         }
         self.place_pins(&pins, window, before.as_ref())?;
         self.land_carried_groups(window, &carried);
+        self.close_emptied(emptied);
         Ok(())
     }
 

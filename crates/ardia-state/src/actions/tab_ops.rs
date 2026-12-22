@@ -391,9 +391,8 @@ impl Tx<'_> {
             self.sidebar_moves.insert(id.clone());
         }
         if from != *window {
-            let before = self.landing_before(std::slice::from_ref(id), window, index);
-            if let Some(landed) = self.move_pin(id, window)? {
-                return self.place_pins(&[landed], window, before.as_ref());
+            if self.move_lone_pin(id, window, index)? {
+                return Ok(());
             }
             let gone = HashSet::from([id.clone()]);
             self.settle_peeks(&gone);

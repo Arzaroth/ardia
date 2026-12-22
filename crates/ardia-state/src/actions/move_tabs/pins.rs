@@ -9,7 +9,7 @@ impl Tx<'_> {
         }
     }
 
-    pub(in crate::actions) fn landing_before(
+    pub(super) fn landing_before(
         &self,
         tabs: &[TabId],
         window: &WindowId,
@@ -37,24 +37,83 @@ impl Tx<'_> {
         self.restore_dissolved_origins(dissolved);
     }
 
-    pub(in crate::actions) fn place_pins(
+    pub(in crate::actions) fn swap_openers(
+        &mut self,
+        (a, a_window): (&TabId, &WindowId),
+        (b, b_window): (&TabId, &WindowId),
+    ) {
+        let swapped = |window: &WindowId, id: &Option<TabId>| match id {
+            Some(id) if id == a && window == a_window => Some(b.clone()),
+            Some(id) if id == b && window == b_window => Some(a.clone()),
+            _ => None,
+        };
+        let children: Vec<_> = self
+            .s
+            .tabs
+            .values()
+            .filter(|t| t.id != *a && t.id != *b)
+            .map(|t| {
+                let opener = swapped(&t.window_id, &t.opener_id);
+                let back = swapped(&t.window_id, &t.close_return_to);
+                (t.id.clone(), opener, back)
+            })
+            .filter(|(_, opener, back)| opener.is_some() || back.is_some())
+            .collect();
+        for (id, opener, back) in children {
+            let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
+                e.opener_id = opener.or(e.opener_id.take());
+                e.close_return_to = back.or(e.close_return_to.take());
+            });
+        }
+    }
+
+    pub(super) fn place_pins(
         &mut self,
         pins: &[TabId],
         window: &WindowId,
         before: Option<&TabId>,
     ) -> Result<(), ActionError> {
         let profile_of = |id: &TabId| self.s.tabs.get(id).map(|t| &t.profile_id);
-        let beside = pins
+        let placed = pins
             .first()
-            .zip(before)
-            .is_some_and(|(pin, next)| profile_of(pin) == profile_of(next));
-        if beside {
+            .is_some_and(|pin| before.is_none_or(|b| profile_of(pin) == profile_of(b)));
+        if placed {
             self.move_tabs(pins, window, before)?;
         }
         Ok(())
     }
 
-    pub(in crate::actions) fn move_pin(
+    pub(super) fn moves_whole_window(&self, tabs: &[TabId]) -> Option<WindowId> {
+        let source = &self.s.tabs.get(tabs.first()?)?.window_id;
+        let w = self.s.windows.get(source)?;
+        let whole = w.tab_ids.iter().all(|t| tabs.contains(t));
+        whole.then(|| source.clone())
+    }
+
+    pub(super) fn close_emptied(&mut self, source: Option<WindowId>) {
+        if let Some(source) = source.filter(|w| self.s.windows.contains_key(w)) {
+            self.close_window(&source, false);
+        }
+    }
+
+    pub(in crate::actions) fn move_lone_pin(
+        &mut self,
+        id: &TabId,
+        window: &WindowId,
+        index: usize,
+    ) -> Result<bool, ActionError> {
+        let tabs = std::slice::from_ref(id);
+        let before = self.landing_before(tabs, window, index);
+        let emptied = self.moves_whole_window(tabs);
+        let Some(landed) = self.move_pin(id, window)? else {
+            return Ok(false);
+        };
+        self.place_pins(&[landed], window, before.as_ref())?;
+        self.close_emptied(emptied);
+        Ok(true)
+    }
+
+    pub(super) fn move_pin(
         &mut self,
         id: &TabId,
         window: &WindowId,
@@ -82,18 +141,14 @@ impl Tx<'_> {
         let next = (source.active_tab_ids.get(&tab.profile_id) == Some(id))
             .then(|| self.successor(&source, &tab.profile_id, id, &gone))
             .flatten();
-        let has_page = |id: &TabId| self.s.tabs.get(id).is_some_and(|t| t.page.has_page());
-        let into_split = self.s.split_of(copy.as_str()).is_some();
-        if into_split && has_page(id) && !has_page(&copy) {
+        if tab.page.has_page() && self.s.split_of(copy.as_str()).is_some() {
             self.swap_places(id, &copy);
             self.activate(id);
         } else {
             self.activate(&copy);
         }
         let landed = self.s.windows[window].active_tab_ids[&tab.profile_id].clone();
-        if source.tab_ids == [id.clone()] {
-            self.close_window(&source.id, false);
-        } else if let Some(next) = next
+        if let Some(next) = next
             && let Some(w) = self.window_mut(&source.id)
         {
             w.active_tab_ids.insert(tab.profile_id.clone(), next);
