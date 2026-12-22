@@ -26,6 +26,22 @@ pub fn open_file_path(path: &str) -> Opening {
     platform::open_file(path)
 }
 
+pub(crate) async fn link_opened<E: std::fmt::Display>(
+    opening: impl std::future::Future<Output = Result<bool, E>>,
+) -> bool {
+    match opening.await {
+        Ok(true) => true,
+        Ok(false) => {
+            log::info!("another app didn't take a link");
+            false
+        }
+        Err(problem) => {
+            log::warn!("a link couldn't be handed to another app: {problem}");
+            false
+        }
+    }
+}
+
 pub fn reveal_path(path: &str) {
     drop(reveal_path_result(path));
 }

@@ -335,18 +335,10 @@ fn app_link_launched(little: Option<WindowId>) {
     }
 }
 
-pub fn app_link_opened_from(tab: Option<ardia_state::TabId>) {
+pub fn app_link_opened_in(window: Option<WindowId>) {
     if !on_main_thread() {
         return;
     }
-    let coordinator = with(|h| h.coordinator.as_ref().and_then(ArcWeak::upgrade)).flatten();
-    let window = tab.zip(coordinator).and_then(|(tab, coordinator)| {
-        coordinator
-            .store()
-            .snapshot()
-            .tab(tab.as_str())
-            .map(|t| t.window_id.clone())
-    });
     app_link_launched(window);
 }
 

@@ -941,11 +941,32 @@ impl Platform for MacPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
-            log::error!("Failed to create NSURL from string: {url}");
-            return;
-        };
-        NSWorkspace::sharedWorkspace().openURL(&url);
+        let url = url.to_owned();
+        self.0
+            .lock()
+            .background_executor
+            .spawn(async move {
+                let Some(target) = NSURL::URLWithString(&NSString::from_str(&url)) else {
+                    log::error!("Failed to create NSURL from string: {url}");
+                    return;
+                };
+                let done = RcBlock::new(|_: *mut AnyObject, error: *mut NSError| {
+                    if let Some(error) = unsafe { error.as_ref() } {
+                        log::warn!("Failed to open a url: {}", error.localizedDescription());
+                    }
+                });
+                unsafe {
+                    let configuration: Retained<AnyObject> =
+                        msg_send![class!(NSWorkspaceOpenConfiguration), configuration];
+                    let _: () = msg_send![
+                        &*NSWorkspace::sharedWorkspace(),
+                        openURL: &*target,
+                        configuration: &*configuration,
+                        completionHandler: &*done
+                    ];
+                }
+            })
+            .detach();
     }
 
     #[cold]

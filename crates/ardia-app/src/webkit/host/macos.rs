@@ -93,10 +93,22 @@ impl ardia_webkit::host::NativeHost for Adapter {
         crate::pip_activation::claim_webkit_return(needs_activation);
     }
 
-    fn external_opened(&self, url: &str, from: Option<TabId>) {
-        if crate::little_handoff::is_app_link(url) {
-            crate::little_handoff::app_link_opened_from(from);
-        }
+    fn external_opening(&self, url: &str, from: Option<TabId>, opening: ardia_engine::Reply<bool>) {
+        let Some(coordinator) = notifications::coordinator() else {
+            return;
+        };
+        let window = from.and_then(|tab| {
+            coordinator
+                .store()
+                .snapshot()
+                .tab(tab.as_str())
+                .map(|tab| tab.window_id.clone())
+        });
+        let url = url.to_owned();
+        coordinator.spawn(async move {
+            let little = crate::little_handoff::window_after_app_link_opened(&url, window, opening);
+            crate::little_handoff::app_link_opened_in(little.await);
+        });
     }
 
     fn forget_asks(&self, tab: &TabId) -> Vec<String> {

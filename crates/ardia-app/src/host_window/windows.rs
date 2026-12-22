@@ -302,4 +302,4 @@ pub fn handoff_closed(_window: &WindowId) {}
 
 pub fn handoff_disarm(_window: &WindowId) {}
 
-pub fn handoff_app_link_opened_from(_tab: Option<ardia_state::TabId>) {}
+pub fn handoff_app_link_opened_in(_window: Option<WindowId>) {}

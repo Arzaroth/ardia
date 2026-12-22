@@ -432,6 +432,6 @@ pub fn handoff_disarm(window: &WindowId) {
     crate::platform::little_handoff::disarm(window);
 }
 
-pub fn handoff_app_link_opened_from(tab: Option<ardia_state::TabId>) {
-    crate::platform::little_handoff::app_link_opened_from(tab);
+pub fn handoff_app_link_opened_in(window: Option<WindowId>) {
+    crate::platform::little_handoff::app_link_opened_in(window);
 }

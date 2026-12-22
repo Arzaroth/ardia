@@ -248,7 +248,6 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSFileManager", "displayNameAtPath:", (&NSString) -> *mut NSString);
     inst!(a, c"NSData", "bytes", () -> *const c_void);
     inst!(a, c"NSData", "length", () -> usize);
-    inst!(a, c"NSWorkspace", "openURL:", (Object) -> Bool);
     inst!(a, c"WKWebView", "loadHTMLString:baseURL:", (&NSString, Option<&NSURL>) -> MaybeGot);
     inst!(a, c"NSError", "userInfo", () -> Got);
     inst!(a, c"NSURL", "absoluteString", () -> *mut NSString);

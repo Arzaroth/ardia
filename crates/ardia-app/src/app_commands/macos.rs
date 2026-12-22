@@ -18,21 +18,15 @@ pub(crate) fn info_string(key: &str) -> Option<String> {
     Some(text.to_string())
 }
 
-pub(crate) fn open_external(url: &str, background: bool) {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{NSString, NSURL};
-    if background {
+pub(crate) fn open_external(coordinator: &crate::coordinator::AppCoordinator, url: &str) {
+    if coordinator.config().background {
         log::info!("an external link wasn't opened in background mode");
         return;
     }
-    let Some(target) = NSURL::URLWithString(&NSString::from_str(url)) else {
-        return;
-    };
-    unsafe {
-        let workspace: *mut AnyObject = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        let _: bool = msg_send![workspace, openURL: &*target];
-    }
+    let opening = ardia_engine::macos::platform::open_external_url(url);
+    coordinator.spawn(async move {
+        crate::native_ui::shell_shared::link_opened(opening).await;
+    });
 }
 
 pub fn arrange_in_front(cx: &mut gpui::App) {

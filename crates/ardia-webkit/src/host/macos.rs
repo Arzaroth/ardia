@@ -36,7 +36,7 @@ pub trait NativeHost {
     fn retired(&self, handle: ardia_engine::NativeViewHandle);
     fn navigated(&self, tab: &TabId);
     fn pip_return(&self, needs_activation: bool);
-    fn external_opened(&self, url: &str, from: Option<TabId>);
+    fn external_opening(&self, url: &str, from: Option<TabId>, opening: ardia_engine::Reply<bool>);
     fn forget_asks(&self, tab: &TabId) -> Vec<String>;
     fn prime(&self, profile: &str);
     fn worker_notification(

@@ -223,8 +223,17 @@ pub fn engine_close_asked(
     close_asked(coordinator, &window);
 }
 
-pub fn app_link_opened_from(tab: Option<ardia_state::TabId>) {
-    crate::host_window::handoff_app_link_opened_from(tab);
+pub fn app_link_opened_in(window: Option<WindowId>) {
+    crate::host_window::handoff_app_link_opened_in(window);
+}
+
+pub async fn window_after_app_link_opened<E: std::fmt::Display>(
+    url: &str,
+    window: Option<WindowId>,
+    opening: impl std::future::Future<Output = Result<bool, E>>,
+) -> Option<WindowId> {
+    let opened = crate::native_ui::shell_shared::link_opened(opening).await;
+    window.filter(|_| opened && is_app_link(url))
 }
 
 #[cfg(test)]
@@ -289,6 +298,57 @@ mod tests {
         ] {
             assert!(!is_app_link(url), "{url}");
         }
+    }
+
+    fn settled(
+        url: &str,
+        window: Option<&str>,
+        opening: ardia_engine::Reply<bool>,
+    ) -> Option<WindowId> {
+        futures::executor::block_on(window_after_app_link_opened(url, window.map(id), opening))
+    }
+
+    #[test]
+    fn little_ardia_closes_for_an_app_link_only_when_another_app_took_it() {
+        use ardia_engine::{EngineError, Reply};
+        let link = "zoommtg://zoom.us/join?confno=1";
+        assert_eq!(settled(link, Some("w1"), Reply::ok(true)), Some(id("w1")));
+        assert_eq!(settled(link, Some("w1"), Reply::ok(false)), None);
+        assert_eq!(
+            settled(
+                link,
+                Some("w1"),
+                Reply::err(EngineError::bad_argument(
+                    "that link can't be handed to another app"
+                ))
+            ),
+            None
+        );
+        assert_eq!(settled(link, None, Reply::ok(true)), None);
+        assert_eq!(
+            settled("https://ardia.dev", Some("w1"), Reply::ok(true)),
+            None,
+            "a web page isn't an app"
+        );
+    }
+
+    #[test]
+    fn little_ardia_stays_open_while_launch_services_has_not_answered() {
+        use ardia_engine::Reply;
+        use futures::FutureExt;
+        let (answer, opening) = Reply::channel();
+        let mut waiting = Box::pin(window_after_app_link_opened(
+            "slack://open",
+            Some(id("w1")),
+            opening,
+        ));
+        assert_eq!((&mut waiting).now_or_never(), None, "no answer yet");
+        answer.send(Ok(true));
+        assert_eq!(
+            futures::executor::block_on(waiting),
+            Some(id("w1")),
+            "the window the open started in, whatever moved since"
+        );
     }
 
     #[test]

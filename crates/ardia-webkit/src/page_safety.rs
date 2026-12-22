@@ -1286,22 +1286,14 @@ fn app_for(url: &NSURL) -> Option<(String, String)> {
 }
 
 fn open_external(url: &str, from: Option<TabId>) {
-    if background() {
+    let opening = if background() {
         log::info!("[webkit] external URL (background mode, not opened)");
-        if let Some(host) = crate::host::current() {
-            host.external_opened(url, from);
-        }
-        return;
-    }
-    let Some(target) = NSURL::URLWithString(&ns(url)) else {
-        return;
+        ardia_engine::Reply::ok(true)
+    } else {
+        ardia_engine::macos::platform::open_external_url(url)
     };
-    let opened: bool = unsafe {
-        let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        msg_send![&*workspace, openURL: &*target]
-    };
-    if opened && let Some(host) = crate::host::current() {
-        host.external_opened(url, from);
+    if let Some(host) = crate::host::current() {
+        host.external_opening(url, from, opening);
     }
 }
 
