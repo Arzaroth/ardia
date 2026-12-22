@@ -98,9 +98,8 @@ fn browser(root: &Path) -> Arc<BrowserStore> {
 }
 
 fn report(name: &str, before: &Value, after: Option<&Value>) {
-    let kept = after == Some(before);
-    println!("LIST {name}: {}", if kept { "kept" } else { "not kept" });
-    assert!(kept || after.is_none(), "{name}: {before} became {after:?}");
+    assert_eq!(after, Some(before), "{name}: the list is kept");
+    println!("LIST {name}: kept");
 }
 
 fn change_a_setting(engine: &SyncEngine, dir: &Path) {

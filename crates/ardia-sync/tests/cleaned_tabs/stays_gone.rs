@@ -252,11 +252,13 @@ fn undo_then_closing_by_hand_closes_the_tab_everywhere() {
         .assert_gone(&cleaned, "closed by hand after Undo");
 }
 
-fn clear_and_undo_elsewhere_after(wait: i64) -> (Pair, Keys) {
+fn clear_and_undo_elsewhere_after(wait: i64, forgets: bool) -> (Pair, Keys) {
     let mut pair = Pair::new();
     let cleaned = pair.open_and_clean("page", 1);
     pair.settle();
-    pair.drop_recently_cleaned();
+    if forgets {
+        pair.drop_recently_cleaned();
+    }
     let window = pair.there.window();
     pair.there.act(Action::ClearUnpinned {
         window: window.clone(),
@@ -273,7 +275,7 @@ fn clear_and_undo_elsewhere_after(wait: i64) -> (Pair, Keys) {
 
 #[test]
 fn clear_and_undo_on_another_computer_does_not_open_a_tab_cleaned_here() {
-    let (mut pair, cleaned) = clear_and_undo_elsewhere_after(0);
+    let (mut pair, cleaned) = clear_and_undo_elsewhere_after(0, true);
     pair.here.assert_gone(&cleaned, "Clear and Undo elsewhere");
     pair.pass(2 * DAY);
     pair.here.relaunch();
@@ -283,10 +285,34 @@ fn clear_and_undo_on_another_computer_does_not_open_a_tab_cleaned_here() {
 }
 
 #[test]
-fn a_tab_deleted_for_a_day_and_brought_back_elsewhere_opens_here_again() {
-    let (pair, cleaned) = clear_and_undo_elsewhere_after(DAY);
+fn a_tab_deleted_for_a_day_and_brought_back_elsewhere_opens_once_recently_cleaned_forgot_it() {
+    let (pair, cleaned) = clear_and_undo_elsewhere_after(DAY, true);
     pair.here
         .assert_open_once(&cleaned, "deleted, then brought back elsewhere");
+}
+
+#[test]
+fn a_tab_deleted_for_a_day_and_brought_back_elsewhere_stays_away_while_recently_cleaned_has_it() {
+    let (pair, cleaned) = clear_and_undo_elsewhere_after(DAY, false);
+    assert_eq!(pair.here.listed_as_cleaned(), 1);
+    pair.here
+        .assert_gone(&cleaned, "Recently Cleaned still has it");
+}
+
+#[test]
+fn what_aged_out_is_read_once_so_a_key_dropped_later_stays_dropped() {
+    let mut pair = Pair::new();
+    let gone = pair.open_and_clean("page", 1);
+    pair.settle();
+    pair.pass(8 * DAY);
+    pair.here.relaunch();
+    assert_eq!(pair.here.state().closed.aged_out.len(), 1);
+    pair.here.sync(&pair.folder);
+    pair.here.assert_gone(&gone, "aged out");
+    let dropped = serde_json::json!({ "default": {} });
+    pair.here.doc.lock().extra.insert(LIST.into(), dropped);
+    pair.settle();
+    pair.here.assert_open_once(&gone, "its key was dropped");
 }
 
 #[test]

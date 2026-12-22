@@ -636,17 +636,31 @@ fn a_sync_without_changes_saves_nothing() {
 
 struct UpdateLaunch {
     data: TempDir,
-    _folder: TempDir,
+    folder: TempDir,
     store: Arc<BrowserStore>,
     tab: TabId,
+    words: String,
 }
 
-fn first_launch_after_the_update() -> UpdateLaunch {
-    const WEEK_AND_A_DAY: i64 = 8 * 24 * 60 * 60 * 1000;
+const WEEK_AND_A_DAY: i64 = 8 * 24 * 60 * 60 * 1000;
+
+fn launched_later(store: &BrowserStore, later: i64, name: &str) -> Arc<BrowserStore> {
+    let saved: Value = serde_json::from_str(&store.snapshot().session_json()).unwrap();
+    let options = LoadOptions {
+        restore_session: Some(true),
+        ..LoadOptions::default()
+    };
+    let (session, _) = session_from_doc(saved.as_object().unwrap().clone(), options);
+    let state = BrowserState::from_session(session, now() + later);
+    Arc::new(BrowserStore::in_memory(state, IdGen::with_launch(name)))
+}
+
+fn first_launch_after_the_update(later: i64) -> UpdateLaunch {
     let (data, folder, store) = (tmp(), tmp(), fresh_store("before-the-update"));
     let window = open_win(&store, &default_profile(), Some("file:///home.html"));
     let engine = open_engine(data.path(), store.clone(), "before-the-update");
     engine.turn_on(&pstr(folder.path())).unwrap();
+    let words = engine.recovery_words().unwrap().join(" ");
     engine.run_cycle_now(false, false);
     switch_open_tabs(&store, &engine, &default_profile(), true);
     let tab = NewTab {
@@ -664,21 +678,23 @@ fn first_launch_after_the_update() -> UpdateLaunch {
     edit_stored_doc(data.path(), |doc| {
         doc.extra.shift_remove(LIST);
     });
-    let saved: Value = serde_json::from_str(&store.snapshot().session_json()).unwrap();
-    let options = LoadOptions {
-        restore_session: Some(true),
-        ..LoadOptions::default()
-    };
-    let (session, _) = session_from_doc(saved.as_object().unwrap().clone(), options);
-    let state = BrowserState::from_session(session, now() + WEEK_AND_A_DAY);
-    assert_eq!(state.closed.aged_out.len(), 1);
-    let ids = IdGen::with_launch("after-the-update");
     UpdateLaunch {
         data,
-        _folder: folder,
-        store: Arc::new(BrowserStore::in_memory(state, ids)),
+        folder,
+        store: launched_later(&store, later, "after-the-update"),
         tab,
+        words,
     }
+}
+
+fn open_in(store: &BrowserStore, tab: &TabId) -> bool {
+    let state = store.snapshot();
+    state.tabs.values().any(|t| t.pin_key() == tab.as_str())
+}
+
+fn lose_the_key(dir: &std::path::Path) {
+    let device = stored_doc(dir)["deviceId"].as_str().unwrap().to_owned();
+    FileKeyStore::new(dir).delete(&device);
 }
 
 fn stored_time(dir: &std::path::Path, tab: &TabId) -> Option<i64> {
@@ -689,12 +705,12 @@ fn stored_time(dir: &std::path::Path, tab: &TabId) -> Option<i64> {
 fn entries_that_aged_out_are_saved_as_soon_as_sync_has_loaded() {
     let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
     for locked in [false, true] {
-        let after = first_launch_after_the_update();
+        let after = first_launch_after_the_update(WEEK_AND_A_DAY);
+        assert_eq!(after.store.snapshot().closed.aged_out.len(), 1);
         let dir = after.data.path();
         assert_eq!(stored_time(dir, &after.tab), None);
         if locked {
-            let device = stored_doc(dir)["deviceId"].as_str().unwrap().to_owned();
-            FileKeyStore::new(dir).delete(&device);
+            lose_the_key(dir);
         }
         let engine = open_engine(dir, after.store, "after-the-update");
         let state = engine.published().status.state;
@@ -704,15 +720,15 @@ fn entries_that_aged_out_are_saved_as_soon_as_sync_has_loaded() {
 }
 
 #[test]
-fn entries_that_aged_out_survive_a_failed_save() {
+fn entries_noted_at_launch_survive_a_failed_save() {
     let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
-    let after = first_launch_after_the_update();
+    let after = first_launch_after_the_update(0);
     let dir = after.data.path();
     let disk = Arc::new(FaultFs::default());
     let engine = SyncEngine::with_fs(
         dir,
         true,
-        after.store,
+        after.store.clone(),
         None,
         Box::new(FileKeyStore::new(dir)),
         Arc::new(PlainFolders),
@@ -724,11 +740,144 @@ fn entries_that_aged_out_survive_a_failed_save() {
     engine.prepare();
     disk.fail(false);
     assert_eq!(stored_time(dir, &after.tab), None, "the disk refused it");
+    empty_recently_cleaned(&after.store);
     engine.run_cycle_now(false, false);
     assert!(
         stored_time(dir, &after.tab).is_some(),
         "the next save has it"
     );
+}
+
+#[test]
+fn a_large_clean_up_while_sync_is_locked_keeps_older_tabs_away() {
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    let after = first_launch_after_the_update(0);
+    let (dir, store) = (after.data.path(), &after.store);
+    lose_the_key(dir);
+    let engine = open_engine(dir, store.clone(), "after-the-update");
+    assert_eq!(engine.published().status.state, SyncState::Locked);
+    let cleaned_at = store.snapshot().closed.cleaned_tabs[0].closed_at;
+    assert_eq!(stored_time(dir, &after.tab), Some(cleaned_at));
+    let window = store.snapshot().window_order[0].clone();
+    let open = |n: i32| {
+        let tab = NewTab {
+            url: Some(format!("https://many{n}.example/")),
+            background: true,
+            ..NewTab::default()
+        };
+        let window = window.clone();
+        let opened = store.dispatch(Action::NewTab { window, tab }).unwrap();
+        opened.tab.unwrap()
+    };
+    let tabs: Vec<TabId> = (0..101).map(open).collect();
+    store.dispatch(Action::CleanUpTabs { tabs }).unwrap();
+    let state = store.snapshot();
+    let mut listed = state.closed.cleaned_tabs.iter();
+    assert!(!listed.any(|c| c.tab.url == PAGE), "it was pushed out");
+    let folder = pstr(after.folder.path());
+    engine.enter_phrase(&folder, &after.words).unwrap();
+    for _ in 0..4 {
+        engine.run_cycle_now(false, false);
+    }
+    assert_eq!(engine.published().status.state, SyncState::Updated);
+    assert!(!open_in(store, &after.tab), "the older tab came back");
+}
+
+#[test]
+fn noting_what_is_already_known_saves_nothing_and_warns_about_nothing() {
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    let after = first_launch_after_the_update(0);
+    let dir = after.data.path();
+    let first = open_engine(dir, after.store.clone(), "first");
+    first.run_cycle_now(false, false);
+    first.shutdown_by(Instant::now() + Duration::from_secs(20));
+    drop(first);
+    assert!(stored_time(dir, &after.tab).is_some());
+    let disk = Arc::new(FaultFs::default());
+    let engine = SyncEngine::with_fs(
+        dir,
+        true,
+        after.store,
+        None,
+        Box::new(FileKeyStore::new(dir)),
+        Arc::new(PlainFolders),
+        "second".into(),
+        DeviceDetails::default(),
+        disk.clone(),
+    );
+    let head = || engine.inner.lock().writer.head().unwrap().id;
+    let before = head();
+    disk.fail(true);
+    engine.remember_cleaned_so_far();
+    let refused = engine.inner.lock().writer.take_broken();
+    assert_eq!(refused, None, "it tried to save");
+    assert!(head() == before, "it saved");
+}
+
+fn listed_at_a_locked_launch(change: impl FnOnce(&UpdateLaunch)) -> bool {
+    let after = first_launch_after_the_update(0);
+    change(&after);
+    assert_eq!(after.store.snapshot().closed.cleaned_tabs.len(), 1);
+    let dir = after.data.path();
+    lose_the_key(dir);
+    let _engine = open_engine(dir, after.store, "locked");
+    stored_time(dir, &after.tab).is_some()
+}
+
+#[test]
+fn a_tab_open_or_parked_at_launch_is_not_noted_from_an_older_entry() {
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    assert!(listed_at_a_locked_launch(|_| {}));
+    let open_again = listed_at_a_locked_launch(|after| {
+        let older = after.store.snapshot().closed.cleaned_tabs[0].clone();
+        let id = older.id.clone();
+        let restore = Action::RestoreClosed { id, window: None };
+        after.store.dispatch(restore).unwrap();
+        assert!(open_in(&after.store, &after.tab));
+        let mut next = (*after.store.snapshot()).clone();
+        assert!(next.closed.cleaned_tabs.is_empty(), "restored");
+        Arc::make_mut(&mut next.closed).cleaned_tabs.push(older);
+        after.store.replace(next);
+    });
+    assert!(!open_again, "its tab is open");
+    let parked = listed_at_a_locked_launch(|after| {
+        let mut next = (*after.store.snapshot()).clone();
+        let mut pin = json!(next.closed.cleaned_tabs[0].tab);
+        pin["id"] = json!(after.tab.as_str());
+        let pins = json!({ "tabs": [pin], "groups": [] });
+        let pins = serde_json::from_value(pins).unwrap();
+        let saved = Arc::make_mut(&mut next.persisted);
+        saved.parked_pins.insert(default_profile(), pins);
+        after.store.replace(next);
+    });
+    assert!(!parked, "its pin is parked");
+}
+
+#[test]
+fn a_tab_cleaned_while_sync_was_off_stays_away_when_it_is_turned_on_weeks_later() {
+    let pair = Pair::new();
+    let tab = pair.open_everywhere();
+    pair.here.engine.stop(false);
+    clean(&pair.here.store, &tab);
+    assert!(
+        !listed(&pair.here, &tab),
+        "nothing is noted while it is off"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    pair.here.engine.shutdown_by(deadline);
+    let store = launched_later(&pair.here.store, WEEK_AND_A_DAY, "weeks-later");
+    assert_eq!(store.snapshot().closed.aged_out.len(), 1);
+    let data = pair.here.data.path();
+    let again = open_engine(data, store.clone(), &pair.here.name);
+    assert!(!again.enabled(), "sync is still off");
+    let path = pstr(pair.folder.path());
+    again.enter_phrase(&path, &pair.words).unwrap();
+    for _ in 0..4 {
+        pair.there.cycles(1);
+        again.run_cycle_now(false, false);
+    }
+    assert!(holds(&pair.there, &tab), "still open there");
+    assert!(!open_in(&store, &tab), "open again here");
 }
 
 #[test]

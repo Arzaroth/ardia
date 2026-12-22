@@ -333,7 +333,8 @@ impl Device {
         };
         let (data, _) = session_from_doc(saved, restoring());
         let state = BrowserState::from_session(data, self.now());
-        tab_lists::remember(&mut self.doc.lock(), &state.closed.aged_out);
+        let cleaned_up = tab_lists::cleaned_so_far(&state);
+        tab_lists::remember(&mut self.doc.lock(), &cleaned_up);
         self.launches += 1;
         let ids = format!("{}-{}", self.name, self.launches);
         self.store = launch(state, &ids, &self.now);
