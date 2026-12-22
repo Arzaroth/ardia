@@ -7,6 +7,26 @@ use super::{
     UtilityWindowKind,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QuestionShown {
+    RaisesItsWindow,
+    AsksForAttention,
+    StaysAsItIs,
+}
+
+pub(super) fn question_shown<Handle: PartialEq>(
+    active: Option<Handle>,
+    asks: Handle,
+    background: bool,
+) -> QuestionShown {
+    match active {
+        Some(active) if active == asks => QuestionShown::StaysAsItIs,
+        Some(_) => QuestionShown::RaisesItsWindow,
+        None if background => QuestionShown::StaysAsItIs,
+        None => QuestionShown::AsksForAttention,
+    }
+}
+
 impl Shell {
     fn request_focus(
         &mut self,
@@ -37,12 +57,16 @@ impl Shell {
         let Some(handle) = self.coordinator.gpui_window(&window) else {
             return;
         };
-        match cx.active_window() {
-            Some(active) if active != handle => self.request_focus(window, None, cx),
-            _ if self.coordinator.config().background => {}
-            _ => {
+        match question_shown(
+            cx.active_window(),
+            handle,
+            self.coordinator.config().background,
+        ) {
+            QuestionShown::RaisesItsWindow => self.request_focus(window, None, cx),
+            QuestionShown::AsksForAttention => {
                 let _ = handle.update(cx, |_, window, _| window.request_attention());
             }
+            QuestionShown::StaysAsItIs => {}
         }
     }
 

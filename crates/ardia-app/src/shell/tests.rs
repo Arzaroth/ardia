@@ -1042,3 +1042,18 @@ fn a_question_raises_its_window_only_while_another_ardia_window_is_active(
         assert_eq!(cx.active_window(), Some(asks));
     });
 }
+
+#[test]
+fn a_question_asks_for_attention_only_while_no_ardia_window_is_active() {
+    use super::effects::{QuestionShown, question_shown};
+    for (active, background, shown) in [
+        (Some("asks"), false, QuestionShown::StaysAsItIs),
+        (Some("asks"), true, QuestionShown::StaysAsItIs),
+        (Some("other"), false, QuestionShown::RaisesItsWindow),
+        (Some("other"), true, QuestionShown::RaisesItsWindow),
+        (None, false, QuestionShown::AsksForAttention),
+        (None, true, QuestionShown::StaysAsItIs),
+    ] {
+        assert_eq!(question_shown(active, "asks", background), shown);
+    }
+}
