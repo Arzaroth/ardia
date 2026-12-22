@@ -150,8 +150,10 @@ impl Inspection {
         inspection_reply(&reply)
     }
 
-    pub fn events(&self) -> Result<Vec<(String, Value)>, ControlError> {
-        let events = inspection_events(self.session).ok_or_else(|| failed(SESSION_ENDED))?;
+    pub async fn events(&self) -> Result<Vec<(String, Value)>, ControlError> {
+        let events = inspection_events(self.session)
+            .await
+            .ok_or_else(|| failed(SESSION_ENDED))?;
         if events.iter().any(|(method, _)| method == TRANSPORT_LOSS) {
             self.lost.store(true, Ordering::Release);
         }
@@ -228,7 +230,7 @@ fn issues(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             Err(problem) => Err(problem),
             Ok(_) => {
                 let _ = timer(wait).await;
-                inspection.events()
+                inspection.events().await
             }
         };
         inspection.close();
@@ -286,7 +288,7 @@ async fn styles_in(
         .send("CSS.getComputedStyleForNode", json!({ "nodeId": node }))
         .await?;
     let mut headers = std::collections::HashMap::new();
-    for (method, params) in inspection.events()? {
+    for (method, params) in inspection.events().await? {
         if method == "CSS.styleSheetAdded"
             && headers.len() < 5000
             && let Some((id, header)) = super::cascade::header_of(&params)

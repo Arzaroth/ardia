@@ -75,21 +75,55 @@ impl HeldEvents {
         });
     }
 
-    pub fn take(&mut self) -> Vec<(String, Value)> {
-        let held = std::mem::replace(self, Self::within(self.limits));
-        let mut lost = held.lost;
-        let mut events = Vec::with_capacity(held.events.len() + 1);
-        for HeldEvent { method, params } in held.events {
-            match serde_json::from_str(&params) {
-                Ok(params) => events.push((method.into(), params)),
-                Err(_) => lost = true,
-            }
-        }
-        if lost {
-            events.push((TRANSPORT_LOSS.to_owned(), json!({})));
-        }
-        events
+    pub fn take(&mut self) -> Taken {
+        Taken(std::mem::replace(self, Self::within(self.limits)))
     }
+}
+
+pub type Events = Vec<(String, Value)>;
+
+#[must_use]
+pub struct Taken(HeldEvents);
+
+impl Taken {
+    pub async fn read(self) -> Events {
+        self.read_with(parsed).await
+    }
+
+    async fn read_with(self, parse: fn(HeldEvents) -> Events) -> Events {
+        let held = self.0;
+        if held.events.is_empty() {
+            return if held.lost { vec![loss()] } else { Vec::new() };
+        }
+        let (send, receive) = futures::channel::oneshot::channel();
+        let job = move || {
+            let _ = send.send(parse(held));
+        };
+        let token = crate::counted::token();
+        if let Err(problem) = crate::counted::thread_under("ardia-devtools-events", token, job) {
+            log::warn!("held DevTools events couldn't be read: {problem}");
+        }
+        receive.await.unwrap_or_else(|_| vec![loss()])
+    }
+}
+
+fn loss() -> (String, Value) {
+    (TRANSPORT_LOSS.to_owned(), json!({}))
+}
+
+fn parsed(held: HeldEvents) -> Events {
+    let mut lost = held.lost;
+    let mut events = Vec::with_capacity(held.events.len() + 1);
+    for HeldEvent { method, params } in held.events {
+        match serde_json::from_str(&params) {
+            Ok(params) => events.push((method.into(), params)),
+            Err(_) => lost = true,
+        }
+    }
+    if lost {
+        events.push(loss());
+    }
+    events
 }
 
 struct Room {

@@ -1,3 +1,5 @@
+use futures::executor::block_on;
+
 use super::*;
 use crate::control_ops::devtools::{inspection_events, route, watch_inspection, with_inspecting};
 use crate::control_scope::ControlScope;
@@ -10,6 +12,10 @@ fn sheet(session: i64, bytes: usize) -> Value {
 
 fn lost_some(events: &[(String, Value)]) -> bool {
     events.iter().any(|(method, _)| method == TRANSPORT_LOSS)
+}
+
+fn read(session: i64) -> Events {
+    block_on(inspection_events(session)).expect("still open")
 }
 
 fn held_bytes(session: i64) -> usize {
@@ -37,7 +43,7 @@ fn large_events_stay_under_the_byte_limit_and_the_reader_learns_some_were_droppe
     }
     route(&sheet(2, 10));
     route(&json!({ "session": 1, "method": TRACE_DONE, "params": { "dataLossOccurred": false } }));
-    let events = inspection_events(1).expect("still open");
+    let events = read(1);
     let sheets = events
         .iter()
         .filter(|(m, _)| m == "CSS.styleSheetAdded")
@@ -48,11 +54,11 @@ fn large_events_stay_under_the_byte_limit_and_the_reader_learns_some_were_droppe
         "a full inspection still hears that its trace ended"
     );
     assert!(lost_some(&events));
-    let other = inspection_events(2).expect("still open");
+    let other = read(2);
     assert_eq!(other.len(), 1, "another inspection keeps its own events");
     assert!(!lost_some(&other));
     route(&sheet(1, 10));
-    let next = inspection_events(1).expect("still open");
+    let next = read(1);
     assert_eq!(next.len(), 1, "reading frees the room again");
     assert!(!lost_some(&next));
 }
@@ -66,7 +72,7 @@ fn the_event_count_limit_reports_what_it_drops() {
         route(&small);
     }
     route(&json!({ "session": 1, "method": TRACE_DONE }));
-    let events = inspection_events(1).expect("still open");
+    let events = read(1);
     assert_eq!(events.len(), INSPECTION.events + 1);
     assert!(events.iter().any(|(m, _)| m == TRACE_DONE));
     assert!(lost_some(&events));
@@ -84,7 +90,7 @@ fn a_full_queue_of_trace_events_from_the_engine_fits_twice() {
     for _ in 0..(2 * ardia_engine::events::DEFAULT_EVENT_BYTES).div_ceil(size) {
         held.hold("Tracing.dataCollected", &chunk);
     }
-    let events = held.take();
+    let events = block_on(held.take().read());
     assert!(!lost_some(&events));
     assert_eq!(events[0].1, chunk, "a trace chunk comes back unchanged");
 }
@@ -109,7 +115,7 @@ fn every_short_run_stays_within_both_limits_and_never_drops_in_silence() {
                     lost = true;
                 }
                 "take" => {
-                    let mut events = held.take();
+                    let mut events = parsed(held.take().0);
                     let marked = lost_some(&events);
                     events.retain(|(method, _)| method != TRANSPORT_LOSS);
                     let mut left = offered.iter();
@@ -142,4 +148,38 @@ fn every_short_run_stays_within_both_limits_and_never_drops_in_silence() {
             assert!(held.bytes <= LIMITS.bytes && held.events.len() <= LIMITS.events);
         }
     }
+}
+
+#[test]
+fn held_events_are_parsed_on_another_thread_with_the_inspection_free_to_take_more() {
+    fn whereabouts(held: HeldEvents) -> Events {
+        let thread = format!("{:?}", std::thread::current().id());
+        vec![(thread, json!(held.events.len()))]
+    }
+    let _scope = ControlScope::isolated();
+    watch_inspection(1, "", "o");
+    route(&sheet(1, 10));
+    let taken = with_inspecting(|book| book.get_mut(&1).map(|w| w.events.take())).expect("open");
+    route(&sheet(1, 10));
+    let parsed_there = block_on(taken.read_with(whereabouts));
+    let here = format!("{:?}", std::thread::current().id());
+    assert_ne!(
+        parsed_there[0].0, here,
+        "parsing must not hold up the main thread"
+    );
+    assert_eq!(parsed_there[0].1, 1);
+    assert_eq!(
+        read(1).len(),
+        1,
+        "an event that arrives before the parse is kept"
+    );
+}
+
+#[test]
+fn a_parse_that_dies_counts_as_a_loss() {
+    let mut held = HeldEvents::default();
+    held.hold("CSS.styleSheetAdded", &json!({}));
+    let events = block_on(held.take().read_with(|_| panic!("on purpose")));
+    assert!(lost_some(&events));
+    assert!(block_on(held.take().read()).is_empty());
 }

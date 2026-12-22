@@ -290,12 +290,12 @@ async fn record(
     if inspection.is_closed() {
         return Err(failed(SESSION_ENDED));
     }
-    absorb(&mut events, &mut truncated, inspection.events()?);
+    absorb(&mut events, &mut truncated, inspection.events().await?);
     inspection.send("Tracing.end", json!({})).await?;
     let started = Instant::now();
     let mut finished = None;
     while finished.is_none() && started.elapsed() < COMPLETE_TIMEOUT {
-        let Ok(batch) = inspection.events() else {
+        let Ok(batch) = inspection.events().await else {
             break;
         };
         finished = absorb(&mut events, &mut truncated, batch);
@@ -476,7 +476,7 @@ mod tests {
         }
         route(&json!({ "session": 1, "method": "Tracing.tracingComplete", "params": {} }));
         let (mut events, mut truncated) = (Vec::new(), false);
-        let batch = inspection_events(1).expect("still open");
+        let batch = futures::executor::block_on(inspection_events(1)).expect("still open");
         assert!(absorb(&mut events, &mut truncated, batch).is_some());
         assert_eq!(events.len(), 4);
         assert!(truncated);

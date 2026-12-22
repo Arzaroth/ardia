@@ -26,5 +26,9 @@ rule:
           has:
             field: function
             regex: '(^|::)(channel|sync_channel|unbounded)(::<.*>)?$'
+          not:
+            has:
+              field: function
+              regex: '(^|::)oneshot::channel'
     - not:
         matches: in-test-code

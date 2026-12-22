@@ -15,8 +15,8 @@ use crate::ipc::ControlError;
 
 mod held;
 
-use held::HeldEvents;
 pub use held::TRANSPORT_LOSS;
+use held::{Events, HeldEvents};
 
 pub const MAX_BATCH: usize = 64;
 const MAX_PARALLEL_BATCH: usize = 8;
@@ -580,8 +580,10 @@ pub fn watch_inspection(session: i64, profile: &str, owner: &str) {
     });
 }
 
-pub fn inspection_events(session: i64) -> Option<Vec<(String, Value)>> {
-    with_inspecting(|book| book.get_mut(&session).map(|watched| watched.events.take()))
+pub async fn inspection_events(session: i64) -> Option<Events> {
+    let taken =
+        with_inspecting(|book| book.get_mut(&session).map(|watched| watched.events.take()))?;
+    Some(taken.read().await)
 }
 
 pub fn forget_inspection(session: i64) {

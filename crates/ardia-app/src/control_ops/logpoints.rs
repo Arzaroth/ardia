@@ -253,12 +253,11 @@ fn locate(book: &ScriptBook, url: &str, line: i64, column: Option<i64>) -> Optio
     None
 }
 
-fn absorb(held: &Held) -> Result<(), ControlError> {
+async fn absorb(held: &Held) -> Result<(), ControlError> {
+    let events = held.inspection.events().await?;
     let mut book = held.book.lock();
-    for (method, params) in held.inspection.events()? {
-        if method == "Debugger.scriptParsed" {
-            book.record(&params);
-        }
+    for (_, params) in events.iter().filter(|(m, _)| m == "Debugger.scriptParsed") {
+        book.record(params);
     }
     Ok(())
 }
@@ -310,7 +309,7 @@ async fn held_for(
                 .send("Debugger.enable", json!({ "maxScriptsCacheSize": 0 }))
                 .await?;
             let _ = timer(SCRIPTS_SETTLE).await;
-            absorb(&held)
+            absorb(&held).await
         }
         .await;
         if let Err(problem) = prepared {
@@ -403,7 +402,7 @@ async fn place(
     if !serving.serving() {
         return Err(failed(STOPPED));
     }
-    absorb(held)?;
+    absorb(held).await?;
     let found = locate(
         &held.book.lock(),
         &request.url,
