@@ -63,7 +63,7 @@ elif name == "codesign":
 elif name == "ditto":
     os.makedirs(os.path.dirname(args[1]), exist_ok=True); subprocess.run(["cp", "-R", *args], check=True)
 elif name == "swiftc":
-    out = args[args.index("-o") + 1]; open(out, "w").write("#!/bin/sh\\n"); os.chmod(out, 0o755)
+    out = args[args.index("-o") + 1]; open(out, "w").write('#!/bin/sh\\nkill -KILL "$1"\\n'); os.chmod(out, 0o755)
 elif name == "sqlite3":
     print("763130" if state["item"] else "")
 elif name == "open" and args[0] == "late":
@@ -80,6 +80,8 @@ elif name == "open":
         state["item"] = case != "noitem"; save()
         subprocess.run(["curl", "-s", "-c", jar, url], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["curl", "-s", feed], check=True, stdout=subprocess.DEVNULL)
+        for _ in range(2 if case == "twice" else 0):
+            subprocess.Popen([app + "/Contents/MacOS/Ardia"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         save()
         if case in ("hangs", "waits"):
@@ -88,6 +90,10 @@ elif name == "open":
             subprocess.Popen([sys.argv[0], "late", app + "/Contents/MacOS/Ardia"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if case in ("hangs", "waits", "late"): sys.exit(0)
         cookie = {"nocookie": [], "othercookie": ["-b", "signed_carry=0123"]}.get(case, ["-b", jar])
+        if case in ("restored", "restoredlost"):
+            if case == "restoredlost": os.remove(jar)
+            subprocess.run(["curl", "-s", "-b", jar, "-c", jar, url.replace("/check", "/set")], check=True, stdout=subprocess.DEVNULL)
+        if case == "later": subprocess.run(["curl", "-s", url], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["curl", "-s", *cookie, url], check=True, stdout=subprocess.DEVNULL)
         if case != "nofeed": subprocess.run(["curl", "-s", feed], check=True, stdout=subprocess.DEVNULL)
         open(os.path.join(os.environ["HOME"], "Library/Application Support/com.ardia.browser.signedcarry/gpui-adopted.json"), "w").write("{}")
@@ -174,10 +180,53 @@ test("from the React Native app everything stays as it was", allowed, () => {
     "PASS  the GPUI app kept its backup of the React Native documents first",
     "PASS  the GPUI app asked the local feed for updates, not the real one",
   ]);
-  assert.match(run.out, /\/check cookie=signed_carry=yes\)/);
+  assert.match(run.out, /\/check cookie=signed_carry=[0-9a-f]{16}\)/);
   assert.match(run.state().opened[0].join(), /^ARDIA_INSTANCE=updateFeed=http/);
   restored(run);
 });
+
+for (const [old, before, now] of [["gpui", "the previous GPUI build", "the new GPUI build"], ["react-native", "the React Native app", "the GPUI app"]]) {
+  test(`from ${before}, a restored tab can't fetch a lost cookie again`, allowed, () => {
+    const run = carry("restoredlost", { old });
+    assert.equal(run.code, 1, run.all);
+    assert.deepEqual(run.out.match(/^FAIL.*/gm), [`FAIL  ${now}, signed like it, decrypted the cookie with the same keychain item and sent it  (/check cookie=)`], run.all);
+    assert.ok(run.out.includes(`INFO  ${now} asked for /set again and got no cookie there: /set cookie= (no cookie given: the old app has ended)\n`), run.all);
+    assert.doesNotMatch(run.out, /this proves/);
+    restored(run);
+  });
+
+  test(`from ${before}, a restored tab with its cookies intact passes`, allowed, () => {
+    const run = carry("restored", { old });
+    assert.equal(run.code, 0, run.all);
+    const cookie = /decrypted the cookie.*\/check cookie=signed_carry=([0-9a-f]{16})\)/.exec(run.out)?.[1];
+    assert.ok(run.out.includes(`INFO  ${now} asked for /set again and got no cookie there: /set cookie=signed_carry=${cookie} (no cookie given: the old app has ended)\n`), run.all);
+    restored(run);
+  });
+
+  test(`from ${before}, the cookie is a new random one each time, and the output says when /set wasn't asked for again`, allowed, () => {
+    const [one, two] = [carry("good", { old }), carry("good", { old })].map((run) => {
+      assert.equal(run.code, 0, run.all);
+      assert.ok(run.out.includes(`INFO  ${now} didn't ask for /set again\n`), run.all);
+      return /\/check cookie=signed_carry=([0-9a-f]{16})\)/.exec(run.out)?.[1];
+    });
+    assert.ok(one && two && one !== two, `${one} ${two}`);
+  });
+
+  test(`from ${before}, one request without the cookie is enough to fail`, allowed, () => {
+    const run = carry("later", { old });
+    assert.equal(run.code, 1, run.all);
+    assert.match(run.out, /^FAIL {2}.*decrypted the cookie.*\(\/check cookie=\)$/m);
+    restored(run);
+  });
+
+  test(`an old app that is still running stops the check, from ${before}`, allowed, () => {
+    const run = carry("twice", { old });
+    assert.equal(run.code, 1, run.all);
+    assert.match(run.out, new RegExp(`^FAIL {2}${before} is still running, so it could answer for the new app: process \\d+$`, "m"));
+    assert.equal(run.state().opened.length, 1, "the new app was started");
+    cleanedUp(run);
+  });
+}
 
 for (const [name, problem] of [["nocookie", /FAIL {2}the new GPUI build.*\(\/check cookie=\)/], ["othercookie", /FAIL {2}the new GPUI build.*signed_carry=0123/], ["noitem", /FAIL {2}it created the Ardia Safe Storage item/]]) {
   test(`it fails and puts the keychains back when the case is ${name}`, allowed, () => {

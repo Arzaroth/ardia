@@ -5,6 +5,8 @@ usage="usage: signed-carryover.sh <React Native app or previous GPUI build> <GPU
   The carry-over on the real keychain: both apps signed with one Apple Development identity of the team under one
   test bundle id, started as installed copies (no ARDIA_DATA_DIR, so no mock keychain and no DevTools) in the user's
   own home, their data under the test bundle id's folders, with a throwaway keychain as the only and default one.
+  The server gives out the cookie, a new random one each time, only until the old app has ended: a tab the new app
+  restores can't fetch it again.
   A fake home would hide it: the Security framework reads the keychain list from the home. The old app
   creates the Ardia Safe Storage item and stores a cookie encrypted with it; the GPUI app must decrypt that cookie,
   which the local server sees in its next request. Both get an empty local feed, so neither updates itself, and the
@@ -77,10 +79,11 @@ kinds="$(plist "$old" kind && plist "$gpui" kind)" || { echo "FAIL  the carry-ov
 { read -r between old_version; read -r new_kind new_version; } <<<"$kinds"
 [ "$new_kind" = gpui ] || { echo "FAIL  the carry-over on the real keychain wasn't tested (the new app $new_version is the React Native app)"; exit 1; }
 if [ "$between" = gpui ]; then
-  old_app="the previous GPUI build" new_app="the new GPUI build" old_feed=ARDIA_UPDATE_FEED= cookie="$(openssl rand -hex 8)"
+  old_app="the previous GPUI build" new_app="the new GPUI build" old_feed=ARDIA_UPDATE_FEED=
 else
-  old_app="the React Native app" new_app="the GPUI app" old_feed=ARDIA_INSTANCE=updateFeed= cookie=yes
+  old_app="the React Native app" new_app="the GPUI app" old_feed=ARDIA_INSTANCE=updateFeed=
 fi
+cookie="$(openssl rand -hex 8)"
 echo "INFO  from $old_app $old_version to $new_app $new_version"
 test_id="com.ardia.browser.signedcarry"
 made="$(mktemp -d "${TMPDIR:-/tmp}/ac-signed-carry.XXXXXX")" || exit 1
@@ -213,8 +216,8 @@ isolate_keychain "$keychain"
 rm -rf "$data"
 mkdir -p "$data" "$work/www"
 printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$data/onboarding.json"
-python3 -I -u - "$work/www/requests.log" "$cookie" > "$work/server.port" 2>"$work/server.err" <<'PY' &
-import http.server, socketserver, sys
+python3 -I -u - "$work/www/requests.log" "$cookie" "$work/old-app-ended" > "$work/server.port" 2>"$work/server.err" <<'PY' &
+import http.server, os, socketserver, sys
 class LocalServer(http.server.ThreadingHTTPServer):
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
@@ -229,9 +232,10 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Ardia</title></channel></rss>')
             return
-        log.write(f"{self.path} cookie={self.headers.get('Cookie', '')}\n")
+        sets, ended = self.path.startswith("/set"), os.path.exists(sys.argv[3])
+        log.write(f"{self.path} cookie={self.headers.get('Cookie', '')}{' (no cookie given: the old app has ended)' if sets and ended else ''}\n")
         self.send_response(200)
-        if self.path.startswith("/set"):
+        if sets and not ended:
             self.send_header("Set-Cookie", f"signed_carry={sys.argv[2]}; Max-Age=31536000; Path=/")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -267,17 +271,28 @@ security find-generic-password -s "Ardia Safe Storage" -a "Ardia" "$keychain" >/
 check "it created the Ardia Safe Storage item in the default keychain" $ok
 cookies="$(sqlite3 -readonly "file:$data/Chromium/Default/Cookies?immutable=1" "select hex(substr(encrypted_value,1,3)) from cookies where name = 'signed_carry'" 2>/dev/null || true)"
 check "the cookie is stored encrypted with the Safe Storage key (v10)" "$([ "$cookies" = 763130 ] && echo 1 || echo 0)" "${cookies:-no row}"
+old_app_left() { pgrep -f "^$work/old/Ardia.app/Contents/MacOS/" | tr '\n' ' ' || true; }
+for _ in $(seq 1 50); do left="$(old_app_left)"; [ -n "$left" ] || break; sleep 0.1; done
+[ -z "$left" ] || { echo "FAIL  $old_app is still running, so it could answer for the new app: process ${left% }"; exit 1; }
+: > "$work/old-app-ended"
+old_lines="$(awk 'END { print NR }' "$work/www/requests.log")"
+asked_by_new() { tail -n "+$((old_lines + 1))" "$work/www/requests.log" | grep "^$1 " || true; }
 started=$(date +%s)
 OPEN_UNTIL_ALSO_ASKED=/gpui/appcast.xml ask "$work/gpui/Ardia.app" "" "http://127.0.0.1:$port/check" /check "$work/www/requests.log" "$work/gpui.log" "$work/quit" ARDIA_UPDATE_FEED="$feeds/gpui/appcast.xml"
-second="$answer"
-[[ "; ${second#*cookie=};" == *"; signed_carry=$cookie;"* ]] && ok=1 || ok=0
+ok=0 second=""
+while IFS= read -r request; do
+  second="$request"
+  [[ "; ${second#*cookie=};" == *"; signed_carry=$cookie;"* ]] && ok=1 || { ok=0; break; }
+done < <(asked_by_new /check)
 check "$new_app, signed like it, decrypted the cookie$same_item and sent it" $ok "${second:-no request}"
 [ "$ok" = 1 ] || explain_launch "$work/gpui.log" "$started" Ardia
+again="$(asked_by_new /set | tail -1)"
+if [ -n "$again" ]; then echo "INFO  $new_app asked for /set again and got no cookie there: $again"; else echo "INFO  $new_app didn't ask for /set again"; fi
 if [ "$between" = react-native ]; then
   [ -f "$data/gpui-adopted.json" ] && ok=1 || ok=0
   check "the GPUI app kept its backup of the React Native documents first" $ok
 fi
-grep -q "^/gpui/appcast.xml " "$work/www/requests.log" && ok=1 || ok=0
+[ -n "$(asked_by_new /gpui/appcast.xml)" ] && ok=1 || ok=0
 check "$new_app asked the local feed for updates, not the real one" $ok
 if [ "$between" = gpui ] && [ "$status" = 0 ]; then
   echo "INFO  this proves that the new GPUI build still gets its key from the keychain item the previous one made, under a test bundle id and a test signature; it doesn't prove it for the item of someone who already uses Ardia"
