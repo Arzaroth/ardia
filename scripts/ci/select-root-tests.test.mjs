@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -135,9 +136,14 @@ test("every root test lands exactly once with balanced work including shard one'
     if (expected === 12) {
       const slowest = files.toSorted((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b)).slice(0, 4);
       for (const bucket of buckets) assert.ok(slowest.includes(bucket.files[0]));
-      for (const file of ["scripts/ci/workflow-paths.test.mjs", "scripts/agent/run.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui.test.mjs"]) {
+      for (const file of ["scripts/agent/run.test.mjs", "scripts/linux/crash-report-test.test.mjs", "scripts/ci/workflow-paths.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs"]) {
         assert.ok(slowest.includes(file), file);
       }
+      assert.ok(fileWeight("scripts/agent/film-flow-windows.test.mjs") >= 30);
+      assert.notEqual(
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/crash-report-test.test.mjs")),
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/smoke-gpui-wayland.test.mjs")),
+      );
     }
   }
 });
