@@ -59,13 +59,16 @@ test("blind spot: coordinator methods run on the main thread though they take no
 
 test("functions that draw or open a window are starting points by name alone", () => {
   finds({ [`${app}/window.rs`]: `fn render() { drawn() }\nfn render_root() { drawn_root() }\nfn open_settings_window() { opened() }\nfn reopen_window_later() { missed() }\nfn drawn() { ${reads} }\nfn drawn_root() { ${reads} }\nfn opened() { ${reads} }\nfn missed() { ${reads} }\n` }, ["drawn", "drawn_root", "opened"]);
+  finds({ [`${app}/generic.rs`]: `fn on_click<V: 'static>(cx: &mut Context<V>) { ${reads} }\n` }, ["on_click"]);
 });
 
 test("blind spot: methods are followed on fields, parameters, variables, closure and match bindings, and returned values", () => {
   finds({
     [`${app}/manager.rs`]: `pub struct Manager;\npub struct Other;\nimpl Manager {\n    pub fn field(&self) { ${reads} }\n    pub fn parameter(&self) { ${reads} }\n    pub fn variable(&self) { ${reads} }\n    pub fn returned(&self) { ${reads} }\n    pub fn borrowed(&self) { ${reads} }\n    pub fn matched(&self) { ${reads} }\n    pub fn load(&self) { ${reads} }\n}\nimpl Other {\n    pub fn load(&self) {}\n    pub fn borrowed(&self) {}\n    pub fn matched(&self) {}\n}\n`,
     [`${app}/view.rs`]: `use crate::manager::Manager;\nstruct View { manager: Option<Arc<Manager>> }\nimpl View {\n    fn manager(&self) -> Option<Arc<Manager>> { self.manager.clone() }\n    fn on_click(&self, given: &Manager, cx: &mut App) {\n        self.manager.as_ref().unwrap().field();\n        given.parameter();\n        if let Some(held) = self.manager.clone() {\n            held.variable();\n        }\n        self.manager().map(Arc::clone)?.returned();\n        given.load();\n        let lent = self.manager().map(|lent| lent.borrowed());\n        match self.manager() {\n            Some(found) => found.matched(),\n            None => {}\n        }\n    }\n}\n`,
-  }, ["borrowed", "field", "load", "matched", "parameter", "returned", "variable"]);
+    [`${app}/plugins/mod.rs`]: "mod host;\npub use host::Host;\nfn on_click(cx: &mut App) { Host::prepare(); }\n",
+    [`${app}/plugins/host.rs`]: `pub struct Host;\nimpl Host {\n    pub fn prepare() { ${reads} }\n}\n`,
+  }, ["borrowed", "field", "load", "matched", "parameter", "prepare", "returned", "variable"]);
 });
 
 test("blind spot: calls into other crates are followed, through re-exports and platform modules too", () => {
@@ -112,6 +115,7 @@ test("blind spot: every shape of blocking call is reported", () => {
     output: "let mut command = Command::new(\"ls\"); command.output();",
     status: "command.status();",
     options: "let mut options = std::fs::OpenOptions::new(); options.open(path);",
+    full_path: "std::fs::File::open(path);",
     database: "Connection::open(path);",
     scope: "std::thread::scope(|s| {});",
   };
@@ -162,7 +166,7 @@ test("guard: work handed to another thread is not main-thread work", () => {
         cx.background_spawn(async move { slow() });
     }`) + `fn slow() { ${reads} }\n`,
   }, []);
-  finds({ [`${app}/worker.rs`]: `fn on_click(cx: &mut App) {\n    let executor = cx.foreground_executor().clone();\n    executor.spawn(async move { ${reads} });\n}\n` }, ["on_click"]);
+  finds({ [`${app}/worker.rs`]: `fn on_click(cx: &mut App) {\n    let executor = cx.foreground_executor().clone();\n    executor.spawn(async move { ${reads} });\n}\nfn runs_first(cx: &mut App) {\n    let job = || { ${reads} };\n    job();\n    std::thread::spawn(job);\n}\n` }, ["on_click", "runs_first"]);
   finds({
     [`${app}/worker.rs`]: coordinator(`    fn on_both(&self) { ${reads} }\n    fn starts(&self) {\n        std::thread::spawn(move || self.on_both());\n        self.on_both();\n    }`),
   }, ["on_both"]);

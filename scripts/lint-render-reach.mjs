@@ -232,7 +232,7 @@ function readFunction(entry, item) {
     const colon = part.search(/:(?!:)/);
     return colon === -1 ? { name: part, type: "" } : { name: part.slice(0, colon).replace(/^mut\s+/, "").trim(), type: part.slice(colon + 1).trim() };
   });
-  for (const parameter of parameters) for (const [name, bound] of bounds) if (name.test(parameter.type)) parameter.type += ` ${bound}`;
+  for (const parameter of parameters) for (const [name, bound] of bounds) if (name.test(parameter.type)) parameter.bounds = `${parameter.bounds ?? ""} ${bound}`;
   const takesSelf = /\bself$/.test(parameters[0]?.name ?? "");
   const returns = /^\s*->\s*([^{]*?)(?:\bwhere\b|\{)/.exec(text.slice(close + 1, close + 400))?.[1] ?? "";
   return { ...item, column: item.start - text.lastIndexOf("\n", item.start - 1) - 1, entry, file, name: head[1], key: `${file}::${head[1]}@${item.line}`, parameters, takesSelf, arity: parameters.length - (takesSelf ? 1 : 0), returns, owners: [], calls: [], typed: new Map() };
@@ -420,7 +420,7 @@ class Workspace {
     if (!crates) return null;
     const imported = this.crateNamed(head);
     if (imported && crates.has(imported)) return `${imported}#${name}`;
-    if (head && !imported && !/^(crate|self|super)$/.test(head) && !entry.uses.names.has(head) && !this.modules.has(`${entry.crate}/${head}`)) return null;
+    if (head && !imported && !/^(crate|self|super)$/.test(head) && !entry.uses.names.has(head) && !this.basesOf(entry, [head]).some((base) => this.filesOf(base).size > 0)) return null;
     if (crates.has(entry.crate)) return `${entry.crate}#${name}`;
     const usable = crates.size === 1 ? [...crates] : [...crates].filter((crate) => this.dependsOn(entry.crate, crate));
     return usable.length === 1 ? `${usable[0]}#${name}` : null;
@@ -466,8 +466,9 @@ class Workspace {
     return entry["named-closure"].filter((closure) => {
       const name = /\blet\s+(?:mut\s+)?(\w+)[^=]*=\s*$/.exec(entry.text.slice(Math.max(0, closure.start - 200), closure.start))?.[1];
       const fn = innermost(entry.functions, closure.start);
-      return name && fn && entry["background-call"].some((call) => call.start > closure.end && call.end <= fn.end
-        && splitTop(entry.text.slice(call.start + 1, call.end - 1)).some((part) => part === name || part.endsWith(`(${name})`)));
+      if (!name || !fn) return false;
+      const uses = [...entry.text.slice(closure.end, fn.end).matchAll(new RegExp(`\\b${name}\\b`, "g"))].map((use) => closure.end + use.index);
+      return uses.length > 0 && uses.every((use) => entry["background-call"].some((call) => call.start < use && use < call.end));
     });
   }
 
@@ -631,7 +632,7 @@ class Workspace {
       return end > at ? [] : this.typesOf(fn, binding.value, end);
     }
     const parameter = fn.parameters.find((candidate) => candidate.name === name);
-    return parameter ? this.typesIn(entry, parameter.type, fn.owners[0]) : [];
+    return parameter ? this.typesIn(entry, `${parameter.type}${parameter.bounds ?? ""}`, fn.owners[0]) : [];
   }
 
   borrowed(fn) {
