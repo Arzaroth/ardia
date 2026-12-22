@@ -556,7 +556,8 @@ app's folder name, whether or not the profile is loaded (`ac_profile_deletion.cc
 folder is gone. `{"deleted": false}` (after up to 15 s) means it is saved for deletion at the next launch, and the
 profile won't load until it is gone. An error means it was refused: the default profile, a link, or a folder Chromium
 has no record of. What a host must do first is `ardia::ProfileDeletionHost`, which it hands to `ProfileDeletionParts`
-at startup; without one, every deletion is refused.
+at startup; without one, every deletion is refused. Plugins can't call this service: the app refuses it and points to
+`profiles.delete`, which asks the person.
 
 Container tabs keep their site data in a Chromium partition per container (`ardia-container-` and a SHA-256 prefix of the container id). Linux and Mac hosts implement them; callers must treat `{"ok": false}` from `container_clear` or `container_delete` as a failure. The desktop adapter asks `host.info` for `tabContainers` before any container tab, clear or delete and answers `Unsupported` when the host lacks it, so the Windows host (which ignores `container`) and an older Linux host never open a container tab in default storage.
 

@@ -11,6 +11,7 @@ use crate::coordinator::AppCoordinator;
 mod deletion;
 mod folders;
 
+pub(crate) use deletion::DELETE_PROFILE_DATA;
 #[cfg(test)]
 use folders::dir_identity_match;
 pub(crate) use folders::{ContainerWork, folder_known_missing, same_folder, same_profile_folder};
@@ -1855,16 +1856,50 @@ mod tests {
                     .collect()
             };
             assert!(app.engine_profile(&cold).is_none());
+            let stays =
+                |profile: &ProfileId| app.profile_folder(&app.store().snapshot(), profile).stays;
+            assert!(stays(&ProfileId::default_profile()) && stays(&cold) && stays(&alias));
 
             delete_profiles(&app, vec![alias]);
             pump_parked(&app);
-            assert!(asked.lock().is_empty());
+            assert!(asked.lock().is_empty() && !stays(&cold));
 
             delete_profiles(&app, vec![cold]);
             pump_parked(&app);
             assert_eq!(*asked.lock(), [json!({ "folder": "Profile separate" })]);
             assert_eq!(toasts(), Vec::from_iter(told));
         }
+    }
+
+    #[test]
+    fn deleting_the_profile_in_the_default_folder_keeps_its_data_without_an_error() {
+        let _scope = ControlScope::isolated();
+        let work = ProfileId::new("work");
+        let (app, engine, window) = app_with_profiles(
+            "default-folder",
+            &[("work", ProfileColor::Blue)],
+            &work,
+            |_| {},
+        );
+        pump_app(&app);
+        let default = ProfileId::default_profile();
+        assert!(app.profile_folder(&app.store().snapshot(), &default).stays);
+        engine.take_calls();
+        delete_profiles(&app, vec![default.clone()]);
+        pump_parked(&app);
+        let snap = app.store().snapshot();
+        assert!(!snap.profiles.contains_key(&default));
+        assert!(
+            snap.window(window.as_str())
+                .unwrap()
+                .chrome
+                .toasts
+                .is_empty()
+        );
+        assert!(!engine.calls().iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Service { name, .. } if name == DELETE_PROFILE_DATA
+        )));
     }
 
     #[test]
