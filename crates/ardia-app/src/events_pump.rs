@@ -1602,6 +1602,7 @@ impl AppCoordinator {
                 let tab = self.state_tab(page);
                 self.drop_app_link_asks_of_left_document(tab.as_ref(), Some(page));
                 if let Some(tab) = tab {
+                    crate::scroll_zoom::document_committed(&tab);
                     self.bridge
                         .lock()
                         .note_first_page(&tab, crate::coordinator::FirstPage::Committed);

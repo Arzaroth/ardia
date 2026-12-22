@@ -2429,6 +2429,7 @@
     const unlisten = EventTarget.prototype.removeEventListener;
     const blocking = { passive: false };
     let armed = false;
+    let wheelDocument;
     const disarm = () => {
       if (!armed) return;
       armed = false;
@@ -2441,10 +2442,11 @@
       const prevented = defaultPrevented(e);
       const handled = prevented || !cancelable(e);
       if (!handled) apply(cancel, e, []);
-      send("commandWheel", { handled, prevented, dy });
+      send("commandWheel", { document: wheelDocument, handled, prevented, dy });
     });
     handlers.commandWheel = (message) => {
       if (!(message && message.armed)) return disarm();
+      wheelDocument = message.document;
       if (armed) return;
       armed = true;
       apply(listen, window, ["wheel", onCommandWheel, blocking]);

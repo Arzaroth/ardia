@@ -1217,7 +1217,7 @@ impl AppCoordinator {
             .or_default() += 1;
     }
 
-    fn document_of(&self, tab: &TabId) -> u64 {
+    pub(crate) fn document_of(&self, tab: &TabId) -> u64 {
         self.bridge
             .lock()
             .webkit

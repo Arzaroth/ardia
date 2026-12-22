@@ -104,7 +104,7 @@
     {
       "id": "chromium-page-message:commandWheel",
       "source": "frame",
-      "guard": "Spends each native wheel credit once. A reply takes the oldest credit plus those that arrived before the previous reply (wheels Chromium merged into the event) and zooms by their signed sum only when unhandled. The reply's dy must be finite but never sets the zoom amount. A boolean prevented (default false) gives the page first chance at later wheels in this tab until it declines a cancelable wheel, even if the original reply had no credit.",
+      "guard": "Only accepts replies matching the current main-frame document counter. Spends each native wheel credit once. A reply takes the oldest credit plus those that arrived before the previous reply (wheels Chromium merged into the event) and zooms by their signed sum only when unhandled. The reply's dy must be finite but never sets the zoom amount. A boolean prevented (default false) gives the page first chance at later wheels until it declines a cancelable wheel or a new document commits, even if the original reply had no credit.",
       "checks": []
     },
     {

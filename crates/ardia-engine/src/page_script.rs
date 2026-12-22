@@ -97,7 +97,7 @@ const wheel = ({ deltaY, cancelable = true, metaKey = true, prevented = false })
   for (const fn of [...listeners]) fn.call(window, e);
   return e;
 };
-handlers.commandWheel({ armed: true });
+handlers.commandWheel({ armed: true, document: 7 });
 const horizontal = wheel({ deltaY: 0 });
 assert.equal(horizontal.defaultPrevented, false);
 assert.equal(listeners.size, 1);
@@ -107,9 +107,9 @@ assert.equal(vertical.defaultPrevented, true);
 wheel({ deltaY: 12, prevented: true });
 wheel({ deltaY: 18, cancelable: false });
 assert.deepEqual(JSON.parse(JSON.stringify(sent)), [
-  { kind: "commandWheel", data: { handled: false, prevented: false, dy: -24 } },
-  { kind: "commandWheel", data: { handled: true, prevented: true, dy: 12 } },
-  { kind: "commandWheel", data: { handled: true, prevented: false, dy: 18 } },
+  { kind: "commandWheel", data: { document: 7, handled: false, prevented: false, dy: -24 } },
+  { kind: "commandWheel", data: { document: 7, handled: true, prevented: true, dy: 12 } },
+  { kind: "commandWheel", data: { document: 7, handled: true, prevented: false, dy: 18 } },
 ]);
 const plain = wheel({ deltaY: 12, metaKey: false });
 assert.equal(plain.defaultPrevented, false);
