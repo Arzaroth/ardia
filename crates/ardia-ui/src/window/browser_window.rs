@@ -70,6 +70,7 @@ mod frame_lists;
 mod hot_reload;
 mod key_follow;
 mod menu_focus;
+mod owed_page_focus;
 mod overlay_catcher;
 mod overlay_claims;
 mod popup_focus;
@@ -194,6 +195,7 @@ pub struct BrowserWindowView {
     page_focus: Option<PageFocusWait>,
     commit_refocus_after_menu: Vec<TabId>,
     commit_refocus_in_flight: Vec<TabId>,
+    owed_page_focus: owed_page_focus::OwedPageFocus,
     menu_overlay_active: bool,
     extension_home_shown: Option<TabId>,
     clicked_page: Option<(TabId, String)>,
@@ -619,6 +621,7 @@ impl BrowserWindowView {
             page_focus: None,
             commit_refocus_after_menu: Vec::new(),
             commit_refocus_in_flight: Vec::new(),
+            owed_page_focus: Default::default(),
             menu_overlay_active: false,
             extension_home_shown: None,
             clicked_page: None,
@@ -3622,6 +3625,9 @@ impl BrowserWindowView {
     }
 
     fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId) {
+        if self.owe_page_focus(&tab) {
+            return;
+        }
         if self.removed || !self.menu_blocks_commit_focus() {
             ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
         } else if !self.commit_refocus_after_menu.contains(&tab) {
@@ -3655,14 +3661,6 @@ impl BrowserWindowView {
         for tab in self.host.take_pages_to_refocus(&self.window_id) {
             self.schedule_commit_refocus(tab, window, cx);
         }
-    }
-
-    fn take_commit_refocus_in_flight(&mut self, tab: &TabId) -> bool {
-        let Some(index) = self.commit_refocus_in_flight.iter().position(|t| t == tab) else {
-            return false;
-        };
-        self.commit_refocus_in_flight.swap_remove(index);
-        true
     }
 
     fn focus_committed_page(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -5848,6 +5846,7 @@ impl BrowserWindowView {
             crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         self.menu_overlay_active = self.ui.menu.is_some();
+        self.settle_owed_page_focus(window, cx);
         if (active.as_ref().map(|tab| &tab.id) != self.focus_tab.as_ref()
             || !self.commit_refocus_after_menu.is_empty())
             && !self.menu_or_prompt_holds_keys()
