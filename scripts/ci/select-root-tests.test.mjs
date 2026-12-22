@@ -374,7 +374,7 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.match(inCi.error, /file=a\.test\.mjs::"held back" didn't run in CI: no browser/);
   assert.equal(run(true, { CI: "true" }).status, 1, "a skip without a reason fails too");
   assert.equal(run("runs only as root", { CI: "true" }).status, 0);
-  for (const [name, reason] of [["held back", "download failed (1ms) # needs codesign"], ["case (1ms) # needs codesign", "download failed"]]) {
+  for (const [name, reason] of [["held back", "download failed (1ms) # runs only as root"], ["case (1ms) # needs codesign", "download failed"]]) {
     const { status, printed } = run(reason, { CI: "true" }, name);
     assert.deepEqual({ status, printed }, { status: 1, printed: `  SKIP ${name}: ${reason}` });
   }
