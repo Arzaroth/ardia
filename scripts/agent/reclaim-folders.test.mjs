@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
-import { RECORD, idleHoursFrom, movedByReclaim, reclaimFolders, setAsideWhenIdle } from "./reclaim-lib.mjs";
+import { idleHoursFrom, movedByReclaim, reclaimFolders, recordOf, setAsideWhenIdle } from "./reclaim-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "reclaim-")));
@@ -43,28 +43,29 @@ test("an idle cargo target goes, from a slot or a remote copy; everything else b
   assert.deepEqual([...idle, ...kept].map(exists), [false, false, true, true]);
 });
 
-test("a folder named like a leftover is kept and named unless it is a cargo target that a reclaim moved", { skip }, () => {
+test("a folder named like a leftover is kept and named unless a record shows that a reclaim moved that very folder", { skip }, () => {
   const home = fresh();
   const aside = remote(home, ".reclaiming-999991-wt");
   const refused = (why) => {
     const lines = [];
     const result = reclaim(home, { alive: () => false, log: (line) => lines.push(line) });
     assert.deepEqual([result.removed, exists(aside)], [[], true], why);
-    assert.match(lines.join("\n"), /kept .+\.reclaiming-999991-wt: nothing in it shows that a reclaim moved it here/, why);
+    assert.match(lines.join("\n"), /kept .+\.reclaiming-999991-wt: no record shows that a reclaim moved it here/, why);
   };
   write(path.join(aside, "thesis.md"));
-  refused("no cargo target");
-  cargoTarget(aside);
   refused("no record");
+  cargoTarget(aside);
+  refused("a cargo target without a record");
   const { dev, ino } = fs.lstatSync(aside);
   const record = { from: remote(home), to: aside, dev, ino };
   for (const [why, wrong] of [["another source", { from: remote(home, "other") }], ["another destination", { to: remote(home) }], ["a copy", { ino: ino + 1 }]]) {
-    write(path.join(aside, RECORD), JSON.stringify({ ...record, ...wrong }));
+    write(recordOf(aside), JSON.stringify({ ...record, ...wrong }));
     refused(why);
   }
-  write(path.join(aside, RECORD), JSON.stringify(record));
-  fs.rmSync(path.join(aside, "CACHEDIR.TAG"));
-  refused("a record but no cargo target");
+  const notes = remote(home, ".reclaiming-999991-notes.json");
+  write(notes, "{}");
+  refused("someone else's json");
+  assert.equal(exists(notes), true);
 });
 
 test("what a killed reclaim really moved goes next time, but not while that reclaim runs", { skip }, () => {
@@ -91,7 +92,7 @@ test("a build that finishes after the listing keeps its folder, whether or not a
     };
     const result = reclaim(home, { now });
     assert.equal(result.kept.length, 1, "it was listed as idle and refused at the move");
-    assert.deepEqual([result.removed, exists(dir), exists(path.join(dir, RECORD))], [[], true, false]);
+    assert.deepEqual([result.removed, exists(dir), fs.readdirSync(path.dirname(dir)).filter((name) => name.startsWith(".reclaiming-")).length], [[], true, 0]);
   }
 });
 
@@ -113,26 +114,67 @@ test("a taken slot, a held cargo lock and a lock that can't be opened each keep 
   assert.equal(result.kept.length, 3);
 });
 
-test("a folder opened after it was moved is put back without its record", { skip }, () => {
+test("a moved folder is never put back: busy or without lsof it waits, and the next sweep finishes it", { skip }, () => {
   const home = fresh();
   const dir = cargoTarget(remote(home));
-  const open = () => fs.readdirSync(path.dirname(dir)).filter((name) => name.startsWith(".reclaiming-")).map((name) => path.join(path.dirname(dir), name, "debug", "lib"));
-  assert.deepEqual(reclaim(home, { open }).removed, []);
-  assert.deepEqual(fs.readdirSync(path.dirname(dir)), ["wt"]);
-  assert.equal(exists(path.join(dir, RECORD)), false);
+  const aside = remote(home, `.reclaiming-${process.pid}-wt`);
+  const openAside = () => fs.readdirSync(path.dirname(dir)).filter((name) => name === path.basename(aside)).map((name) => path.join(path.dirname(dir), name, "debug", "lib"));
+  const first = reclaim(home, { open: openAside });
+  assert.deepEqual([first.removed, exists(dir), movedByReclaim(aside)], [[], false, true]);
+  assert.match(first.kept[0].why, /a process holds it open; the next reclaim finishes it/);
+  const blind = reclaim(home, { open: () => null, alive: () => false });
+  assert.deepEqual([blind.removed, exists(dir), movedByReclaim(aside)], [[], false, true]);
+  assert.deepEqual(reclaim(home, { alive: () => false }).removed, [dir]);
+  assert.deepEqual(fs.readdirSync(path.dirname(dir)), [], "the record goes with the folder");
 });
 
-test("a delete that fails partway keeps its proof, lets the rest go, and is finished next time", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
+test("a delete cut short is never handed back to a build, even when lsof is gone, and is finished later", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
   const home = fresh();
   const [stuck, free] = ["stuck", "wt"].map((name) => cargoTarget(remote(home, name)));
-  const locked = path.join(stuck, "debug", "build", "ui");
-  fs.chmodSync(locked, 0o500);
-  assert.deepEqual(reclaim(home).removed, [free]);
   const aside = remote(home, `.reclaiming-${process.pid}-stuck`);
-  assert.equal(movedByReclaim(aside), true);
+  fs.chmodSync(path.join(stuck, "debug", "build", "ui"), 0o500);
+  assert.deepEqual(reclaim(home).removed, [free]);
+  assert.equal(exists(path.join(aside, "CACHEDIR.TAG")), false, "the delete had begun");
+  assert.deepEqual(reclaim(home, { open: () => null, alive: () => false }).removed, []);
+  assert.deepEqual([exists(stuck), movedByReclaim(aside)], [false, true]);
   fs.chmodSync(path.join(aside, "debug", "build", "ui"), 0o700);
+  fs.chmodSync(path.dirname(aside), 0o500);
+  assert.deepEqual(reclaim(home, { alive: () => false }).removed, [], "emptied, but the folder itself can't go yet");
+  fs.chmodSync(path.dirname(aside), 0o700);
+  assert.equal(movedByReclaim(aside), true);
   assert.deepEqual(reclaim(home, { alive: () => false }).removed, [stuck]);
-  assert.equal(exists(aside), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(aside)), []);
+});
+
+test("the configured warm root, everything in it and a folder that holds it are never reclaimed, even through a link", { skip }, () => {
+  const home = fresh();
+  const profile = cargoTarget(remote(home, "test"));
+  write(path.join(profile, ".warm-main.json"), "{}");
+  const holder = cargoTarget(remote(home, "holder"));
+  const snapshots = path.dirname(profile);
+  fs.symlinkSync(snapshots, path.join(home, "link"));
+  for (const warm of [snapshots, path.join(home, "link"), profile]) {
+    assert.equal(reclaim(home, { env: { ARDIA_WARM_ROOT: warm } }).removed.includes(profile), false, warm);
+  }
+  assert.equal(exists(profile), true);
+  fs.rmSync(holder, { recursive: true, force: true });
+  cargoTarget(holder);
+  assert.deepEqual(reclaim(home, { env: { ARDIA_WARM_ROOT: path.join(holder, "warm", "not-made-yet") } }).removed, [profile]);
+  assert.equal(exists(holder), true);
+});
+
+test("a root that can't be read is named and skipped, and the other one is still swept", { skip: skip || (process.getuid() === 0 && "root can't be refused") }, () => {
+  const home = fresh();
+  const dir = cargoTarget(remote(home));
+  const unreadable = path.dirname(cargoTarget(slotFolder(home)));
+  fs.chmodSync(unreadable, 0o000);
+  const lines = [];
+  try {
+    assert.deepEqual(reclaim(home, { log: (line) => lines.push(line) }).removed, [dir]);
+  } finally {
+    fs.chmodSync(unreadable, 0o700);
+  }
+  assert.ok(lines.some((line) => line.startsWith(`build-folders: skipped ${unreadable}: EACCES`)), lines.join("\n"));
 });
 
 test("the idle limit is 6 h, never under 3, and 0 in the environment turns the sweep off", () => {
@@ -174,9 +216,9 @@ test("a tracked symlink in place of the marker or the record never reaches the f
     assert.equal(marker(target).isFile(), true, "the link itself is replaced");
   }
   write(victim, "precious");
-  const folder = cargoTarget(remote(home));
-  fs.symlinkSync(victim, path.join(folder, RECORD));
   const aside = remote(home, ".reclaiming-999991-wt");
+  const folder = cargoTarget(remote(home));
+  fs.symlinkSync(victim, recordOf(aside));
   setAsideWhenIdle({ from: folder, to: aside, usedBeforeMs: later() }, { open: () => [] });
   assert.equal(fs.readFileSync(victim, "utf8"), "precious");
   assert.equal(movedByReclaim(aside), true);

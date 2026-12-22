@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LockUnavailableError, withKernelLock } from "../lib/worktree-deps.mjs";
+import { warmPaths } from "./warm-main-lib.mjs";
 
 export const DEFAULT_IDLE_HOURS = 6;
 const HOUR_MS = 3_600_000;
@@ -133,10 +134,8 @@ export function agentFolderRoots(home = os.homedir()) {
   ];
 }
 
-export const CARGO_TARGET_MARKERS = ["CACHEDIR.TAG", ".rustc_info.json", ".warm-main.json"];
-
 export function isCargoTarget(dir) {
-  return CARGO_TARGET_MARKERS.some((name) => lstatOrNull(path.join(dir, name)));
+  return ["CACHEDIR.TAG", ".rustc_info.json", ".warm-main.json"].some((name) => lstatOrNull(path.join(dir, name)));
 }
 
 export function lastUsedMs(dir, { statOf = lstatOrNull } = {}) {
@@ -199,17 +198,33 @@ export function withIdleTarget(target, action, { open = openPaths } = {}) {
 
 const holds = (open, dir) => open.some((file) => file === dir || file.startsWith(`${dir}/`));
 
-export function listFolders({ home = os.homedir(), idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths() } = {}) {
+function realPathOf(file) {
+  const wanted = path.resolve(file);
+  for (let known = wanted; ; known = path.dirname(known)) {
+    try {
+      return path.join(fs.realpathSync(known), path.relative(known, wanted));
+    } catch (error) {
+      if (known === path.dirname(known)) throw error;
+    }
+  }
+}
+
+const within = (parent, child) => child === parent || child.startsWith(`${parent}${path.sep}`);
+
+export function listFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now(), open = openPaths() } = {}) {
   const folders = [];
+  const snapshots = realPathOf(warmPaths(env, home).root);
   for (const root of agentFolderRoots(home)) {
     for (const entry of entriesOf(root.dir)) {
       const dir = path.join(root.dir, entry.name);
       if (!entry.isDirectory() || !root.accepts(entry.name) || !isCargoTarget(dir)) continue;
+      const real = fs.realpathSync(dir);
+      if (within(snapshots, real) || within(real, snapshots)) continue;
       const idleMs = Math.max(0, now - lastUsedMs(dir));
       let busy = null;
       if (idleMs < idleHours * HOUR_MS) busy = `used in the last ${idleHours} h`;
       else if (!open) busy = "lsof can't tell whether a process holds it open";
-      else if (holds(open, fs.realpathSync(dir)) || holds(open, dir)) busy = "a process holds it open";
+      else if (holds(open, real) || holds(open, dir)) busy = "a process holds it open";
       folders.push({ path: dir, name: entry.name, idleMs, busy });
     }
   }

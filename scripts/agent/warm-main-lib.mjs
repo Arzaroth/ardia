@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describePrune, pruneStaleObjects, usablePython } from "./build-folders-lib.mjs";
 import { LOW_DISK_STATUS } from "./disk-guard.mjs";
+import { idleHoursFrom } from "./reclaim-lib.mjs";
 import { freeBytesOn, nearestExisting, processAlive, writeWithoutFollowing } from "./free-space.mjs";
 
 export { freeBytesOn, processAlive };
@@ -595,10 +596,12 @@ function removeTemporary(dir) {
   forgetTemporary(dir);
 }
 
-function startTemporary(dir) {
-  if (lstatOrNull(dir) && !madeBySync(dir)) throw new Error(`${dir} exists and no sync made it; move it away`);
-  removeTemporary(dir);
-  recordTemporary(dir);
+function startTemporaries(dirs) {
+  for (const dir of dirs) if (lstatOrNull(dir) && !madeBySync(dir)) throw new Error(`${dir} exists and no sync made it; move it away`);
+  for (const dir of dirs) {
+    removeTemporary(dir);
+    recordTemporary(dir);
+  }
 }
 
 export function reapOrphans({ root, alive = processAlive, self = process.pid, log = console.log }) {
@@ -757,15 +760,14 @@ export function syncWarm({
     if (short) return { sha, built: done, upToDate: false, lowDisk: short };
     const final = path.join(paths.root, profile);
     const staging = path.join(paths.root, `.${profile}.building-${process.pid}`);
-    startTemporary(staging);
+    const appOut = path.join(paths.root, `.app-${process.pid}`);
+    startTemporaries([staging, appOut]);
     if (lstatOrNull(final)) {
       const cloned = clone(final, staging);
       if (!cloned.ok) fs.rmSync(staging, { recursive: true, force: true });
     }
     fs.mkdirSync(staging, { recursive: true });
     fs.rmSync(path.join(staging, META), { force: true });
-    const appOut = path.join(paths.root, `.app-${process.pid}`);
-    startTemporary(appOut);
     const startedMs = now();
     const changed = [];
     let publishing = false;
@@ -900,7 +902,7 @@ export function installLaunchd({
     return { plistPath, removed: true };
   }
   const searchPath = [...new Set([...cargoDirs({ ...env, HOME: env.HOME ?? home }), path.join(home, ".cargo", "bin"), ...SYSTEM_PATH])].join(":");
-  const environment = { ARDIA_WARM_ROOT: paths.root, ARDIA_WARM_MAIN_APP: paths.app, ARDIA_WARM_WORKTREE: paths.worktree };
+  const environment = { ARDIA_WARM_ROOT: paths.root, ARDIA_WARM_MAIN_APP: paths.app, ARDIA_WARM_WORKTREE: paths.worktree, ...(env.ARDIA_BUILD_FOLDER_IDLE_HOURS && { ARDIA_BUILD_FOLDER_IDLE_HOURS: String(idleHoursFrom(env)) }) };
   const plist = launchdPlist({ ...launchdScript(script), interval, log: paths.log, profiles, app, path: searchPath, environment });
   if (dryRun) return { plistPath, plist, dryRun: true };
   fs.mkdirSync(agentsDir, { recursive: true });

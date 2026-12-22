@@ -1131,6 +1131,24 @@ test("a folder that only looks like a dead sync's leftover is kept and named", (
   assert.deepEqual(fs.readdirSync(path.join(warm, ".temporary")), [`${names[2]}.json`]);
 });
 
+test("an app folder a sync didn't make stops it before anything is cloned", { skip: !onMac && "APFS clones need macOS" }, () => {
+  let clones = 0;
+  const { env, sync } = guardedSync(fresh("app-not-ours"), { command: ["true"], clone: (...args) => ++clones && cloneTree(...args) });
+  const app = path.join(env.ARDIA_WARM_ROOT, `.app-${process.pid}`);
+  write(path.join(app, "thesis.md"), "mine");
+  assert.throws(sync, /\.app-\d+ exists and no sync made it/);
+  assert.deepEqual([clones, fs.readdirSync(env.ARDIA_WARM_ROOT).sort()], [0, [path.basename(app), "test"]]);
+  assert.equal(fs.readFileSync(path.join(app, "thesis.md"), "utf8"), "mine");
+});
+
+test("--install-launchd carries the idle limit, 0 included, and refuses a bad one", () => {
+  const base = fresh("launchd-idle");
+  const plist = (hours) => installLaunchd({ env: { ...envFor(base), ARDIA_BUILD_FOLDER_IDLE_HOURS: hours }, home: base, dryRun: true, log: quiet }).plist;
+  for (const hours of ["0", "12"]) assert.match(plist(hours), new RegExp(`<key>ARDIA_BUILD_FOLDER_IDLE_HOURS</key><string>${hours}</string>`));
+  assert.doesNotMatch(plist(""), /IDLE_HOURS/);
+  assert.throws(() => plist("1"), RangeError);
+});
+
 test("a sync won't build over a folder it didn't make, and leaves no record behind when it ends", { skip: !onMac && "APFS clones need macOS" }, () => {
   const { env, sync } = guardedSync(fresh("not-ours"), { command: ["true"] });
   const staging = path.join(env.ARDIA_WARM_ROOT, `.test.building-${process.pid}`);

@@ -17,10 +17,10 @@
 //            target is in use, and 64 for a folder that isn't a cargo target.
 // --reclaim  deletes listed folders nothing has used for --idle-hours (ARDIA_BUILD_FOLDER_IDLE_HOURS, default 6, at least 3)
 //            and prints the space that freed. Holding the folder's cargo slot and lock files, it checks its age and open
-//            files, writes a record into it and renames it to .reclaiming-<pid>-<name>; it deletes only a cargo target
-//            whose record names that move, after checking once more under the locks. A folder in use is put back, and
-//            anything else is kept and named. warm-main --sync runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns
-//            that off.
+//            files, writes .reclaiming-<pid>-<name>.json beside it and renames it to .reclaiming-<pid>-<name>. A moved
+//            folder is never put back: it is deleted when that record names it and nothing uses it, else kept, named
+//            and finished by the next reclaim. The warm snapshots (ARDIA_WARM_ROOT) are never touched. warm-main --sync
+//            runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that off, and --install-launchd keeps the setting.
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
