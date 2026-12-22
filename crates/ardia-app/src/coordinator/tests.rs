@@ -211,7 +211,7 @@ fn searches_typed_before_the_field_is_remembered_wait_and_run_once() {
     assert_eq!(page_work(&mock), Vec::<String>::new(), "nothing runs yet");
     mock.gate().stop_holding();
     mock.gate().release_all();
-    app.pump();
+    assert_eq!(app.poll_parked(), 0, "nothing is left waiting");
     assert_eq!(page_work(&mock), ["remember(true)", "find away"]);
     search(host, &tab, "aways", false);
     assert_eq!(page_work(&mock), ["find aways"]);

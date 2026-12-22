@@ -514,10 +514,11 @@ impl AppCoordinator {
         if !self.webkit_stop_finding(&tab) {
             self.with_engine_tab(&tab, "stop finding", |engine, id| engine.stop_finding(id));
         }
-        self.dispatch(Action::SetFind {
+        let stopped = Action::SetFind {
             tab,
             find: FindState::default(),
-        });
+        };
+        super::new_tab::dispatch(self, stopped);
     }
 
     fn enter_pip(&self, tab: TabId) {
