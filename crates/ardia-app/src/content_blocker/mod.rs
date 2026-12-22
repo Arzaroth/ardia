@@ -2440,7 +2440,7 @@ mod tests {
         std::fs::create_dir_all(&ext).expect("scratch dir");
         assert_eq!(bundled_extension_in(&root), None);
         std::fs::write(ext.join("manifest.json"), r#"{"version": "1.77.0"}"#).expect("manifest");
-        assert_eq!(bundled_extension_in(&root), Some(ext.clone()));
+        assert_eq!(bundled_extension_in(&root), Some(ext));
         let _ = std::fs::remove_dir_all(&root);
     }
 
