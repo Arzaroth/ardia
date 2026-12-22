@@ -75,7 +75,7 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   public func setSearchEngine(_ id: String) {
     setByName("browsing.searchEngine", to: .text(id))
     if let client = runtime.client {
-      runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
+      runtime.configureOmnibox(client)
     }
   }
 

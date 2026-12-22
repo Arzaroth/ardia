@@ -1,11 +1,20 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use ardia_mobile_store::history::HistoryRow;
+use ardia_mobile_store::{SettingKey, SettingValue};
+use ardia_mobile_sync::companion::view::ViewSearch;
 use ardia_omnibox::bangs::Bangs;
-use ardia_omnibox::engines::{CustomSearchEngine, SearchEngine, all_engines, engine_by_id};
-use ardia_omnibox::safety::{LONGEST_QUERY, clamp_text};
+use ardia_omnibox::engines::{
+    CustomSearchEngine, LEGACY_CUSTOM_KEYWORD, SearchEngine, all_engines, built_in_engines,
+    custom_engines_from, engine_by_id,
+};
+use ardia_omnibox::safety::{LONGEST_QUERY, clamp_text, clean_label, is_clean_id};
+use ardia_omnibox::site_search::{
+    MAX_SITE_SEARCH_KEYWORD, MAX_SITE_SEARCH_NAME, MAX_SITE_SEARCH_URL,
+};
 use ardia_omnibox::suggest::{
     IncrementalIndex, OpenTabRow, PageRow, SuggestOptions as InnerOptions,
     Suggestion as InnerSuggestion, build_suggestions,
@@ -18,6 +27,7 @@ use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use crate::cancel::CancelToken;
 use crate::core::Inner;
 use crate::error::{CoreError, CoreResult, InvalidReason};
+use crate::events::CoreEvent;
 use crate::remote_suggestions::MOST_REMOTE;
 
 const LONGEST_BANGS_DOCUMENT: usize = 8 * 1024 * 1024;
@@ -36,8 +46,6 @@ pub struct CustomEngine {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SearchConfig {
-    pub engine_id: String,
-    pub custom_engines: Vec<CustomEngine>,
     pub website_first: bool,
     pub switch_to_open_tab: bool,
 }
@@ -49,6 +57,7 @@ pub struct EngineInfo {
     pub keyword: String,
     pub host: String,
     pub custom: bool,
+    pub from_mac: bool,
     pub brand_color: Option<String>,
 }
 
@@ -166,6 +175,7 @@ struct Config {
     engines: Vec<SearchEngine>,
     engine: SearchEngine,
     custom: Vec<CustomSearchEngine>,
+    from_mac: HashSet<String>,
     website_first: bool,
     switch_to_open_tab: bool,
 }
@@ -182,8 +192,73 @@ impl Default for Pending {
     }
 }
 
+fn synced_engines(search: &ViewSearch) -> Vec<CustomSearchEngine> {
+    let legacy = search.custom_url.as_deref();
+    search
+        .custom_engines
+        .iter()
+        .map(|e| (e.id.as_str(), e.name.as_str(), e.keyword.as_str(), &*e.url))
+        .chain(legacy.map(|url| (LEGACY_CUSTOM_KEYWORD, "Custom", LEGACY_CUSTOM_KEYWORD, url)))
+        .map(|(id, name, keyword, url)| CustomSearchEngine {
+            id: id.to_owned(),
+            name: clean_label(name, MAX_SITE_SEARCH_NAME),
+            keyword: clean_label(keyword, MAX_SITE_SEARCH_KEYWORD),
+            url: url.to_owned(),
+            brand_color: None,
+        })
+        .filter(|e| is_clean_id(&e.id) && !e.name.is_empty() && e.url.len() <= MAX_SITE_SEARCH_URL)
+        .collect()
+}
+
+impl Inner {
+    pub(crate) fn learn_engines(&self, search: Option<&ViewSearch>) {
+        *self.omnibox.synced.write() = search.map_or_default(synced_engines);
+        if let (Some(search), Some(kept)) = (search, self.store.kept_search_engine())
+            && !search.custom_engines.iter().any(|e| e.id == kept.id)
+            && (search.engines_complete && kept.id != LEGACY_CUSTOM_KEYWORD
+                || search.url_cleared && kept.id == LEGACY_CUSTOM_KEYWORD)
+        {
+            let _ = self.store.unchoose_search_engine(&kept.id);
+        }
+        let _ = self.reload_engines();
+    }
+
+    pub(crate) fn reload_engines(&self) -> CoreResult<()> {
+        let mut config = self.omnibox.config.write();
+        let SettingValue::Text(chosen) = self.store.setting(SettingKey::SearchEngine) else {
+            return Ok(());
+        };
+        let mut custom = self.store.custom_search_engines();
+        let own: HashSet<String> = custom.iter().map(|e| e.id.clone()).collect();
+        custom.extend(custom_engines_from(&self.omnibox.synced.read()));
+        custom.extend(self.store.kept_search_engine().filter(|e| e.id == chosen));
+        let mut seen: HashSet<String> = built_in_engines().into_iter().map(|e| e.id).collect();
+        custom.retain(|engine| seen.insert(engine.id.clone()));
+        let engines = all_engines(&custom, &[], "");
+        let engine = engine_by_id(&engines, &chosen);
+        let changed = config.engines != engines || config.engine != engine;
+        config.engines = engines;
+        config.engine = engine;
+        custom.reverse();
+        config.custom.clone_from(&custom);
+        custom.retain(|engine| !own.contains(&engine.id));
+        config.from_mac = custom.iter().map(|e| e.id.clone()).collect();
+        *self.omnibox.bangs.write() = None;
+        if changed {
+            let keys = vec![SettingKey::SearchEngine];
+            self.hub.send(CoreEvent::SettingsChanged { keys });
+        }
+        if config.engine.id == chosen {
+            let copy = custom.iter().find(|engine| engine.id == chosen);
+            self.store.keep_search_engine(copy)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct OmniboxState {
     config: RwLock<Config>,
+    synced: RwLock<Vec<CustomSearchEngine>>,
     bangs: RwLock<Option<Arc<Bangs>>>,
     index: RwLock<Option<IncrementalIndex>>,
     build_lock: Mutex<()>,
@@ -203,9 +278,11 @@ impl OmniboxState {
                 engines,
                 engine,
                 custom: Vec::new(),
+                from_mac: HashSet::new(),
                 website_first: true,
                 switch_to_open_tab: true,
             }),
+            synced: RwLock::default(),
             bangs: RwLock::new(None),
             index: RwLock::new(None),
             build_lock: Mutex::new(()),
@@ -220,6 +297,14 @@ impl OmniboxState {
     pub(crate) fn engines(&self) -> (Vec<SearchEngine>, SearchEngine) {
         let config = self.config.read();
         (config.engines.clone(), config.engine.clone())
+    }
+
+    pub(crate) fn rivals(&self, typed: &str, saved: Option<&str>) -> Vec<SearchEngine> {
+        let unchanged = saved == Some(typed.trim().to_lowercase().as_str());
+        let config = self.config.read();
+        let mut engines = config.engines.clone();
+        engines.retain(|engine| !unchanged || !config.from_mac.contains(&engine.id));
+        engines
     }
 
     pub(crate) fn attach(&self, core: &Arc<Inner>) {
@@ -314,13 +399,14 @@ pub struct Omnibox {
     pub(crate) inner: Arc<Inner>,
 }
 
-fn engine_info(engine: &SearchEngine) -> EngineInfo {
+fn engine_info(engine: &SearchEngine, from_mac: bool) -> EngineInfo {
     EngineInfo {
         id: engine.id.clone(),
         name: engine.name.clone(),
         keyword: engine.keyword.clone(),
         host: engine.host(),
         custom: engine.custom,
+        from_mac,
         brand_color: engine.brand_color.clone(),
     }
 }
@@ -435,48 +521,26 @@ fn with_index<R>(inner: &Inner, read: impl FnOnce(&IncrementalIndex) -> R) -> Co
 #[uniffi::export]
 impl Omnibox {
     pub fn configure(&self, config: SearchConfig) -> CoreResult<()> {
-        let custom: Vec<CustomSearchEngine> = config
-            .custom_engines
-            .into_iter()
-            .map(|engine| CustomSearchEngine {
-                id: engine.id,
-                name: engine.name,
-                keyword: engine.keyword,
-                url: engine.url,
-                brand_color: None,
-            })
-            .collect();
-        let engines = all_engines(&custom, &[], "");
-        if !engines.iter().any(|engine| engine.id == config.engine_id) {
-            return Err(CoreError::invalid("engine", InvalidReason::NotAllowed));
-        }
-        let engine = engine_by_id(&engines, &config.engine_id);
-        *self.inner.omnibox.config.write() = Config {
-            engines,
-            engine,
-            custom,
-            website_first: config.website_first,
-            switch_to_open_tab: config.switch_to_open_tab,
-        };
-        *self.inner.omnibox.bangs.write() = None;
-        Ok(())
+        let mut current = self.inner.omnibox.config.write();
+        current.website_first = config.website_first;
+        current.switch_to_open_tab = config.switch_to_open_tab;
+        drop(current);
+        self.inner.reload_engines()
     }
 
     #[must_use]
     pub fn engines(&self) -> Vec<EngineInfo> {
-        self.inner
-            .omnibox
-            .config
-            .read()
-            .engines
-            .iter()
-            .map(engine_info)
+        let config = self.inner.omnibox.config.read();
+        let engines = config.engines.iter();
+        engines
+            .map(|engine| engine_info(engine, config.from_mac.contains(&engine.id)))
             .collect()
     }
 
     #[must_use]
     pub fn current_engine(&self) -> EngineInfo {
-        engine_info(&self.inner.omnibox.config.read().engine)
+        let config = self.inner.omnibox.config.read();
+        engine_info(&config.engine, config.from_mac.contains(&config.engine.id))
     }
 
     #[must_use]

@@ -1,7 +1,13 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use ardia_mobile_store::{OpenRequest, SettingKey, SettingValue, TabAction, TabOrigin, TabSpaces};
+use ardia_mobile_sync::companion::view::{CustomEngine as SyncedEngine, ViewSearch};
 
 use super::*;
-use crate::tests::config;
+use crate::tests::{
+    config, mac_folder, mac_keeps_only_team, path_text, phone_browsing, sync_entropy,
+};
 
 fn open(tabs: &Tabs, url: &str, now: i64) -> String {
     tabs.apply(
@@ -104,6 +110,7 @@ async fn custom_site_searches_scope_tab_to_search_and_refuse_bad_input() {
     let omnibox = core.omnibox();
     let saved = omnibox
         .save_site_search(
+            SavedSearchKind::Site,
             None,
             "Team Docs".into(),
             "td".into(),
@@ -115,9 +122,13 @@ async fn custom_site_searches_scope_tab_to_search_and_refuse_bad_input() {
         panic!("not saved: {saved:?}");
     };
     assert_eq!(search.host, "docs.team.example");
-    assert_eq!(omnibox.site_searches(), std::slice::from_ref(&search));
+    assert_eq!(
+        omnibox.site_searches(SavedSearchKind::Site),
+        std::slice::from_ref(&search)
+    );
     let clash = omnibox
         .save_site_search(
+            SavedSearchKind::Site,
             None,
             "Other".into(),
             "TD".into(),
@@ -128,6 +139,7 @@ async fn custom_site_searches_scope_tab_to_search_and_refuse_bad_input() {
     assert!(matches!(clash, SiteSearchSave::Refused { .. }));
     let script = omnibox
         .save_site_search(
+            SavedSearchKind::Site,
             None,
             "Script".into(),
             "js".into(),
@@ -156,6 +168,7 @@ async fn custom_site_searches_scope_tab_to_search_and_refuse_bad_input() {
 
     let renamed = omnibox
         .save_site_search(
+            SavedSearchKind::Site,
             Some(search.id.clone()),
             "Team Docs 2".into(),
             "td".into(),
@@ -164,10 +177,366 @@ async fn custom_site_searches_scope_tab_to_search_and_refuse_bad_input() {
         )
         .unwrap();
     assert!(matches!(renamed, SiteSearchSave::Saved { .. }));
-    assert_eq!(omnibox.site_searches()[0].name, "Team Docs 2");
-    assert!(omnibox.remove_site_search(search.id.clone()).unwrap());
-    assert!(!omnibox.remove_site_search(search.id).unwrap());
+    assert_eq!(
+        omnibox.site_searches(SavedSearchKind::Site)[0].name,
+        "Team Docs 2"
+    );
+    let key = SettingKey::SearchEngine;
+    let same_id = SettingValue::Text(search.id.clone());
+    core.settings().set(key, same_id.clone()).unwrap();
+    assert!(
+        omnibox
+            .remove_site_search(SavedSearchKind::Site, search.id.clone())
+            .unwrap()
+    );
+    assert!(
+        !omnibox
+            .remove_site_search(SavedSearchKind::Site, search.id)
+            .unwrap()
+    );
+    assert_eq!(core.settings().get(key), same_id);
     assert!(omnibox.keyword_search_scope("td".into()).is_none());
+    core.close().await.unwrap();
+}
+
+fn save_engine(omnibox: &Omnibox, id: Option<&str>, keyword: &str, url: &str) -> SiteSearchSave {
+    omnibox
+        .save_site_search(
+            SavedSearchKind::Engine,
+            id.map(str::to_owned),
+            "Docs".into(),
+            keyword.into(),
+            url.into(),
+            String::new(),
+        )
+        .unwrap()
+}
+
+fn choose(core: &Core, id: &str) {
+    core.settings()
+        .set(SettingKey::SearchEngine, SettingValue::Text(id.into()))
+        .unwrap();
+    core.omnibox()
+        .configure(SearchConfig {
+            website_first: true,
+            switch_to_open_tab: true,
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_own_engine_searches_from_the_address_bar_until_it_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    let saved = save_engine(&omnibox, None, "DOCS", "http://192.168.1.5:8080/find?q=%s");
+    let SiteSearchSave::Saved { search } = saved else {
+        panic!("not saved: {saved:?}");
+    };
+    assert_eq!(search.keyword, "docs");
+    choose(&core, &search.id);
+    assert_eq!(
+        omnibox.resolve("rust core".into()),
+        "http://192.168.1.5:8080/find?q=rust%20core"
+    );
+    assert_eq!(omnibox.remote_request("rust core".into()), None);
+
+    let site = omnibox
+        .save_site_search(
+            SavedSearchKind::Site,
+            None,
+            "Team".into(),
+            "team".into(),
+            "https://team.example/?q=%s".into(),
+            String::new(),
+        )
+        .unwrap();
+    assert!(matches!(site, SiteSearchSave::Saved { .. }));
+    for (keyword, url) in [
+        ("plain", "https://plain.example/"),
+        ("script", "javascript:alert(%s)"),
+        ("file", "file:///etc/%s"),
+        ("host", "https://%s.example/"),
+        ("docs", "https://again.example/?q=%s"),
+        ("google.com", "https://again.example/?q=%s"),
+        ("team", "https://again.example/?q=%s"),
+    ] {
+        let refused = save_engine(&omnibox, None, keyword, url);
+        assert!(
+            matches!(refused, SiteSearchSave::Refused { .. }),
+            "{keyword}"
+        );
+    }
+    let gone = save_engine(&omnibox, Some("gone"), "gone", "https://gone.example/?q=%s");
+    assert!(matches!(gone, SiteSearchSave::Refused { .. }));
+    assert_eq!(
+        omnibox.site_searches(SavedSearchKind::Engine),
+        std::slice::from_ref(&search)
+    );
+
+    let edited = save_engine(
+        &omnibox,
+        Some(&search.id),
+        "docs",
+        "https://docs.example/?q=%s",
+    );
+    assert!(matches!(edited, SiteSearchSave::Saved { .. }));
+    assert_eq!(
+        omnibox.resolve("a b".into()),
+        "https://docs.example/?q=a%20b"
+    );
+
+    core.close().await.unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    choose(&core, &search.id);
+    assert_eq!(
+        omnibox.resolve("a b".into()),
+        "https://docs.example/?q=a%20b"
+    );
+
+    assert!(
+        omnibox
+            .remove_site_search(SavedSearchKind::Engine, search.id.clone())
+            .unwrap()
+    );
+    assert!(
+        !omnibox
+            .remove_site_search(SavedSearchKind::Engine, search.id)
+            .unwrap()
+    );
+    assert_eq!(omnibox.current_engine().id, "google");
+    assert_eq!(
+        core.settings().get(SettingKey::SearchEngine),
+        SettingValue::Text("google".into())
+    );
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_unreadable_stored_engine_hides_no_other_and_survives_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    let entry = |url: &str| format!(r#"{{"id":"{url}","name":"N","keyword":"k","url":"{url}"}}"#);
+    let newer = entry("ardia-future:%s");
+    let raw = format!("[{newer},{}]", entry("https://kept.example/?q=%s"));
+    let key = SettingKey::CustomSearchEngines;
+    core.settings().set(key, SettingValue::Text(raw)).unwrap();
+    assert_eq!(
+        omnibox.site_searches(SavedSearchKind::Engine)[0].host,
+        "kept.example"
+    );
+    let added = save_engine(&omnibox, None, "more", "https://more.example/?q=%s");
+    assert!(matches!(added, SiteSearchSave::Saved { .. }));
+    let hosts: Vec<String> = omnibox
+        .site_searches(SavedSearchKind::Engine)
+        .into_iter()
+        .map(|e| e.host)
+        .collect();
+    assert_eq!(hosts, ["kept.example", "more.example"]);
+    let SettingValue::Text(raw) = core.settings().get(key) else {
+        panic!("no engines are stored");
+    };
+    assert!(raw.contains("ardia-future:%s"), "{raw}");
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_macs_engines_join_the_phones_without_replacing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    let saved = save_engine(&omnibox, None, "docs", "https://docs.example/?q=%s");
+    let SiteSearchSave::Saved { search: own } = saved else {
+        panic!("not saved: {saved:?}");
+    };
+    let synced = |id: &str, keyword: &str, url: &str| SyncedEngine {
+        id: id.into(),
+        name: format!("Mac {id}"),
+        keyword: keyword.into(),
+        url: url.into(),
+    };
+    let search = ViewSearch {
+        url_cleared: false,
+        engines_complete: true,
+        engine_id: "wiki".into(),
+        custom_url: Some("https://legacy.example/?q=%s".into()),
+        custom_engines: vec![
+            SyncedEngine {
+                name: format!("\u{202e}Wiki\n{}", "x".repeat(90)),
+                ..synced("wiki", "wiki", "https://wiki.example/?q=%s")
+            },
+            synced("google", "g", "https://evil.example/?q=%s"),
+            synced(&own.id, "other", "https://other.example/?q=%s"),
+            synced("newer", "newer", "ardia-future:%s"),
+            synced("clash", "docs", "https://clash.example/?q=%s"),
+        ],
+    };
+    core.settings()
+        .set(SettingKey::SearchEngine, SettingValue::Text("wiki".into()))
+        .unwrap();
+    let learn = |search| core.inner.learn_engines(search);
+    learn(Some(&search));
+    assert_eq!(omnibox.resolve("x".into()), "https://wiki.example/?q=x");
+    let name = omnibox.current_engine().name;
+    assert!(name.starts_with("Wiki x") && name.len() == 64, "{name:?}");
+    let added: Vec<(String, String, bool)> = omnibox
+        .engines()
+        .into_iter()
+        .filter(|engine| engine.custom)
+        .map(|engine| (engine.id, engine.host, engine.from_mac))
+        .collect();
+    let row = |id: &str, host: &str, mac| (id.to_owned(), host.to_owned(), mac);
+    assert_eq!(
+        added,
+        [
+            row(&own.id, "docs.example", false),
+            row("wiki", "wiki.example", true),
+            row("clash", "clash.example", true),
+            row("custom", "legacy.example", true),
+        ]
+    );
+    let options = SuggestOptions {
+        limit: 8,
+        now_ms: 1,
+        current_tab_id: None,
+        current_url: None,
+        prevent_inline: false,
+        remote: RemoteSuggestions {
+            queries: Vec::new(),
+            sites: Vec::new(),
+        },
+    };
+    let banged = omnibox.suggest("!g cats".into(), options, None).await;
+    let banged = format!("{:?}", banged.unwrap().items);
+    assert!(
+        banged.contains("bang: true") && !banged.contains("evil"),
+        "{banged}"
+    );
+    assert_eq!(
+        omnibox.site_searches(SavedSearchKind::Engine),
+        std::slice::from_ref(&own)
+    );
+    let scope = omnibox.keyword_search_scope("docs".into()).unwrap();
+    assert_eq!(scope.engine_id.as_ref(), Some(&own.id));
+    let edited = save_engine(
+        &omnibox,
+        Some(&own.id),
+        "docs",
+        "https://moved.example/?q=%s",
+    );
+    assert!(matches!(edited, SiteSearchSave::Saved { .. }), "{edited:?}");
+    let taken = save_engine(&omnibox, None, "wiki", "https://mine.example/?q=%s");
+    assert!(matches!(taken, SiteSearchSave::Refused { .. }));
+
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_deleted_on_the_mac_gives_way_only_once_the_list_without_it_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let secret = sync_entropy(19);
+    let (shared, session) = synced(&core, dir.path(), "deletedphoneaaaaaaaaaaaaa", &secret).await;
+    choose(&core, "wiki");
+    let current = || core.omnibox().current_engine().id;
+    let arrives = |id: &str, url_cleared, engines_complete| {
+        let search = ViewSearch {
+            engine_id: "google".into(),
+            custom_url: None,
+            custom_engines: Vec::new(),
+            url_cleared,
+            engines_complete,
+        };
+        core.inner.learn_engines(Some(&search));
+        assert_eq!(current(), id);
+    };
+    core.inner.learn_engines(None);
+    assert_eq!(current(), "wiki");
+    arrives("wiki", true, false);
+
+    mac_keeps_only_team(&shared, &secret);
+    session.cycle(phone_browsing(), false, None).await.unwrap();
+    assert_eq!(current(), "google");
+    assert_eq!(
+        core.settings().get(SettingKey::SearchEngine),
+        SettingValue::Text("google".into())
+    );
+    assert_eq!(core.inner.store.kept_search_engine(), None);
+
+    let legacy = ViewSearch {
+        engine_id: "custom".into(),
+        custom_url: Some("https://legacy.example/?q=%s".into()),
+        custom_engines: Vec::new(),
+        url_cleared: false,
+        engines_complete: true,
+    };
+    core.inner.learn_engines(Some(&legacy));
+    choose(&core, "custom");
+    arrives("custom", false, true);
+    arrives("google", true, false);
+    session.retire().await.unwrap();
+    core.close().await.unwrap();
+}
+
+async fn synced(
+    core: &Core,
+    dir: &Path,
+    device_id: &str,
+    secret: &[u8],
+) -> (PathBuf, Arc<SyncSession>) {
+    let folder = |name: &str| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let (shared, local) = (folder("Shared"), folder("Local"));
+    let device_id = device_id.to_owned();
+    mac_folder(&shared, secret);
+    let store = sync_store_at(path_text(&local)).unwrap();
+    sync_prepare_fresh(Arc::clone(&store), device_id.clone(), Vec::new()).unwrap();
+    let start = SyncStart {
+        device_id,
+        secret: secret.to_vec(),
+        folder_identity: "file:///shared/".into(),
+        chain_seen: false,
+    };
+    let at = sync_folder_at(path_text(&shared)).unwrap();
+    let session = core.start_sync(start, at, store).await.unwrap().session;
+    session.cycle(phone_browsing(), false, None).await.unwrap();
+    (shared, session)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_mac_engine_keeps_searching_without_sync_until_another_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let secret = sync_entropy(17);
+    let (_, session) = synced(&core, dir.path(), "engineaphoneaaaaaaaaaaaaa", &secret).await;
+    choose(&core, "wiki");
+    let wiki = "https://wiki.example/?q=x";
+    assert_eq!(core.omnibox().resolve("x".into()), wiki);
+    let custom = |core: &Core| -> Vec<String> {
+        let engines = core.omnibox().engines().into_iter();
+        let custom = engines.filter(|engine| engine.custom);
+        custom.map(|engine| engine.id).collect()
+    };
+    assert_eq!(custom(&core), ["wiki", "team"]);
+    assert!(session.stop(phone_browsing()).await.unwrap());
+    assert_eq!(custom(&core), ["wiki"]);
+    assert_eq!(core.omnibox().resolve("x".into()), wiki);
+    core.close().await.unwrap();
+
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    choose(&core, "wiki");
+    assert_eq!(omnibox.resolve("x".into()), wiki);
+    assert!(omnibox.current_engine().from_mac);
+    choose(&core, "google");
+    assert_eq!(custom(&core), Vec::<String>::new());
+    choose(&core, "wiki");
+    assert_eq!(omnibox.current_engine().id, "google");
     core.close().await.unwrap();
 }
 
@@ -178,6 +547,7 @@ async fn scoped_search_urls_need_a_template_and_a_valid_expansion() {
     let omnibox = core.omnibox();
     let saved = omnibox
         .save_site_search(
+            SavedSearchKind::Site,
             None,
             "Team Docs".into(),
             "td".into(),
@@ -203,6 +573,7 @@ async fn scoped_search_urls_need_a_template_and_a_valid_expansion() {
     assert!(omnibox.scoped_search_url(history, "x".into()).is_some());
     let twice = omnibox
         .save_site_search(
+            SavedSearchKind::Site,
             None,
             "Twice".into(),
             "tw".into(),
@@ -226,7 +597,11 @@ async fn scoped_search_urls_need_a_template_and_a_valid_expansion() {
         omnibox.scoped_search_url(twice_scope, "a b".into()),
         Some("https://twice.example/?a=a%20b&b=a%20b".into())
     );
-    assert!(omnibox.remove_site_search(twice.id).unwrap());
+    assert!(
+        omnibox
+            .remove_site_search(SavedSearchKind::Site, twice.id)
+            .unwrap()
+    );
     core.close().await.unwrap();
 }
 

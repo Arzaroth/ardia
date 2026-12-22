@@ -80,7 +80,7 @@ class CoreFlowTest {
         assertEquals("https://example.com/docs", tabs.snapshot().open.single().url)
 
         val omnibox = core.omnibox()
-        omnibox.configure(SearchConfig(engineId = "google", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
+        omnibox.configure(SearchConfig(websiteFirst = true, switchToOpenTab = true))
         assertTrue(omnibox.classify("example.com") is InputKind.Url)
         assertTrue(omnibox.classify("why is the sky blue") is InputKind.Search)
         assertTrue(omnibox.resolve("sky blue").contains("google."))
@@ -90,7 +90,8 @@ class CoreFlowTest {
         val warm = checkNotNull(omnibox.suggestWarm("exam", options))
         assertEquals(result, warm)
         assertTrue(omnibox.engines().any { it.id == "duckduckgo" })
-        omnibox.configure(SearchConfig(engineId = "duckduckgo", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
+        core.settings().set(SettingKey.SEARCH_ENGINE, SettingValue.Text("duckduckgo"))
+        omnibox.configure(SearchConfig(websiteFirst = true, switchToOpenTab = true))
         assertTrue(omnibox.resolve("sky blue").contains("duckduckgo"))
         val asked = checkNotNull(omnibox.remoteRequest("sky"))
         omnibox.remoteAnswered(asked, 429u)

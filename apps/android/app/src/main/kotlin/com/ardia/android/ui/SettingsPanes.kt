@@ -48,6 +48,7 @@ import com.ardia.android.theme.materialYouOn
 import com.ardia.blocking.BlockingCategory
 import com.ardia.design.ArdiaLogoMark
 import com.ardia.design.ArdiaSymbols
+import com.ardia.mobile.SavedSearchKind
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import com.ardia.mobile.TabOrigin
@@ -304,7 +305,7 @@ internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
     val engineId = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
     val suggestions = settingFlag(browser, SettingKey.SEARCH_SUGGESTIONS, true)
     val engineName = remember(engineId) { browser.store.omnibox.currentEngine().name }
-    val siteCount = remember { runCatching { browser.store.omnibox.siteSearches().size }.getOrDefault(0) }
+    val siteCount = remember { runCatching { browser.store.omnibox.siteSearches(SavedSearchKind.SITE).size }.getOrDefault(0) }
     SettingsGroup(header = "Search engine") {
         item {
             SettingsNavRow(

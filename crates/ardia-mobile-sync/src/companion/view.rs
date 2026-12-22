@@ -117,6 +117,10 @@ pub struct ViewSearch {
     #[serde(rename = "customURL")]
     pub custom_url: Option<String>,
     pub custom_engines: Vec<CustomEngine>,
+    #[serde(skip)]
+    pub url_cleared: bool,
+    #[serde(skip)]
+    pub engines_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,7 +435,8 @@ fn search_of(app: &ScopeState) -> Option<ViewSearch> {
     if engine.is_none() && custom_url.is_none() && custom.is_none() {
         return None;
     }
-    let custom_engines = custom
+    let listed = custom.as_ref().and_then(Value::as_array).map(Vec::len);
+    let custom_engines: Vec<CustomEngine> = custom
         .as_ref()
         .and_then(Value::as_array)
         .map_or_default(|list| {
@@ -450,6 +455,8 @@ fn search_of(app: &ScopeState) -> Option<ViewSearch> {
     Some(ViewSearch {
         engine_id: js::non_empty(engine.as_ref()).unwrap_or_else(|| "google".into()),
         custom_url: js::non_empty(custom_url.as_ref()),
+        url_cleared: js::as_str(custom_url.as_ref()) == Some(""),
+        engines_complete: listed == Some(custom_engines.len()),
         custom_engines,
     })
 }

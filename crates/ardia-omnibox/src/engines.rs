@@ -14,20 +14,7 @@ pub struct SearchEngine {
     pub brand_color: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomSearchEngine {
-    pub id: String,
-    pub name: String,
-    pub keyword: String,
-    pub url: String,
-    #[serde(
-        default,
-        deserialize_with = "string_brand_color",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub brand_color: Option<String>,
-}
+pub type CustomSearchEngine = crate::site_search::CustomSiteSearch;
 
 pub(crate) fn string_brand_color<'de, D: Deserializer<'de>>(
     deserializer: D,

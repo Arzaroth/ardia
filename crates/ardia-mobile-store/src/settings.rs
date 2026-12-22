@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 pub use ardia_browsing_core::settings::{
     LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings,
     adaptive_dark_sites_from, clamp_number, custom_site_searches_of, engine_id, format_number,
-    host_list, id_list, keyboard_heights, language_code,
+    host_list, id_list, keyboard_heights, language_code, stored_search_engines,
 };
 
 use crate::error::StoreResult;

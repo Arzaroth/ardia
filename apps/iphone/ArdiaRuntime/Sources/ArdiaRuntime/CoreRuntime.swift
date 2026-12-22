@@ -135,7 +135,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
       state.withLock { $0.legacySettled = true }
     }
     await clearLeftFromLastSession(client)
-    configureOmnibox(client, customEngines: [])
+    configureOmnibox(client)
     guard install(client) else {
       try? await client.close()
       return CoreOpenReport(phase: .closed, legacy: legacy, openDuration: openDuration)
@@ -344,19 +344,11 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   func setSyncView(_ view: SyncView?) {
     state.withLock { $0.syncView = view }
-    if let client, let search = view?.search {
-      configureOmnibox(client, customEngines: search.customEngines)
-    }
   }
 
-  func configureOmnibox(_ client: CoreClient, customEngines: [CustomEngine]) {
-    var engine = "google"
-    if case .text(let id) = client.settings.get(key: .searchEngine) { engine = id }
+  func configureOmnibox(_ client: CoreClient) {
     if case .bool(let on) = client.settings.get(key: .searchSuggestions) { setRemoteSuggestions(on) }
-    let config = SearchConfig(engineId: engine, customEngines: customEngines, websiteFirst: false, switchToOpenTab: true)
-    if (try? client.omnibox.configure(config: config)) == nil {
-      try? client.omnibox.configure(config: SearchConfig(engineId: "google", customEngines: customEngines, websiteFirst: false, switchToOpenTab: true))
-    }
+    try? client.omnibox.configure(config: SearchConfig(websiteFirst: false, switchToOpenTab: true))
   }
 
   public func validateExternalUrl(_ text: String, source: ArdiaShell.UrlSource) throws(ArdiaShell.CoreError) -> ArdiaShell.ValidatedUrl {

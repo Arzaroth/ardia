@@ -197,6 +197,8 @@ pub enum SettingKey {
     AppLinks,
     SearchSuggestions,
     SearchEngine,
+    CustomSearchEngines,
+    KeptSearchEngine,
     CustomSiteSearches,
     CollapseBottomBar,
     AutoOpenKeyboard,

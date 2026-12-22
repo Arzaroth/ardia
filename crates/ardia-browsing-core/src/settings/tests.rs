@@ -5,7 +5,7 @@ use crate::archive::AutoArchiveInterval;
 use super::{
     LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings,
     adaptive_dark_sites_from, clamp_number, custom_site_searches_of, engine_id, format_number,
-    host_list, id_list, keyboard_heights, language_code,
+    host_list, id_list, keyboard_heights, language_code, stored_search_engines,
 };
 
 #[test]
@@ -220,6 +220,16 @@ fn adaptive_dark_sites_and_site_searches_only_take_clean_lists() {
     let script = good.replace("https://docs.example/?q=%s", "javascript:%s");
     assert_eq!(SettingKey::CustomSiteSearches.parse(&script), None);
     assert_eq!(SettingKey::CustomSiteSearches.parse("{}"), None);
+    let mixed = format!(
+        "[{},{}]",
+        &good[1..good.len() - 1],
+        &script[1..script.len() - 1]
+    );
+    assert!(SettingKey::CustomSearchEngines.parse(&mixed).is_some());
+    let (engines, unreadable) = stored_search_engines(&mixed);
+    assert_eq!(engines[0].url, "https://docs.example/?q=%s");
+    assert_eq!((engines.len(), unreadable.len()), (1, 1));
+    assert_eq!(SettingKey::CustomSearchEngines.parse("{}"), None);
     assert_eq!(
         custom_site_searches_of(&" ".repeat(LONGEST_SITE_SEARCHES + 1)),
         None

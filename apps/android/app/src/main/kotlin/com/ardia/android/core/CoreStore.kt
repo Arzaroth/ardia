@@ -237,13 +237,7 @@ class CoreStore internal constructor(
     fun setNumber(key: SettingKey, value: Double) = set(key, SettingValue.Number(value))
 
     fun configureSearch() {
-        val engine = text(SettingKey.SEARCH_ENGINE) ?: "google"
-        val config = SearchConfig(engineId = engine, customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true)
-        try {
-            omnibox.configure(config)
-        } catch (error: CoreException) {
-            runCatching { omnibox.configure(config.copy(engineId = "google")) }
-        }
+        runCatching { omnibox.configure(SearchConfig(websiteFirst = true, switchToOpenTab = true)) }
     }
 
     suspend fun suggest(query: String, options: SuggestOptions, cancel: CancelToken? = null): SuggestResult {

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use ardia_omnibox::engines::{CustomSearchEngine, custom_engines_from};
 use ardia_omnibox::site_search::{CustomSiteSearch, custom_site_searches_from};
 
 use crate::adaptive_dark;
@@ -168,6 +169,26 @@ fn custom_site_searches(raw: &str) -> bool {
     custom_site_searches_of(raw).is_some()
 }
 
+fn search_engine_list(raw: &str) -> bool {
+    raw.len() <= LONGEST_SITE_SEARCHES
+        && serde_json::from_str::<Vec<serde_json::Value>>(raw).is_ok()
+}
+
+#[must_use]
+pub fn stored_search_engines(raw: &str) -> (Vec<CustomSearchEngine>, Vec<serde_json::Value>) {
+    let mut engines = Vec::new();
+    let mut unreadable = Vec::new();
+    let entries: Vec<serde_json::Value> = serde_json::from_str(raw).unwrap_or_default();
+    for entry in entries {
+        let engine = serde_json::from_value(entry.clone());
+        match engine.map(|engine| custom_engines_from(&[engine]).pop()) {
+            Ok(Some(engine)) => engines.push(engine),
+            Ok(None) | Err(_) => unreadable.push(entry),
+        }
+    }
+    (engines, unreadable)
+}
+
 #[must_use]
 pub fn engine_id(raw: &str) -> bool {
     ardia_omnibox::safety::is_clean_id(raw)
@@ -186,6 +207,8 @@ settings! {
     AppLinks = "browsing.appLinks", Kind::Choice(APP_LINKS), SettingValue::Text("app".into());
     SearchSuggestions = "browsing.searchSuggestions", Kind::Flag, SettingValue::Bool(true);
     SearchEngine = "browsing.searchEngine", Kind::Pattern(engine_id), SettingValue::Text("google".into());
+    CustomSearchEngines = "search.customSearchEngines", Kind::Pattern(search_engine_list), SettingValue::Text("[]".into());
+    KeptSearchEngine = "search.keptSearchEngine", Kind::Pattern(search_engine_list), SettingValue::Text("[]".into());
     CustomSiteSearches = "search.customSiteSearches", Kind::Pattern(custom_site_searches), SettingValue::Text("[]".into());
     CollapseBottomBar = "settings.collapseBottomBar", Kind::OptionalFlag, SettingValue::Bool(true);
     AutoOpenKeyboard = "settings.autoOpenKeyboard", Kind::Flag, SettingValue::Bool(false);

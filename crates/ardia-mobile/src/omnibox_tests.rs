@@ -40,3 +40,24 @@ async fn a_failed_eviction_rebuild_never_exposes_a_partial_patch() {
     }
     core.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_holds_the_engines_before_it_reads_which_one_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let inner = &core.inner;
+    std::thread::scope(|scope| {
+        let choosing = inner.store.update_setting(SettingKey::SearchEngine, |_| {
+            scope.spawn(|| inner.reload_engines().unwrap());
+            let give_up = Instant::now() + std::time::Duration::from_secs(10);
+            while inner.omnibox.config.try_read().is_some() {
+                assert!(Instant::now() < give_up, "the reload read the choice first");
+                std::thread::yield_now();
+            }
+            Ok((Some(SettingValue::Text("duckduckgo".into())), ()))
+        });
+        choosing.unwrap();
+    });
+    assert_eq!(core.omnibox().current_engine().id, "duckduckgo");
+    core.close().await.unwrap();
+}

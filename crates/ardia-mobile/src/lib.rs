@@ -93,7 +93,9 @@ pub use crate::omnibox::{
     CustomEngine, EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig,
     SuggestOptions, SuggestResult, Suggestion,
 };
-pub use crate::site_searches::{SearchScopeInfo, SearchScopeKind, SiteSearchInfo, SiteSearchSave};
+pub use crate::site_searches::{
+    SavedSearchKind, SearchScopeInfo, SearchScopeKind, SiteSearchInfo, SiteSearchSave,
+};
 pub use crate::sync::{
     CachedSyncView, LocalStore, LocalStoreError, SyncAttention, SyncCycle, SyncFolder,
     SyncFolderError, SyncSearch, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
