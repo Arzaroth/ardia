@@ -16,7 +16,7 @@ const created = JSON.parse(fs.readFileSync(createdFile, "utf8")).read ?? {};
 setTimeout(() => { console.log("FAIL  the GPUI app read the data  (no result in 300 s)"); process.exit(3); }, 300_000).unref();
 if (listenerPids(port).length) { console.error(`gpui-carryover: port ${port} is taken`); process.exit(4); }
 
-const loginPages = { Personal: `${origin}/page1.html`, Work: `${origin}/work.html` };
+const loginPages = { Work: `${origin}/work.html`, Personal: `${origin}/page1.html` };
 const savedLogins = Object.fromEntries(Object.entries(loginPages).map(([profile, url]) => {
   const login = loginOf([created[`${profile} passwords`]].flat()[0]);
   return [profile, login && { url, ...login }];
@@ -81,6 +81,10 @@ if (report.targets.some((url) => url.includes("work.html"))) {
   console.log("INFO  the Work profile's tab isn't loaded at launch (its window shows Personal): its cookies are checked on disk here and read back through the engine by the previous build");
 }
 
+const triedProfiles = Object.keys(loginPages).filter((profile) => profile === "Personal" || report.targets.includes(loginPages[profile]));
+const tried = {};
+for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile]);
+
 const browser = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json(), () => ({}));
 let gpuiEra = null;
 if (browser.webSocketDebuggerUrl) {
@@ -96,9 +100,6 @@ if (browser.webSocketDebuggerUrl) {
 }
 const gpuiEraOk = typeof gpuiEra === "string" && /(^|; )n_persist=yes(;|$)/.test(gpuiEra) && /(^|; )n_session=yes(;|$)/.test(gpuiEra) && gpuiEra.endsWith("; localStorage yes");
 line(gpuiEraOk, "the GPUI app opened a new tab and saved a cookie and localStorage in it", gpuiEra ?? report.createdTarget);
-const triedProfiles = Object.keys(loginPages).filter((profile) => profile === "Personal" || report.targets.includes(loginPages[profile]));
-const tried = {};
-for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile]);
 await sleep(4000);
 
 execFileSync(process.env.CARRYOVER_QUIT, [String(instance.pid)]);

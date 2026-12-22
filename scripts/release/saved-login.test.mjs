@@ -37,6 +37,14 @@ test("nothing starts without an ad hoc signature, and nothing is saved or read w
   }
 });
 
+test("the login is tried before a new tab hides its page, where the form would stay empty", () => {
+  const source = readFileSync(join(scripts, "gpui-carryover.mjs"), "utf8");
+  const [login, newTab] = ["await tryLogin(instance", "Target.createTarget"].map((step) => source.indexOf(step));
+  assert.ok(login > 0 && newTab > login, `login step at ${login}, new tab at ${newTab}`);
+  assert.equal(source.split("Target.createTarget").length, 2);
+  assert.match(source, /const loginPages = \{ Work: [^,]+, Personal: [^,]+ \};/, "Personal is tried last, because a new tab opens in the window used last");
+});
+
 test("both scripts refuse an app that isn't signed ad hoc before they start it", { skip: process.platform !== "darwin" && "needs a Mac" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "saved-login-"));
   const app = join(dir, "Ardia.app");
