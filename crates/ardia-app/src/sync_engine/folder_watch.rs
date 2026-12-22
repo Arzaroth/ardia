@@ -292,7 +292,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn a_change_reaches_the_receiver(lands_before_the_watch: bool) {
+    #[test]
+    fn sync_folder_watch_delivers_external_file_events_to_sync_engine() {
         let data_a = tempfile::tempdir().unwrap();
         let data_b = tempfile::tempdir().unwrap();
         let sync_dir = tempfile::tempdir().unwrap();
@@ -320,18 +321,11 @@ mod tests {
 
         let watch = SyncFolderWatch::default();
         let watcher = SyncFolderWatch::watcher(&Arc::downgrade(&engine_b));
-        let (release, held) = std::sync::mpsc::channel::<()>();
         let built = watcher.clone();
+        watch.start_with(&engine_b, move || built.clone());
+        watch.settle();
+        assert_eq!(watch.watched().as_deref(), Some(folder_str.as_str()));
         engine_b.start_loop();
-        watch.start_with(&engine_b, move || {
-            let _ = held.recv();
-            built.clone()
-        });
-        if !lands_before_the_watch {
-            release.send(()).unwrap();
-            watch.settle();
-            assert!(watcher.watching());
-        }
 
         let target_device = engine_b
             .published()
@@ -360,10 +354,6 @@ mod tests {
             .clone();
         assert!(engine_a.send_tab(&tab, &target_device));
         engine_a.run_cycle_now(false, false);
-        if lands_before_the_watch {
-            assert!(!watcher.watching());
-            release.send(()).unwrap();
-        }
 
         let arrived = || {
             store_b
@@ -384,16 +374,60 @@ mod tests {
         assert!(!watcher.watching());
     }
 
-    #[cfg(unix)]
+    fn silent_watcher() -> Arc<FolderWatcher> {
+        Arc::new(FolderWatcher::with_changed_paths(
+            Duration::from_millis(25),
+            Box::new(|_| {}),
+        ))
+    }
+
     #[test]
-    fn sync_folder_watch_delivers_external_file_events_to_sync_engine() {
-        a_change_reaches_the_receiver(false);
+    fn a_change_between_the_request_and_the_watch_starting_is_not_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let change = dir.path().join("changed-file.nns");
+        let watcher = silent_watcher();
+        let looks = Mutex::new(Vec::new());
+        let requests = Requests::default();
+        requests.ask();
+        serve(
+            &requests,
+            || {
+                assert!(!watcher.watching());
+                std::fs::write(&change, b"payload").unwrap();
+                watcher.clone()
+            },
+            || {
+                requests.close();
+                Some(folder.clone())
+            },
+            || looks.lock().push((watcher.watching(), change.exists())),
+        );
+        assert_eq!(
+            *looks.lock(),
+            [(true, true)],
+            "one look, once the watch is live, that sees the change"
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_change_between_the_request_and_the_watch_starting_is_not_missed() {
-        a_change_reaches_the_receiver(true);
+    fn a_watch_going_live_wakes_sync_once() {
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (_store, engine) = enabled_engine(data.path(), folder.path());
+        let watch = SyncFolderWatch::default();
+        watch.start_with(&engine, silent_watcher);
+        watch.settle();
+        watch.follow_folder();
+        watch.settle();
+        assert_eq!(watch.watched().as_deref(), folder.path().to_str());
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert_eq!(
+            counts.get("sync_folder_watch_wakeups"),
+            Some(&serde_json::json!(1))
+        );
     }
 
     #[cfg(unix)]
