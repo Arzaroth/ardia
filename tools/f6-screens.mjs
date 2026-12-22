@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { buildSessionSeed, CONTROL_PROTOCOL, connectControlSocket } from "../scripts/agent/film-flow-lib.mjs";
 
 const [app, framework] = process.argv.slice(2);
@@ -29,7 +29,7 @@ const child = spawn(join(app, "Contents/MacOS", executable), ["--background", "-
 });
 let exited = null;
 child.once("exit", (code, signal) => { exited = `${code ?? signal}`; });
-const giveUp = setTimeout(() => { console.log("gave up after 90 s"); child.kill("SIGKILL"); rmSync(data, { recursive: true, force: true }); process.exit(1); }, 90_000);
+const giveUp = setTimeout(() => { console.log("gave up after 90 s"); child.kill("SIGKILL"); forgetLock(); rmSync(data, { recursive: true, force: true }); process.exit(1); }, 90_000);
 
 async function until(what, probe) {
   for (;;) {
@@ -70,10 +70,17 @@ class Page {
 const mark = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const memory = () => Number(execFileSync("ps", ["-o", "rss=", "-p", String(child.pid)], { encoding: "utf8" })) / 1024;
 
+let lock = null;
+function forgetLock() {
+  if (!lock || !/^(com|dev)\.ardia\.browser\.\w{6}$/.test(basename(lock))) return;
+  for (const name of ["SingletonCookie", "SingletonSocket"]) try { unlinkSync(join(lock, name)); } catch {}
+  try { rmdirSync(lock); } catch {}
+}
 let failed = false;
 try {
   await until("remote debugging answered", async () => (await fetch(`http://127.0.0.1:${port}/json/version`)).ok);
   const control = await until("the control socket answered", () => connectControlSocket(join(data, "ArdiaControl.sock")));
+  try { lock = dirname(readlinkSync(join(data, "Chromium/SingletonSocket"))); } catch {}
   let asked = 1;
   await control.request(asked++, "hello", { protocol: CONTROL_PROTOCOL });
   const tall = await Page.open(page);
@@ -127,6 +134,7 @@ const lines = readFileSync(logPath, "utf8").split("\n");
 console.log(lines.find((line) => line.includes("Chromium from"))?.replace(/^.*Chromium from/, "engine:") ?? "engine: not named in the log");
 if (failed) console.log(lines.slice(-25).join("\n"));
 rmSync(data, { recursive: true, force: true });
-console.log(`app ended: ${exited}`);
+forgetLock();
+console.log(`app ended: ${exited}; lock folder ${lock ?? "not found"}`);
 server.close();
 process.exit(failed ? 1 : 0);
