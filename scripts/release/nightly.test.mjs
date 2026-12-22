@@ -25,7 +25,7 @@ function world(changes = {}) {
   const w = {
     main: MAIN, head: MAIN, mainVersion: V5, mainBuild: 171, published: [V4], pulls: [], runs: [], gpui: { id: 5, status: "completed", sha: MAIN },
     keys: "published", artifacts: [{ id: 900, expired: false }], jobs: [{ name: "build", conclusion: "success" }], plan: [{ status: 0, stdout: "", stderr: "" }],
-    cask: V5, pins: V5, feed: V5, page: 200, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
+    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", onMain: "", items: {}, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
     files: { "version.env": versionEnv(V5, 171), [NOTES]: "---\ndate: 2026-12-22\nheadline: Fine.\n---\n\n## Fixed\n\n- **It works.**\n", ...changes.files },
   };
   const writes = [];
@@ -41,6 +41,9 @@ function world(changes = {}) {
     if (line.includes("/commits/main")) return lines([{ sha: w.main }]);
     if (line.includes("/releases/tags/v")) return w.published.some((version) => line.includes(`/tags/v${version} `)) ? lines([{ id: 1 }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (line.includes("/pulls?state=open")) return lines(w.pulls);
+    if (line.includes("/pulls/12 ")) return lines([{ body: w.bumpBody }]);
+    const item = /\/issues\/(\d+) /.exec(line)?.[1];
+    if (item) return w.items[item] ? lines([{ title: "A fix", state: "open", pull: true, merged: false, ...w.items[item] }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (line.includes("workflows/release.yml/runs")) return lines(w.runs);
     if (line.includes("workflows/gpui.yml/runs")) return lines([w.gpui]);
     if (line.includes("/artifacts?name=release-dmg")) return lines(w.artifacts);
@@ -61,6 +64,10 @@ function world(changes = {}) {
       if (reply) return reply;
       if (line === `git cat-file -e ${w.main}^{commit}`) return ok();
       if (line === "git rev-parse HEAD") return ok(w.head);
+      if (argv[0] === "ssh") return w.bench ? ok(`${Object.values(w.bench).join("\n")}\n`) : { status: 255, stdout: "", stderr: "timed out" };
+      if (line === `git show ${MAIN}:${NOTES}`) return ok(w.files[NOTES]);
+      if (line === `git log -1 --format=%s ${MAIN} -- version.env`) return ok(`Nightly ${V5} (#12)`);
+      if (line === `git log --format=%s ${MAIN}`) return ok(`Nightly ${V5} (#12)\n${w.onMain}`);
       if (line === `git show ${MAIN}:version.env`) return ok(versionEnv(w.mainVersion, w.mainBuild));
       if (line === `git show ${OLD}:version.env`) return ok(versionEnv(w.oldVersion ?? V5, 171));
       if (line.startsWith("engine/engine-key.sh --platform ")) return ok(`key-${argv[2]}\n`);
@@ -100,15 +107,22 @@ const withoutNotes = (changes) => {
 };
 const redPlan = (error) => [{ status: 1, stdout: `::error::${error}\n`, stderr: "" }];
 
+const bench = (fields) => ({ bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500, ...fields } });
 const STATES = {
-  "engines missing": [{ ...fresh, keys: "missing" }, 75, /waiting +engines .*prebuilt-engines\.tsv.*Engine CI.*\n +later +notes and bump, bump PR, main's checks/, [V5]],
-  "an engine-tables PR is open": [{ ...fresh, pulls: [{ number: 9, ref: "engine-tables/abc" }] }, 75, /waiting +engines +PR #9/, [V5]],
+  "nobody is logged in at the bench Mac": [{ ...fresh, ...bench({ user: "root" }) }, 0, /problem +bench Mac +the speed gate can't run yet: nobody is logged in at mini's screen\n[\s\S]*next +notes and bump/, [V5]],
+  "the bench Mac isn't ready while the bump PR waits": [{ ...fresh, bench: null, pulls: [{ number: 12, ref: `release/prep-${V5}` }] }, 75, /problem +bench Mac .*mini doesn't answer over ssh/],
+  "the bench Mac isn't ready at the gate": [{ runs: [dryRun()], ...bench({ builds: 3, free: 9, load: 7.5, minutes: 4 }) }, 1, /blocked +speed gate +3 compilers are running, only 9 GB is free, its load is 7\.5, it started 4 minutes ago\./],
+  "the bump PR names a fix that isn't on main": [{ bumpBody: "The notes include #40 and #41.\n\nCloses #3\n\n<!-- bot -->\n#99", onMain: "Shared tabs (#40)", items: { 41: {}, 99: {} } }, 1, /blocked +notes +they describe work that isn't on main: #41 \(A fix\)\. Merge it/],
+  "the notes credit a PR that merged elsewhere": [{ files: { [NOTES]: "- **It works.** Thanks, [@a](https://github.com/ardia-browser/ardia/pull/50).\n" }, items: { 50: { state: "closed", merged: true } } }, 1, /blocked +notes .*#50/],
+  "the notes name an issue, a taken over PR and a merged one": [{ bumpBody: "See #60, #61 and #62.", onMain: "Done (#62)", items: { 60: { pull: false }, 61: { state: "closed" } } }, 0, /done +notes +no PR .* missing from main \(3 named, 1 items: check the others by hand\)[\s\S]*next +dry run/],
+  "engines missing": [{ ...fresh, keys: "missing" }, 75, /waiting +engines .*prebuilt-engines\.tsv.*Engine CI.*\n +later +notes and bump, bump PR, notes, main's checks/, [V5]],
+  "an engine-tables PR is open": [{ ...fresh, pulls: [{ number: 9, ref: "engine-tables/abc" }] }, 75, /waiting +engines +PR #9 .*by hand.*Land queue/, [V5]],
   "the bump can be written": [fresh, 0, /next +notes and bump[\s\S]*owner's word[\s\S]*Next: \S+nightly\.mjs 0\.2\.53-nightly\.5 --go/, [V5]],
   "the notes are still a skeleton": [{ ...fresh, files: { "version.env": versionEnv(V5, 171), [NOTES]: "- **REPLACE ME: x**" } }, 1, /blocked +notes and bump .*still the skeleton/],
   "preflight.mjs refuses the bump": [{ ...fresh, files: {}, preflight: { status: 1, stderr: "FAIL  the build number (170) must be above" } }, 1, /blocked +notes and bump +FAIL {2}the build number/],
   "the bump PR can be opened": [{ ...fresh, files: {} }, 0, /next +bump PR/],
   "the bump PR is open": [{ ...fresh, pulls: [{ number: 12, ref: `release/prep-${V5}` }] }, 75, /waiting +bump PR +PR #12/],
-  "main's GPUI run is going": [{ gpui: { id: 5, status: "in_progress", sha: OLD } }, 75, /waiting +main's checks +main's GPUI run for bbbbbbbbbb hasn't finished\n.*\nRun: scripts\/agent\/ci-status --run 5 --wait/],
+  "main's GPUI run is going": [{ gpui: { id: 5, status: "in_progress", sha: OLD } }, 75, /waiting +main's checks +main's GPUI run for bbbbbbbbbb hasn't finished\. The next merge can cancel it.*\n.*\nRun: scripts\/agent\/ci-status --run 5 --wait/],
   "other checks are running": [{ plan: redPlan(`the port commit ${MAIN} still has checks running: in_progress null kani;`) }, 75, /waiting +main's checks .*kani/],
   "a check failed": [{ plan: redPlan(`the port commit ${MAIN} has failed checks: completed failure lint;`) }, 1, /blocked +main's checks .*failure lint/],
   "the checkout isn't at main": [{ head: OLD }, 1, /blocked +main's checks[\s\S]*Run: git checkout --detach a{40}/],

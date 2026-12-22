@@ -53,8 +53,11 @@ For each fix:
    merges, labels, reruns or cancels; it names the failed jobs and prints the command. What it leaves to you:
    - Notes: it creates the file; write it (`apps/site/src/content/release-notes/README.md` › Nightlies) from
      `git log $(git describe --tags --abbrev=0 --match 'v*')..HEAD -- apps/browser crates packages engine`.
+   - Name every PR the notes describe in the bump PR's text (`#123`). Before the dry run the command stops if one isn't on
+     main; it can't check an item nobody gave a number.
    - The bump PR closes the release issue when it merges: reopen it until the nightly is out.
-   - Speed gate (`nightly-gate.sh`, about 15 min, once the DMG exists): keep mini quiet. It times CI's signed candidate
+   - Speed gate (`nightly-gate.sh`, about 15 min, once the DMG exists): keep mini quiet and logged in at its screen, which
+     the command checks from the first step. It times CI's signed candidate
      against the previous published nightly, two interleaved rounds of five rows (`scripts/benchmarks/perf/README.md` ›
      The quick nightly gate). On a FAIL don't publish: report the failing rows with both medians and the per-round
      deltas, and find the cause like any regression. Publish over a FAIL only when the owner says so in the thread

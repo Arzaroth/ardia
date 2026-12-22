@@ -28,7 +28,9 @@ const ENGINES = {
   win: ["scripts/windows/engine/prebuilt.json"],
 };
 const PLACEHOLDER = "REPLACE ME";
-const STEPS = ["engines", "notes and bump", "bump PR", "main's checks", "dry run", "speed gate", "publish", "Homebrew tap", "site downloads", "live site"];
+const BENCH = "mini";
+const BENCH_STATE = `stat -f %Su /dev/console; ps -Axo comm | grep -cE '/(cargo|rustc|clang|swift-frontend)$'; df -g /System/Volumes/Data | awk 'NR == 2 { print $4 }'; sysctl -n vm.loadavg | awk '{ print $2 }'; echo $(( ($(date +%s) - $(sysctl -n kern.boottime | sed 's/^{ sec = \\([0-9]*\\).*/\\1/')) / 60 ))`;
+const STEPS = ["bench Mac", "engines", "notes and bump", "bump PR", "notes", "main's checks", "dry run", "speed gate", "publish", "Homebrew tap", "site downloads", "live site"];
 
 class Stop extends Error {}
 
@@ -124,9 +126,39 @@ async function survey(io, wanted, issue) {
     },
   });
 
+  function benchProblems() {
+    const { status, stdout } = io.exec(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", BENCH, BENCH_STATE]);
+    const [user, builds, free, load, minutes] = stdout.trim().split("\n");
+    const problems = status !== 0 || !minutes ? [`${BENCH} doesn't answer over ssh`] : [
+      ["root", "loginwindow"].includes(user) && `nobody is logged in at ${BENCH}'s screen`,
+      Number(builds) > 0 && `${builds} compilers are running`,
+      Number(free) < 20 && `only ${free} GB is free`,
+      Number(load) > 4 && `its load is ${load}`,
+      Number(minutes) < 10 && `it started ${minutes} minutes ago`,
+    ].filter(Boolean);
+    end("bench Mac", problems.length ? "problem" : "done", problems.length ? `the speed gate can't run yet: ${problems.join(", ")}` : `${BENCH} is ready for the speed gate`);
+    return problems.join(", ");
+  }
+
+  async function notesAhead() {
+    const notes = local("git", "show", `${main}:${NOTES}/${version}.md`);
+    const bump = /\(#(\d+)\)$/.exec(local("git", "log", "-1", "--format=%s", main, "--", "version.env"))?.[1];
+    const body = bump ? (await github(`${API}/pulls/${bump}`, "{body}"))[0].body ?? "" : "";
+    const written = body.split("<!--")[0].replace(/^closes #\d+.*$/gim, "");
+    const named = [...new Set([...written.matchAll(/#(\d+)\b/g), ...notes.matchAll(/\/pull\/(\d+)\b/g)].map((match) => match[1]))];
+    const onMain = local("git", "log", "--format=%s", main);
+    const missing = [];
+    for (const number of named.filter((candidate) => !onMain.includes(`(#${candidate})`))) {
+      const [item] = await github(`${API}/issues/${number}`, "{title, state, pull: (.pull_request != null), merged: (.pull_request.merged_at != null)}", { missing: true });
+      if (item?.pull && (item.state === "open" || item.merged)) missing.push(`#${number} (${item.title})`);
+    }
+    if (missing.length) return end("notes", "blocked", `they describe work that isn't on main: ${missing.join(", ")}. Merge it, or take it out of the notes`);
+    return done("notes", `no PR named in them or in the bump PR is missing from main (${named.length} named, ${notes.match(/^- /gm)?.length ?? 0} items: check the others by hand)`);
+  }
+
   function enginesMissing() {
     const tables = pulls.find(({ ref }) => ref.startsWith("engine-tables/"));
-    if (tables) return end("engines", "waiting", `PR #${tables.number} adds published engines: it has to be reviewed and merged first`);
+    if (tables) return end("engines", "waiting", `PR #${tables.number} adds published engines: it needs a review by hand and its turn in the Land queue, so start now`);
     const missing = Object.entries(ENGINES).flatMap(([platform, files]) => {
       const key = local("engine/engine-key.sh", "--platform", platform, main);
       return files.filter((file) => {
@@ -141,7 +173,7 @@ async function survey(io, wanted, issue) {
   async function refused(name, from = "") {
     if (local("git", "rev-parse", "HEAD") !== main) return end(name, "blocked", "the checks read this checkout, which isn't at main's newest commit", { run: ["git", "checkout", "--detach", main] });
     const [gpui] = from ? [] : await github(`${API}/actions/workflows/gpui.yml/runs?branch=main&event=push&per_page=1`, ".workflow_runs[] | {id, status, sha: .head_sha}");
-    if (gpui && live(gpui)) return end(name, "waiting", `main's GPUI run for ${gpui.sha.slice(0, 10)} hasn't finished`, watch(gpui));
+    if (gpui && live(gpui)) return end(name, "waiting", `main's GPUI run for ${gpui.sha.slice(0, 10)} hasn't finished. The next merge can cancel it, so hold merges until it passes`, watch(gpui));
     const script = planScript(io.readFile(".github/workflows/release.yml"));
     const env = { VERSION: version, DRY_RUN: String(!from), FROM_RUN: String(from), GPUI_REF: "", IPHONE: "false", LINUX_REQUESTED: "true", WINDOWS_REQUESTED: "true", GITHUB_REPOSITORY: REPO, GITHUB_SHA: main, RELEASE_PREFLIGHT_WAIT_BUDGET: "0" };
     const problem = await retried(() => {
@@ -159,7 +191,8 @@ async function survey(io, wanted, issue) {
   async function prepare() {
     const [branch, notes] = [`release/prep-${version}`, `${NOTES}/${version}.md`];
     const pull = pulls.find(({ ref }) => ref === branch);
-    if (pull) return done("notes and bump", `on ${branch}`), end("bump PR", "waiting", `PR #${pull.number} has to be reviewed and merged by a person`);
+    if (pull) return benchProblems(), done("notes and bump", `on ${branch}`), end("bump PR", "waiting", `PR #${pull.number} has to be reviewed and merged by a person`);
+    benchProblems();
     if (versionIn(io.readFile("version.env")) !== version) {
       if (enginesMissing()) return;
       return end("notes and bump", "next", `writes the bump on a new branch ${branch}, and ${notes} to fill in when there is none`, {
@@ -192,7 +225,8 @@ async function survey(io, wanted, issue) {
     const failed = dry && !live(dry) && dry.conclusion !== "success";
     if (failed && dry.sha === main) return failedRun("dry run", dry);
     if (!dry || failed) {
-      if (enginesMissing() || (await refused("main's checks"))) return;
+      benchProblems();
+      if (enginesMissing() || (await notesAhead()) || (await refused("main's checks"))) return;
       if (other) return busy("dry run");
       return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}`, dispatch(`version=${version}`, "dry_run=true", "windows=true", "linux=true"));
     }
@@ -207,6 +241,8 @@ async function survey(io, wanted, issue) {
     const odd = live(dry) ? "" : await failedJobs(dry);
     end("dry run", live(dry) ? "running" : "done", `run ${dry.id}${odd ? `; these jobs failed without failing it, read them: ${odd}` : ""}`);
     if (!judged) {
+      const unready = benchProblems();
+      if (unready) return end("speed gate", "blocked", `${unready}. A person has to sort that out on ${BENCH} first`);
       const run = [`${SKILL}/nightly-gate.sh`, version, String(dry.id)];
       return end("speed gate", "next", `${gate ? `the last verdict is for another candidate (run ${gate.run}); this one` : "this candidate"} needs about 15 minutes on a quiet mini`, {
         run,
