@@ -8,6 +8,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { INJECTION_ENTITLEMENTS, markAppCopyForgotten, prepareApp } from "../lib/app-copy.mjs";
+import { waitForStart } from "../lib/control-start.mjs";
 import { installedCopy } from "../lib/launchservices.mjs";
 import { appStatus, resolveSha } from "./warm-main-lib.mjs";
 
@@ -1878,7 +1879,7 @@ export function connectControlSocket(socketPath) {
         const waiter = pending.get(msg.id);
         if (!waiter) continue;
         pending.delete(msg.id);
-        if (msg.error) waiter.reject(new Error(`${msg.error.code ?? "rpc_error"}: ${msg.error.message ?? JSON.stringify(msg.error)}`));
+        if (msg.error) waiter.reject(Object.assign(new Error(`${msg.error.code ?? "rpc_error"}: ${msg.error.message ?? JSON.stringify(msg.error)}`), { code: msg.error.code }));
         else waiter.resolve(msg.result);
       }
     });
@@ -2165,18 +2166,16 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
     await deps.launchApp({ appCopy: copy, env: side.env, logPath: side.logPath, side, actions, windowKind });
     const deadline = deps.now() + timeoutSeconds * 1000;
     client = await waitForSocket(side.socketPath, deadline, deps);
-    const hello = await client.request(seq++, "hello", { protocol: CONTROL_PROTOCOL });
-    if (hello?.app && hello.app !== "Ardia") throw new Error(`unexpected app "${hello.app}" on ${side.socketPath}`);
-    let started = false;
-    while (deps.now() < deadline) {
-      const status = await client.request(seq++, "status", {});
-      if (status?.started && Number(status.windows) >= 1) {
-        started = true;
-        break;
-      }
-      await deps.waitMs(150);
-    }
-    if (!started) throw new Error(`Ardia did not report a started window on ${side.socketPath}`);
+    await waitForStart({
+      protocol: CONTROL_PROTOCOL,
+      request: (method, params) => client.request(seq++, method, params),
+      now: deps.now,
+      wait: deps.waitMs,
+      everyMs: 150,
+      deadline,
+    }).catch((error) => {
+      throw new Error(`${error.message} on ${side.socketPath}`);
+    });
     launchedPids = deps.listPids(copy).filter((pid) => !beforePids.has(pid));
     await deps.waitUntilDrawn(side.frameTapDir, deadline);
     const saved = served ? { fixture: { url: served.url } } : {};
