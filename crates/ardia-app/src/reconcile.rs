@@ -5116,12 +5116,12 @@ mod tests {
                 },
                 "profile.op" if args["op"] == "info" => {
                     let name = args["profile"].as_str().unwrap_or_default();
-                    let folder = name.trim_start_matches('@');
+                    let folder = name.split_once('@').map_or(name, |(_, of)| of);
                     let folder = if folder.is_empty() { "Default" } else { folder };
                     json!({
                         "name": folder,
                         "path": format!("/data/{folder}"),
-                        "offTheRecord": name.starts_with('@')
+                        "offTheRecord": name.contains('@')
                             && !self.0.forgets_private.load(Ordering::Relaxed)
                     })
                 }
@@ -6907,6 +6907,14 @@ mod tests {
         }
     }
 
+    fn chromiums_private_profile(backend: EngineBackend, original: &str) -> String {
+        let session = match backend {
+            EngineBackend::Windows => "private",
+            _ => "",
+        };
+        format!("{session}@{original}")
+    }
+
     fn offer_private_link(h: &SlotApp, id: &str, profile: &str) {
         h.engine_sends(
             "tab.opened",
@@ -6939,7 +6947,7 @@ mod tests {
                     .map(|main| main.tab_ids.clone())
             };
             let before = listed_in_main();
-            offer_private_link(&h, "ardiacore:90", "@");
+            offer_private_link(&h, "ardiacore:90", &chromiums_private_profile(backend, ""));
             let private = || {
                 h.app
                     .store()
@@ -7009,7 +7017,11 @@ mod tests {
                 from_sync: false,
             })
             .unwrap();
-        offer_private_link(&h, "ardiacore:95", "@");
+        offer_private_link(
+            &h,
+            "ardiacore:95",
+            &chromiums_private_profile(EngineBackend::Linux, ""),
+        );
         let private = || {
             h.app
                 .store()
@@ -7105,7 +7117,7 @@ mod tests {
                 "a regular tab's address is found, so the search works"
             );
             h.transport.hold_creates.store(true, Ordering::Relaxed);
-            offer_private_link(&h, "ardiacore:92", "@");
+            offer_private_link(&h, "ardiacore:92", &chromiums_private_profile(backend, ""));
             assert_nothing_kept(&h, dir.path(), "the engine offered the tab");
             h.transport.hold_creates.store(false, Ordering::Relaxed);
             let creates = std::mem::take(&mut *h.transport.held_creates.lock());
@@ -7165,7 +7177,7 @@ mod tests {
             let _scope = crate::control_scope::ControlScope::isolated();
             let dir = tempfile::tempdir().unwrap();
             let h = desktop_app_on_disk(backend, dir.path(), false);
-            offer_private_link(&h, "ardiacore:93", "@");
+            offer_private_link(&h, "ardiacore:93", &chromiums_private_profile(backend, ""));
             assert!(!h.app.bridge.lock().strays.is_empty(), "it still waits");
             assert!(crate::boot::drain_profile_writers(&h.app));
             assert!(
@@ -7182,7 +7194,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let h = desktop_app_on_disk(backend, dir.path(), false);
             h.transport.hold_creates.store(true, Ordering::Relaxed);
-            offer_private_link(&h, "ardiacore:94", "@");
+            offer_private_link(&h, "ardiacore:94", &chromiums_private_profile(backend, ""));
             h.transport.hold_creates.store(false, Ordering::Relaxed);
             {
                 let mut bridge = h.app.bridge.lock();
@@ -7216,11 +7228,14 @@ mod tests {
     #[test]
     fn an_offer_no_window_can_take_is_refused_at_once() {
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
-            for profile in ["@Nobody", "private-7@Nobody"] {
+            for profile in [
+                chromiums_private_profile(backend, "Nobody"),
+                "private-7@Nobody".to_owned(),
+            ] {
                 let _scope = crate::control_scope::ControlScope::isolated();
                 let h = SlotApp::build(backend, false);
                 h.transport.speaks_v2.store(true, Ordering::Relaxed);
-                offer_private_link(&h, "ardiacore:91", profile);
+                offer_private_link(&h, "ardiacore:91", &profile);
                 assert_eq!(
                     h.calls_of("tab.discard"),
                     [json!({ "adopt": "ardiacore:91" })],

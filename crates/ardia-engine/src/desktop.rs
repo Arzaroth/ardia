@@ -216,7 +216,7 @@ pub fn original_of_private_profile(name: &str) -> Option<&str> {
     let issued = session
         .strip_prefix("private-")
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-    (session.is_empty() || issued).then_some(original)
+    (matches!(session, "" | "private") || issued).then_some(original)
 }
 
 fn service_profile(profile_dir: &str) -> &str {
@@ -6192,6 +6192,7 @@ mod tests {
         };
         for (private, from) in [
             ("@Ghost", ""),
+            ("private@Ghost", ""),
             ("private-3@Ghost", ""),
             ("@Work", opener.as_str()),
         ] {
@@ -6204,7 +6205,7 @@ mod tests {
         for name in ["someone@", "private-@", "private-x@"] {
             assert_eq!(offered(name, ""), None, "{name} isn't a private profile");
         }
-        for private in ["@", "private-3@"] {
+        for private in ["@", "private@", "private-3@"] {
             let (id, from) = offered(private, &opener).expect("offered");
             assert!(id.is_some_and(|id| id != profile), "{private}");
             assert_eq!(from, None, "{private} never names a regular opener");
