@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { test } from "node:test";
@@ -5232,4 +5233,68 @@ test("Linux release and verify apt caches fall back to warm verify and prior-epo
       "${{ steps.apt-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}",
     );
   }
+});
+
+test("a called workflow's jobs ask for no permission its caller doesn't grant, or GitHub refuses to start the caller's run", () => {
+  const rank = { none: 0, read: 1, write: 2 };
+  const grants = (permissions) => (typeof permissions === "string" ? { "*": permissions === "write-all" ? "write" : "read" } : permissions);
+  const level = (permissions, scope) => rank[permissions[scope] ?? permissions["*"] ?? "none"];
+  let calls = 0;
+  const denied = [];
+  for (const file of globSync("*.yml", { cwd: join(REPO, ".github/workflows") })) {
+    const caller = YAML.parse(workflow(file));
+    for (const [id, job] of Object.entries(caller.jobs ?? {})) {
+      const called = /^\.\/\.github\/workflows\/([\w.-]+\.yml)$/.exec(job.uses ?? "")?.[1];
+      const granted = grants(job.permissions ?? caller.permissions);
+      if (!called || !granted) continue;
+      calls += 1;
+      const doc = YAML.parse(workflow(called));
+      for (const [inner, { permissions = doc.permissions }] of Object.entries(doc.jobs)) {
+        for (const [scope, wanted] of Object.entries(grants(permissions) ?? {})) {
+          if (rank[wanted] > level(granted, scope)) denied.push(`${file} ${id} -> ${called} ${inner}: ${scope}: ${wanted}`);
+        }
+      }
+    }
+  }
+  assert.ok(calls >= 10, `${calls} calls read`);
+  assert.deepEqual(denied, []);
+});
+
+test("a Linux run with a chosen engine packages that engine, builds no release or install tests, and never mixes with one", async (t) => {
+  const { on, jobs } = YAML.parse(workflow("linux.yml"));
+  assert.equal(on.workflow_dispatch.inputs.engine_run.default, "");
+  assert.equal(on.workflow_call.inputs.engine_run, undefined, "a release can't be given one");
+  const dir = mkdtempSync(join(tmpdir(), "chosen-engine-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const step = (job, id) => jobs[job].steps.find((entry) => entry.id === id);
+  const refusal = step("identity", "identity").run.split("project=")[0];
+  for (const [ENGINE_RUN, RELEASE_VERSION, CPU, status] of [["", "", "x64", 0], ["", "1.2.3", "arm64", 0], ["42", "", "x64", 0], ["42", "1.2.3", "x64", 1], ["42", "", "arm64", 1]]) {
+    assert.equal(spawnSync("bash", ["-c", refusal], { env: { ...process.env, ENGINE_RUN, RELEASE_VERSION, CPU } }).status, status, `${ENGINE_RUN} ${RELEASE_VERSION} ${CPU}`);
+  }
+  const depth = step("identity", "depth");
+  assert.equal(depth.env.ENGINE_RUN, "${{ inputs.engine_run }}");
+  const decide = async (engineRun) => {
+    const outputs = {};
+    const env = { env: { ENGINE_RUN: engineRun } };
+    const body = Object.getPrototypeOf(async () => {}).constructor("context", "core", "require", "process", depth.with.script);
+    await body({ eventName: "workflow_dispatch" }, { setOutput: (name, value) => (outputs[name] = value), info: () => {}, warning: assert.fail }, createRequire(import.meta.url), env);
+    return outputs;
+  };
+  assert.deepEqual(await decide(""), { full: "true", package_build: "true", arm64_build: "true" });
+  assert.deepEqual(await decide("42"), { full: "false", package_build: "true", arm64_build: "false" });
+  assert.match(jobs["gpui-install"].if, /needs\.identity\.outputs\.full == 'true'/);
+  const verify = jobs["gpui-verify"];
+  assert.equal(verify.permissions.actions, "read");
+  const sparse = verify.steps.find((entry) => entry.with?.["sparse-checkout"]).with["sparse-checkout"].split("\n");
+  assert.ok(sparse.includes("/scripts/engine/fetch-ci-engine.sh"));
+  const prep = step("gpui-verify", "prep");
+  assert.equal(prep.env.ENGINE_RUN, "${{ inputs.engine_run }}");
+  const [choose] = prep.run.match(/^if \[ -n "\$ENGINE_RUN" \][\s\S]*?^fi$/m);
+  for (const [path, says] of [["scripts/engine/fetch-ci-engine.sh", "chosen"], ["packages/ardiacore/scripts/fetch-engine.sh", "nearest"]]) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), `#!/bin/sh\necho "${says} $*"\n`, { mode: 0o755 });
+  }
+  const fetched = (ENGINE_RUN) => spawnSync("bash", ["-euc", `${choose}\necho "$engine_dir"`], { cwd: dir, encoding: "utf8", env: { ...process.env, ENGINE_RUN, ENGINE_ARCH: "linux-x86_64", RUNNER_TEMP: "/tmp/r" } }).stdout.trim();
+  assert.equal(fetched("42"), "chosen --run 42 --platform linux-x64 --dest /tmp/r/chosen-engine");
+  assert.equal(fetched(""), "nearest --arch linux-x86_64 --nearest --deepen");
 });

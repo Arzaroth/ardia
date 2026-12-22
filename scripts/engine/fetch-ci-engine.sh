@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the engine Engine CI built for a pull request (--pr) or for a branch dispatch of Engine CI (--run), checks
-# every file's SHA-256, unpacks the engine and prints where it is. It runs gh with your own login (gh auth login), and no
+# every file's SHA-256, unpacks the engine and prints the folder that holds its browser (chrome, chrome.exe or the
+# macOS framework). It runs gh with your own login (gh auth login), and no
 # token goes anywhere but GitHub. With --install (macOS) it also adopts the engine into
 # packages/ardiacore/scripts/fetch-engine.sh's store when this checkout's macOS engine key is the one the build claims,
 # so the next app build uses it.
@@ -202,4 +203,5 @@ if [ "$install" = 1 ]; then
     --adopt-version "$adopt_version" --adopt-source "$head" >/dev/null
   echo "adopted for this checkout's engine key; the next app build uses it" >&2
 fi
-echo "$dest"
+browser=$(find "$dest" -maxdepth 2 -type f \( -name chrome -o -name chrome.exe \) -print | sort | head -1)
+if [ -n "$browser" ]; then dirname "$browser"; else echo "$dest"; fi

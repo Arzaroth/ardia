@@ -137,6 +137,11 @@ scripts/engine/fetch-ci-engine.sh --pr 1234 --install   # macOS, with the PR che
 scripts/engine/fetch-ci-engine.sh --run 50472769997  # a branch dispatch's engine-dev-<platform> artifact (3 days)
 ```
 
+It prints the folder that holds the browser. To check a Linux engine in the packaged app before it merges, build it with
+`gh workflow run engine-ci.yml --ref <branch>`, then pass that run's id to `gh workflow run linux.yml --ref <branch> -f
+engine_run=<id>`: it packages the x64 engine in the tarball and the AppImage and runs the pull request checks on them. A
+release never takes one.
+
 No token goes anywhere but GitHub. `--install` calls `packages/ardiacore/scripts/fetch-engine.sh --adopt`, which
 records the engine as `match=exact` with `version=ci-pr-<n>-<run>` (`ci-run-<run>-<attempt>` for `--run`) under this
 checkout's macOS engine key.

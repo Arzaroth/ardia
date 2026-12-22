@@ -70,6 +70,16 @@ function lab() {
   return { dir, fixtures, fetch, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+function linuxTar(dir, name) {
+  const stage = join(dir, `stage-${name}`);
+  mkdirSync(join(stage, "ardiacore-linux-x64"), { recursive: true });
+  writeFileSync(join(stage, "ardiacore-linux-x64/chrome"), `engine ${name}`);
+  const out = join(dir, name);
+  const r = spawnSync("tar", ["-cJf", out, "-C", stage, "ardiacore-linux-x64"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return out;
+}
+
 function engineTar(dir, name) {
   const stage = join(dir, `stage-${name}`);
   mkdirSync(join(stage, "Chromium Framework.framework/Resources"), { recursive: true });
@@ -101,7 +111,7 @@ function devArtifact(l, platform, { id = RUN, tamper = false, checksum = true, e
     if (checksum) writeFileSync(join(folder, "SHA256SUMS"), `${sha256(archive)}  ardia-chromium-win-x64.zip\n`);
   } else {
     const name = platform === "mac-arm64" ? `ArdiaCore-${KEY.slice(0, 12)}.tar.xz` : `ArdiaCore-${KEY.slice(0, 12)}-linux-x64.tar.xz`;
-    archive = engineTar(l.dir, name);
+    archive = platform === "linux-x64" ? linuxTar(l.dir, name) : engineTar(l.dir, name);
     cpSync(archive, join(folder, name));
     archive = join(folder, name);
     if (checksum) writeFileSync(join(folder, `${name}.sha256`), `${sha256(archive)}  ${name}\n`);
@@ -153,8 +163,9 @@ for (const platform of ["mac-arm64", "linux-x64", "win-x64"])
       const out = join(l.dir, "engine");
       const r = l.fetch("--run", String(RUN), "--platform", platform, "--out", out);
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stdout.trim(), out);
-      if (platform === "win-x64") assert.equal(readFileSync(join(out, "chrome-win/chrome.exe"), "utf8"), "engine");
+      assert.equal(r.stdout.trim(), { "win-x64": join(out, "chrome-win"), "linux-x64": join(out, "ardiacore-linux-x64") }[platform] ?? out, "the folder that holds the browser");
+      if (platform === "linux-x64") assert.match(readFileSync(join(out, "ardiacore-linux-x64/chrome"), "utf8"), /^engine ArdiaCore-/);
+      else if (platform === "win-x64") assert.equal(readFileSync(join(out, "chrome-win/chrome.exe"), "utf8"), "engine");
       else assert.match(readFileSync(join(out, "Chromium Framework.framework/Resources/Info.plist"), "utf8"), /^engine ArdiaCore-/);
       const record = JSON.parse(readFileSync(join(out, "ci-engine.json"), "utf8"));
       assert.equal(record.run, RUN);
@@ -176,7 +187,7 @@ test("--run's default folder is the cache's run-<id> entry, apart from pull requ
     devArtifact(l, "linux-x64");
     const r = l.fetch("--run", String(RUN), "--platform", "linux-x64");
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), join(l.dir, "cache", "ardia", "ci-engines", `run-${RUN}`, `linux-x64-${HEAD.slice(0, 12)}`));
+    assert.equal(r.stdout.trim(), join(l.dir, "cache", "ardia", "ci-engines", `run-${RUN}`, `linux-x64-${HEAD.slice(0, 12)}`, "ardiacore-linux-x64"));
   } finally {
     l.cleanup();
   }

@@ -66,6 +66,10 @@ on:
         description: Also prove Widevine video plays in the tarball and the Flatpak (scripts/linux/drm-check.mjs, flatpak-install-test.sh --drm; needs the network). Release builds always do
         type: boolean
         default: false
+      engine_run:
+        description: Id of an Engine CI run dispatched on a branch; packages its Linux x64 engine in the tarball and AppImage and checks those, without the release packages or install tests
+        type: string
+        default: ""
   workflow_call:
     inputs:
       cpu:
@@ -156,8 +160,14 @@ jobs:
       - id: identity
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          CPU: ${{ inputs.cpu }}
         run: |
           set -euo pipefail
+          if [ -n "$ENGINE_RUN" ] && { [ -n "$RELEASE_VERSION" ] || [ "$CPU" = arm64 ]; }; then
+            echo "::error::engine_run is for an x64 test run: a release and arm64 use published engines"
+            exit 1
+          fi
           project=$(sed -n 's/^ARDIA_VERSION=//p' version.env | awk 'NR == 1' | tr -d '\r')
           version="${RELEASE_VERSION:-$project}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] || { echo "::error::'$version' isn't a Linux release version"; exit 1; }
@@ -167,13 +177,15 @@ jobs:
       - id: depth
         env:
           BEFORE: ${{ github.event.before }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           retries: 3
           script: |
             const { execFileSync } = require("child_process");
-            let full = context.eventName === "workflow_call" || context.eventName === "workflow_dispatch";
-            let build = full;
+            const chosenEngine = Boolean(process.env.ENGINE_RUN);
+            let full = !chosenEngine && (context.eventName === "workflow_call" || context.eventName === "workflow_dispatch");
+            let build = full || chosenEngine;
             let arm64 = full;
             let draftSkipped = false;
             if (context.eventName === "pull_request") {
@@ -1248,6 +1260,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      actions: read
     env:
       CPU: x64
       MACHINE: x86_64
@@ -1286,6 +1299,7 @@ jobs:
             /packages/ardiacore/prebuilt-engines-linux-arm64.tsv
             /packages/ardiacore/scripts/fetch-engine.sh
             /packages/core-rs/
+            /scripts/engine/fetch-ci-engine.sh
             /scripts/ci/free-disk.sh
             /scripts/ci/tune-runner.sh
             /scripts/linux/
@@ -1360,9 +1374,14 @@ jobs:
         env:
           ARDIA_ENGINE_HISTORY: ${{ needs.identity.outputs.engine_history }}
           GH_TOKEN: ${{ github.token }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
         run: |
           set -euo pipefail
-          engine_dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest --deepen)
+          if [ -n "$ENGINE_RUN" ]; then
+            engine_dir=$(scripts/engine/fetch-ci-engine.sh --run "$ENGINE_RUN" --platform linux-x64 --dest "$RUNNER_TEMP/chosen-engine")
+          else
+            engine_dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest --deepen)
+          fi
           markers=$(LC_ALL=C grep -aFo -e ArdiaAppStart -e ardia-shared-wayland-display "$engine_dir/chrome" || test "$?" = 1)
           has_loader=false
           if [[ "$markers" == *ArdiaAppStart* ]]; then has_loader=true; fi
