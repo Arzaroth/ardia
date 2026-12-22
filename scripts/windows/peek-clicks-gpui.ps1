@@ -130,7 +130,11 @@ function Pump-Http {
   while ($script:httpTask -and $script:httpTask.IsCompleted) {
     try {
       $ctx = $script:httpTask.GetAwaiter().GetResult()
-      $page = if ($ctx.Request.Url.AbsolutePath -eq "/target") { $targetPage } else { $linksPage }
+      $page = switch ($ctx.Request.Url.AbsolutePath) {
+        "/target" { $targetPage }
+        "/links-elsewhere" { $linksPage.Replace("/target", "$otherSite/target") }
+        default { $linksPage }
+      }
       $body = [System.Text.Encoding]::UTF8.GetBytes($page)
       $ctx.Response.StatusCode = 200
       $ctx.Response.ContentType = "text/html; charset=utf-8"
@@ -199,8 +203,8 @@ function Downloaded-Targets {
   return @(Get-ChildItem -LiteralPath $downloads -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "target*" } | ForEach-Object { $_.FullName })
 }
 
-function Open-Links {
-  $opened = Invoke-Control "new_tab" @{ url = "$base/links?n=$([guid]::NewGuid().ToString('N'))" }
+function Open-Links([string]$path) {
+  $opened = Invoke-Control "new_tab" @{ url = "$base/$($path)?n=$([guid]::NewGuid().ToString('N'))" }
   if (-not $opened.tab) { throw "new_tab returned no tab id" }
   $deadline = (Get-Date).AddSeconds(30)
   while ((Get-Date) -lt $deadline) {
@@ -231,10 +235,14 @@ function Send-Click([string[]]$keys, [string]$where) {
   if ($sent -ne $expected) { throw "SendInput sent $sent of $expected events" }
 }
 
-function Run-Case([string]$modifier, [string[]]$keys, [string]$expect) {
-  $label = "peek=$modifier, $(if ($keys.Count) { $keys -join '+' } else { 'plain' }) click"
+function Run-Case([string]$modifier, [string[]]$keys, [string]$expect, [switch]$OtherSite, [switch]$Pinned) {
+  $label = "peek=$modifier, $(if ($keys.Count) { $keys -join '+' } else { 'plain' }) click$(if ($OtherSite) { ' to another site' })$(if ($Pinned) { ' in a pinned tab' })"
   Invoke-Control "settings.set" @{ values = @{ peekModifier = $modifier } } | Out-Null
-  $tab = Open-Links
+  $tab = Open-Links $(if ($OtherSite) { "links-elsewhere" } else { "links" })
+  if ($Pinned) {
+    Invoke-Control "run" @{ command = "togglePinnedRow"; tab = $tab } | Out-Null
+    Wait-Pumping 500
+  }
   Send-Click @() "blank"
   Wait-Pumping 150
   $tabsBefore = (All-Tabs).Count
@@ -337,8 +345,10 @@ try {
   $httpPort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
   $listener.Stop()
   $base = "http://127.0.0.1:$httpPort"
+  $otherSite = "http://localhost:$httpPort"
   $script:http = New-Object System.Net.HttpListener
   $script:http.Prefixes.Add("$base/")
+  $script:http.Prefixes.Add("$otherSite/")
   $script:http.Start()
   $script:httpTask = $script:http.GetContextAsync()
 
@@ -391,6 +401,9 @@ try {
   Run-Case "shift" @() "navigate"
   Run-Case "shift" @("shift") "peek"
   Run-Case "shift" @("ctrl") "noPeek"
+  Run-Case "shift" @() "navigate" -OtherSite
+  Run-Case "shift" @() "peek" -OtherSite -Pinned
+  Run-Case "shift" @() "navigate" -Pinned
   Run-Case "alt" @() "navigate"
   Run-Case "alt" @("alt") "peek"
   Run-Case "off" @() "navigate"
