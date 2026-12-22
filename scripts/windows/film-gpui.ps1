@@ -250,6 +250,12 @@ try {
         }
         Say "END $rest  ->  $($told -join "`n      ")`n      $(State), $([int]((Get-Date) - $began).TotalMilliseconds) ms$(if (-not $script:proc.HasExited) { [FilmInput]::List($process) })"
       }
+      "guard" {
+        $found = Get-ChildItem -LiteralPath $dataDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in "launch-starts.txt", "launch-guard.json" } | ForEach-Object { "$($_.Name): $((Get-Content -LiteralPath $_.FullName -Raw).Trim())" }
+        $recovery = @(Get-ChildItem -LiteralPath $dataDir -Recurse -Directory -Filter Recovery -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName }).Count
+        $from = Select-String -LiteralPath (Join-Path $outRoot "stderr-$script:launch.log") -Pattern "session from \w+" -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Value }
+        Say "$rest  ->  $($found -join '; '); set aside: $recovery; $from"
+      }
       "asksession" { Say "$([FilmInput]::AskAndCancel([uint32]$script:proc.Id))  ->  $(State)" }
       "start" {
         if (-not $script:proc.HasExited) { Say "had to end it by force"; $script:proc.Kill($true) }
