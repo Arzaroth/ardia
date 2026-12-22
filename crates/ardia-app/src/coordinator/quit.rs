@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{AppCoordinator, QuitAttempt, ShellEffect};
-use crate::events_pump::SHUTDOWN_FLUSH;
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) mod saving;
 mod updates;
 #[cfg(windows)]
 mod windows;
@@ -255,10 +255,18 @@ impl AppCoordinator {
         };
         self.mark_quit_handed(attempt.id);
         self.hold_for_quit();
-        if !self.flush() {
-            log::warn!("the session didn't finish saving before quitting");
+        saving::then_answer(self, attempt.id, engine_attempt);
+    }
+
+    fn answer_saved_quit(&self, id: u64, engine_attempt: &crate::system_quit::EngineAttempt) {
+        if self.quit_attempt.lock().is_none_or(|open| open.id != id) {
+            ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+            log::info!("the session was saved for a quit that had already ended");
+            return;
         }
-        if !self.answer_engine_quit(true, &engine_attempt) {
+        if !self.engine_quit_is_open(engine_attempt)
+            || !self.answer_engine_quit(true, engine_attempt)
+        {
             let ended = self.system_quit.lock().answer_refused();
             self.take_quit_attempt(|_| true);
             self.apply_quit_end(ended);
@@ -553,9 +561,7 @@ impl AppCoordinator {
     }
 
     pub fn flush(&self) -> bool {
-        let session = self.store.flush_before_quit(SHUTDOWN_FLUSH);
-        let state_files = ardia_fs::durable::flush(SHUTDOWN_FLUSH);
-        session && state_files
+        self.store.is_shut_down() || saving::finish(&self.store)
     }
 }
 
