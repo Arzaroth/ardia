@@ -36,6 +36,7 @@
 #include "ardia/linux/ac_linux_app_call.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_auto_pip_service.h"
+#include "ardia/linux/ac_linux_close_hooks.h"
 #include "ardia/linux/ac_linux_component_extension_policy.h"
 #include "ardia/linux/ac_linux_extension_service.h"
 #include "ardia/linux/ac_linux_extension_windows.h"
@@ -112,6 +113,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
 #include "chrome/browser/ardia/ac_page_commands.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_info_shared.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -745,6 +747,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     closing_all_browsers_subscription_ = {};
     WatchPageShortcuts(false);
     terminate_check_timer_.Stop();
+    StopWatchingCommittedQuit();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     const bool call_stop = TheLifecycle().BeginStop();
@@ -1403,11 +1406,21 @@ class LinuxAppHost : public BrowserCollectionObserver,
                                         base::Unretained(this));
     delegate.tab_destroyed = base::BindRepeating(&LinuxAppHost::TabDestroyed,
                                                  base::Unretained(this));
+    delegate.delete_closed_tab = base::BindRepeating(
+        &LinuxAppHost::DeleteClosedTab, base::Unretained(this));
     return delegate;
   }
 
   void TabDestroyed(DesktopTabObserver* observer) {
     core_.TabDestroyed(observer);
+  }
+
+  void DeleteClosedTab(content::WebContents* contents) {
+    core_.DeleteClosedTab(contents);
+  }
+
+  void ForgetProfile(Profile* profile) {
+    profile_names_.erase(profile);
   }
 
  private:
@@ -1555,6 +1568,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void FailStart(const std::string& reason) {
     LOG(ERROR) << "Ardia Linux app host: " << reason;
     terminate_check_timer_.Stop();
+    StopWatchingCommittedQuit();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     TheLifecycle().FinishStop();
@@ -1603,6 +1617,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const bool cancelled_committed_quit = std::exchange(quit_committed_, false);
+    StopWatchingCommittedQuit();
     if (!keep_alive_ &&
         (TheLifecycle().phase() == AppPhase::kRunning ||
          TheLifecycle().phase() == AppPhase::kStarting)) {
@@ -1670,9 +1685,52 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ui_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(restart ? &chrome::AttemptRestart
                                           : &chrome::CloseAllBrowsersAndQuit));
+    WatchCommittedQuit(restart);
   }
 
   void ReleaseKeepAliveForQuit() { keep_alive_.reset(); }
+
+  void WatchCommittedQuit(bool restart) {
+    committed_quit_restarts_ = restart;
+    committed_quit_checked_ = base::TimeTicks::Now();
+    committed_quit_watch_ = std::make_unique<ardia::desktop::CommittedQuitWatch>();
+    committed_quit_stall_.Commit(
+        committed_quit_watch_->Read(ardia::LinuxQuitAsksAboutDownloads()));
+    committed_quit_timer_.Start(
+        FROM_HERE,
+        base::Milliseconds(ardia::desktop::kCommittedQuitStallCheckMs),
+        base::BindRepeating(&LinuxAppHost::CheckCommittedQuit,
+                            weak_factory_.GetWeakPtr()));
+  }
+
+  void CheckCommittedQuit() {
+    const base::TimeTicks now = base::TimeTicks::Now();
+    const int64_t elapsed_ms =
+        (now - std::exchange(committed_quit_checked_, now)).InMilliseconds();
+    if (!committed_quit_watch_ ||
+        !committed_quit_stall_.Advance(
+            elapsed_ms,
+            committed_quit_watch_->Read(ardia::LinuxQuitAsksAboutDownloads()))) {
+      return;
+    }
+    committed_quit_timer_.Stop();
+    committed_quit_watch_.reset();
+    LOG(ERROR) << "Ardia Linux app host: the committed quit made no progress "
+                  "for "
+               << ardia::desktop::kCommittedQuitStallLimitMs
+               << " ms with no dialog waiting; closing without unload handlers";
+    if (committed_quit_restarts_) {
+      chrome::RelaunchIgnoreUnloadHandlers();
+    } else {
+      chrome::ExitIgnoreUnloadHandlers();
+    }
+  }
+
+  void StopWatchingCommittedQuit() {
+    committed_quit_timer_.Stop();
+    committed_quit_stall_.Stop();
+    committed_quit_watch_.reset();
+  }
 
   void RunEngineServiceCall(std::string name,
                             bool off_the_record,
@@ -2353,7 +2411,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return OkDict();
     }
     return core_.CloseTab(
-        key, false,
+        key, true,
         base::BindOnce(
             [](LinuxAppHost* host, const std::string& tab_key,
                Browser* browser) {
@@ -3349,10 +3407,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     reply.SendError("unsupported");
   }
 
-  void ForgetProfile(Profile* profile) {
-    profile_names_.erase(profile);
-  }
-
   std::string NameOfProfile(Browser* browser,
                             TabStripModel* model,
                             int index) const {
@@ -3523,6 +3577,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
   uint64_t terminate_attempt_ = 0;
   std::optional<uint64_t> pending_terminate_attempt_;
   base::RepeatingTimer terminate_check_timer_;
+  ardia::desktop::CommittedQuitStall committed_quit_stall_;
+  std::unique_ptr<ardia::desktop::CommittedQuitWatch> committed_quit_watch_;
+  base::RepeatingTimer committed_quit_timer_;
+  base::TimeTicks committed_quit_checked_;
+  bool committed_quit_restarts_ = false;
   base::CallbackListSubscription closing_all_browsers_subscription_;
 
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
@@ -3563,6 +3622,17 @@ LinuxAppHost& TheHost() {
   return *host;
 }
 
+class LinuxDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return std::string(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    TheHost().ForgetProfile(profile);
+  }
+};
+
 void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
   TheHost().OfferPageShortcut(event);
 }
@@ -3580,6 +3650,10 @@ void PrepareLinuxAppHost() {
     return;
   }
   TheHost().Prepare();
+}
+
+std::unique_ptr<ardia::ProfileDeletionHost> LinuxProfileDeletionHost() {
+  return std::make_unique<LinuxDeletionHost>();
 }
 
 bool StartLinuxAppHost() {

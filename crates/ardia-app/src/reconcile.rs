@@ -1,4 +1,6 @@
+mod placement;
 mod reload;
+mod service_profile;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use ardia_ui::UtilityWindowKind;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
+use placement::{Placement, Refusal, Refused, Slot};
 
 const PROFILE_ATTEMPTS: u32 = 3;
 const WINDOW_ATTEMPTS: u32 = 2;
@@ -107,10 +110,6 @@ fn spend_tab_switch(
     }
 }
 
-const PAGE_SLOT_ATTEMPTS: u32 = 3;
-const PAGE_SLOT_ATTACH_WAITS: u32 = 100;
-const PAGE_SLOT_RETRY_DELAY: Duration = Duration::from_millis(50);
-const PAGE_SLOT_SLOW_ATTACH_DELAY: Duration = Duration::from_secs(1);
 const BUSY_ADOPTION_RETRY: Duration = Duration::from_millis(32);
 
 fn is_still_opening(problem: &EngineError) -> bool {
@@ -136,85 +135,23 @@ fn is_waiting_for_attach(problem: &EngineError) -> bool {
     matches!(problem, EngineError::Failed(message) if message.contains("waiting for the app to attach"))
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum SlotPlacement {
-    #[default]
-    Hidden,
-    Placed(SlotTarget),
-    Pending {
-        target: Option<SlotTarget>,
-        attempts: u32,
-        waits: u32,
-        retry_at: Instant,
-    },
-}
-
-impl SlotPlacement {
-    pub(crate) fn is_visible(&self) -> bool {
-        matches!(self, Self::Placed(_))
-    }
-
-    pub(crate) fn retry_at(&self) -> Option<Instant> {
-        match *self {
-            Self::Pending {
-                attempts, retry_at, ..
-            } if attempts < PAGE_SLOT_ATTEMPTS => Some(retry_at),
-            _ => None,
+impl Refused for EngineError {
+    fn refusal(&self) -> Refusal {
+        if self.is_gone() || is_still_opening(self) {
+            Refusal::NothingToPlace
+        } else if is_waiting_for_attach(self) {
+            Refusal::WaitingForAttach
+        } else {
+            Refusal::Failed
         }
     }
-
-    pub(crate) fn needs_retry(&self) -> bool {
-        self.retry_at().is_some()
-    }
-
-    pub(crate) fn try_update(
-        &mut self,
-        target: Option<SlotTarget>,
-        now: Instant,
-        apply: impl FnOnce(Option<Rect>) -> Result<(), EngineError>,
-    ) -> Option<Result<(), EngineError>> {
-        let (attempts, waits) = match self {
-            Self::Hidden if target.is_none() => return None,
-            Self::Placed(placed) if target.as_ref() == Some(placed) => return None,
-            Self::Pending {
-                target: pending,
-                attempts,
-                waits,
-                retry_at,
-            } if *pending == target => {
-                if *attempts >= PAGE_SLOT_ATTEMPTS || now < *retry_at {
-                    return None;
-                }
-                (*attempts, *waits)
-            }
-            _ => (0, 0),
-        };
-        let outcome = apply(target.as_ref().map(|target| target.frame));
-        *self = match (&outcome, target) {
-            (Ok(()), Some(placed)) => Self::Placed(placed),
-            (Ok(()), None) => Self::Hidden,
-            (Err(problem), _) if problem.is_gone() || is_still_opening(problem) => Self::Hidden,
-            (Err(problem), target) if is_waiting_for_attach(problem) => Self::Pending {
-                target,
-                attempts,
-                waits: waits.saturating_add(1),
-                retry_at: now
-                    + if waits < PAGE_SLOT_ATTACH_WAITS {
-                        PAGE_SLOT_RETRY_DELAY
-                    } else {
-                        PAGE_SLOT_SLOW_ATTACH_DELAY
-                    },
-            },
-            (Err(_), target) => Self::Pending {
-                target,
-                attempts: attempts.saturating_add(1),
-                waits,
-                retry_at: now + PAGE_SLOT_RETRY_DELAY,
-            },
-        };
-        Some(outcome)
-    }
 }
+
+impl Slot for SlotTarget {
+    type Error = EngineError;
+}
+
+pub(crate) type SlotPlacement = Placement<SlotTarget>;
 
 pub(crate) enum ExpectedProfile {
     Regular(String),
@@ -305,29 +242,7 @@ pub(crate) fn primary_browser_window(state: &BrowserState) -> Option<WindowId> {
         .cloned()
 }
 
-pub fn shown_tabs(state: &BrowserState, window: &BrowserWindow) -> Vec<TabId> {
-    let Some(active) = window.active_tab().filter(|tab| {
-        state
-            .tab(tab.as_str())
-            .is_some_and(|t| t.window_id == window.id && !t.live.peek)
-    }) else {
-        return Vec::new();
-    };
-    let mut shown = vec![active.clone()];
-    if let Some(split) = state.split_of(active.as_str()) {
-        for pane in split.tab_ids() {
-            if !shown.contains(&pane) && state.tab(pane.as_str()).is_some() {
-                shown.push(pane);
-            }
-        }
-    }
-    if let Some(peek) = state.shown_peek(window.id.as_str())
-        && !shown.contains(&peek.tab_id)
-    {
-        shown.push(peek.tab_id.clone());
-    }
-    shown
-}
+pub use ardia_state::tab_use::shown_in as shown_tabs;
 
 pub fn hidden_pages(state: &BrowserState, window: &BrowserWindow, shown: &[TabId]) -> Vec<TabId> {
     window
@@ -444,6 +359,7 @@ impl AppCoordinator {
         }
         let state = self.store().snapshot();
         self.apply_tab_settings(&state, &engine);
+        self.apply_pages_peeking_other_sites(&state, &engine);
         self.place_adopted_extension_tabs();
         let state = self.store().snapshot();
         self.sync_extension_windows(&state, &engine);
@@ -1041,8 +957,8 @@ impl AppCoordinator {
             let Some(placement) = placed.get_mut(&tab) else {
                 continue;
             };
-            match placement.try_update(None, now, |frame| {
-                engine.set_tab_slot(engine_window, tab, frame, &[])
+            match placement.try_update(None, now, |target| {
+                engine.set_tab_slot(engine_window, tab, target.map(|target| target.frame), &[])
             }) {
                 Some(Ok(())) | None => {}
                 Some(Err(problem)) if problem.is_gone() => {}
@@ -1076,8 +992,13 @@ impl AppCoordinator {
                 frame,
                 holes: tab_holes.clone(),
             };
-            match placement.try_update(Some(target), now, |frame| {
-                engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
+            match placement.try_update(Some(target), now, |target| {
+                engine.set_tab_slot(
+                    engine_window,
+                    tab,
+                    target.map(|target| target.frame),
+                    &tab_holes,
+                )
             }) {
                 Some(Ok(())) => {
                     if !was_visible {
@@ -2874,6 +2795,9 @@ impl AppCoordinator {
         };
         if share_idle {
             crate::screen_capture::clear_thumbs();
+        }
+        if closed {
+            self.publish_tab_uses();
         }
         self.clear_recorded_visit(tab);
         if engine_tab.is_some() {
@@ -4951,6 +4875,10 @@ mod little_frame_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::placement::{
+        PAGE_SLOT_ATTACH_WAITS, PAGE_SLOT_ATTEMPTS, PAGE_SLOT_RETRY_DELAY,
+        PAGE_SLOT_SLOW_ATTACH_DELAY,
+    };
     use super::*;
     use crate::control_scope::ControlScope;
     use crate::tab_lifecycle::tests::World;
@@ -4980,7 +4908,7 @@ mod tests {
         assert!(!placement.is_visible());
         assert_eq!(
             placement.try_update(Some(frame.into()), now, |req| {
-                assert_eq!(req, Some(frame));
+                assert_eq!(req.map(|target| target.frame), Some(frame));
                 Ok(())
             }),
             Some(Ok(()))
@@ -5051,7 +4979,7 @@ mod tests {
         }
         assert_eq!(
             placement.try_update(Some(frame.into()), now, |req| {
-                assert_eq!(req, Some(frame));
+                assert_eq!(req.map(|target| target.frame), Some(frame));
                 Ok(())
             }),
             Some(Ok(()))
@@ -7209,6 +7137,67 @@ mod tests {
     }
 
     #[test]
+    fn a_page_view_chromium_destroyed_is_never_handed_out_again() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let page = |h: &SlotApp| {
+            h.app
+                .tab_views(&h.tab)
+                .and_then(|views| views.page_view)
+                .expect("the tab hands out its page view")
+        };
+        let first = page(&h);
+        h.app
+            .forget_gone_view(ardia_engine::NativeViewHandle(std::ptr::dangling_mut()));
+        assert_eq!(page(&h), first, "another page's end leaves this one alone");
+        h.app.forget_gone_view(first);
+        let second = page(&h);
+        assert_ne!(second, first, "the freed address is never attached again");
+        assert_eq!(page(&h), second);
+    }
+
+    #[test]
+    fn a_page_destroyed_while_views_are_in_use_is_forgotten_before_any_view_is_handed_out() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let page = |h: &SlotApp| {
+            h.app
+                .tab_views(&h.tab)
+                .and_then(|views| views.page_view)
+                .expect("the tab hands out its page view")
+        };
+        let engine_tab = h.app.engine_tab(&h.tab).expect("the tab has a page");
+        let side = h.app.side().expect("the engine started");
+        let first = page(&h);
+        {
+            let _reading = side.borrow();
+            h.app.forget_gone_view(first);
+            assert_eq!(
+                h.app.held_page_view(engine_tab),
+                None,
+                "a destroyed page isn't handed out even while the views are in use"
+            );
+        }
+        let second = page(&h);
+        assert_ne!(second, first);
+        {
+            let _writing = side.borrow_mut();
+            h.app.forget_gone_view(second);
+        }
+        h.app
+            .keep_page_view(engine_tab, ardia_engine::NativeView::borrowed(second));
+        assert_eq!(
+            page(&h),
+            second,
+            "a new page at the freed address outlives the old page's notice"
+        );
+    }
+
+    #[test]
     fn an_adopted_tab_counts_only_once_chromium_has_moved_it() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let _telemetry = crate::telemetry::test_client::start_isolated(true);
@@ -7426,6 +7415,245 @@ mod tests {
             "a regular page's tab joins Little Ardia, never an Incognito window"
         );
         assert_eq!(h.app.window_for_new_tab_offer(&only_little), None);
+    }
+
+    fn open_window(h: &SlotApp, kind: WindowKind, profile: Option<ProfileId>) -> WindowId {
+        h.app
+            .dispatch_action(Action::OpenWindow {
+                kind,
+                profile,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("a window")
+    }
+
+    fn attach_window(h: &SlotApp, window: &WindowId, handle: usize) -> EngineWindowId {
+        h.app.attach_app_window(
+            window,
+            NativeWindowHandle(handle as *mut std::ffi::c_void),
+            h.frame,
+        );
+        h.app.engine_window(window).expect("attached")
+    }
+
+    fn bring_to_front(h: &SlotApp, window: &WindowId) {
+        h.app
+            .dispatch_action(Action::FocusWindow {
+                window: window.clone(),
+            })
+            .unwrap();
+        assert_eq!(h.app.store().snapshot().focus_order.first(), Some(window));
+    }
+
+    #[test]
+    fn a_new_tab_offer_passes_over_a_main_window_still_attaching() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.slots(Vec::new());
+        let main_engine = h.app.engine_window(&h.window).expect("attached");
+        let little = open_window(&h, WindowKind::LittleArdia, None);
+        let little_engine = attach_window(&h, &little, 0x80);
+        let attaching = open_window(&h, WindowKind::Main, None);
+        assert_eq!(h.app.engine_window(&attaching), None);
+        let from = |window: Option<EngineWindowId>| ardia_engine::TabOffer {
+            id: "ardiacore:80".into(),
+            url: "chrome://newtab/".into(),
+            foreground: true,
+            window,
+            ..Default::default()
+        };
+        for front in [&h.window, &little, &attaching] {
+            bring_to_front(&h, front);
+            for source in [Some(little_engine), Some(main_engine), None] {
+                assert_eq!(
+                    h.app.window_for_new_tab_offer(&from(source)),
+                    Some(h.window.clone()),
+                    "with {front} in front, a New Tab offered from {source:?} opens in the attached window"
+                );
+            }
+        }
+
+        let tabs_in = |window: &WindowId| {
+            h.app
+                .store()
+                .snapshot()
+                .window(window.as_str())
+                .map_or(0, |shown| shown.tab_ids.len())
+        };
+        let (before, attaching_before) = (tabs_in(&h.window), tabs_in(&attaching));
+        let offered = |id: &str| {
+            json!({
+                "adopt": id, "url": "chrome://newtab/", "foreground": true, "window": false,
+                "profile": "", "opener": "", "parent": 0x80.to_string(), "fromClick": false
+            })
+        };
+        h.engine_sends("tab.opened", offered("ardiacore:81"));
+        h.wait_until(|_| tabs_in(&h.window) == before + 1);
+        assert_eq!(tabs_in(&h.window), before + 1);
+        assert_eq!(tabs_in(&attaching), attaching_before);
+        assert!(h.calls_of("tab.discard").is_empty());
+
+        bring_to_front(&h, &attaching);
+        attach_window(&h, &attaching, 0x100);
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&from(Some(little_engine))),
+            Some(attaching.clone()),
+            "once attached, the front window takes the New Tab"
+        );
+
+        {
+            let mut bridge = h.app.bridge.lock();
+            bridge.windows.remove_left(&h.window);
+            bridge.windows.remove_left(&attaching);
+        }
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&from(Some(little_engine))),
+            None,
+            "with no Main window attached, the offer has nowhere to go"
+        );
+        h.engine_sends("tab.opened", offered("ardiacore:82"));
+        assert_eq!(h.calls_of("tab.discard").len(), 1);
+    }
+
+    #[test]
+    fn a_private_offer_passes_over_an_attaching_incognito_window_and_never_turns_regular() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let private_engine_profile = EngineProfileId::from_raw(900).unwrap();
+        let private = open_window(&h, WindowKind::Incognito, None);
+        let private_engine = attach_window(&h, &private, 0x40);
+        let attaching = open_window(&h, WindowKind::Incognito, None);
+        bring_to_front(&h, &h.window);
+        bring_to_front(&h, &attaching);
+        for window in [&private, &attaching] {
+            let profile = h
+                .app
+                .store()
+                .snapshot()
+                .window(window.as_str())
+                .expect("incognito window")
+                .profile_id
+                .clone();
+            h.app
+                .bridge
+                .lock()
+                .profiles
+                .insert(profile, private_engine_profile);
+        }
+        let offer = ardia_engine::TabOffer {
+            id: "ardiacore:83".into(),
+            url: "chrome://newtab/".into(),
+            foreground: true,
+            profile_id: Some(private_engine_profile),
+            ..Default::default()
+        };
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&offer),
+            Some(private.clone())
+        );
+        assert_eq!(
+            h.app.window_for_offer(&offer),
+            Some((private_engine, private.clone())),
+            "a private link reaches the attached Incognito window too"
+        );
+
+        let regular = ardia_engine::TabOffer {
+            profile_id: None,
+            ..offer.clone()
+        };
+        h.app.bridge.lock().windows.remove_left(&private);
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&offer),
+            None,
+            "a private New Tab never lands in the attached regular window"
+        );
+        assert_eq!(h.app.window_for_offer(&offer), None);
+
+        {
+            let mut bridge = h.app.bridge.lock();
+            bridge.windows.remove_left(&h.window);
+            bridge.windows.insert(private, private_engine);
+        }
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&regular),
+            None,
+            "a regular New Tab never lands in the attached Incognito window"
+        );
+    }
+
+    #[test]
+    fn a_new_tab_offer_stays_with_its_own_profile_while_the_newest_window_attaches() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let work = h
+            .app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("a profile");
+        let work_window = open_window(&h, WindowKind::Main, Some(work.clone()));
+        attach_window(&h, &work_window, 0x40);
+        let attaching = open_window(&h, WindowKind::Main, Some(work.clone()));
+        let work_engine_profile = EngineProfileId::from_raw(901).unwrap();
+        bring_to_front(&h, &attaching);
+        bring_to_front(&h, &h.window);
+        h.app
+            .bridge
+            .lock()
+            .profiles
+            .insert(work, work_engine_profile);
+        let offer = ardia_engine::TabOffer {
+            id: "ardiacore:84".into(),
+            url: "chrome://newtab/".into(),
+            foreground: true,
+            profile_id: Some(work_engine_profile),
+            ..Default::default()
+        };
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&offer),
+            Some(work_window.clone()),
+            "an attached window of the offer's profile wins over another profile's front window"
+        );
+        h.app.bridge.lock().windows.remove_left(&work_window);
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&offer),
+            Some(h.window.clone()),
+            "with none of its own attached, a regular New Tab still opens in a regular window"
+        );
+    }
+
+    #[test]
+    fn a_new_tab_offer_passes_over_a_main_window_that_is_closing() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let closing = open_window(&h, WindowKind::Main, None);
+        let closing_engine = attach_window(&h, &closing, 0x40);
+        bring_to_front(&h, &closing);
+        let offer = ardia_engine::TabOffer {
+            id: "ardiacore:85".into(),
+            url: "chrome://newtab/".into(),
+            foreground: true,
+            ..Default::default()
+        };
+        assert_eq!(h.app.window_for_new_tab_offer(&offer), Some(closing));
+        h.app.engine_window_closing(closing_engine);
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&offer),
+            Some(h.window.clone())
+        );
+        h.app.bridge.lock().windows.remove_left(&h.window);
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&offer),
+            None,
+            "a closing window takes no New Tab even when it is the only one"
+        );
     }
 
     #[test]

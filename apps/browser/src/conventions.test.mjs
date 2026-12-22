@@ -26,13 +26,8 @@ import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPytho
 
 const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
-const GENERATED = new Set([
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js",
-  ".github/pdd-kit/trust-gate.mjs",
-]);
+const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
-const FROZEN_SPECS = new Set(["packages/core/src/suggest.reference.ts"]);
 const LAUNCH_CONFIG = [/^packages\/ardiacore\/ios\/ArdiaLaunchConfig\.\w+$/];
 const MIGRATION_FILE = /(?:^|\/)(?:LegacyMigration\.swift|legacy\.ts|\w*[Mm]igrations?\.(?:ts|swift|mm|m))$/;
 const ENGINE_ENV_READS = {
@@ -531,7 +526,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   }
 
   const lines = lineCount(src);
-  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path)) && !FROZEN_SPECS.has(path);
+  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path));
   const isNative = /\.(?:swift|h|m|mm|cc|mojom|js)$/.test(path) && !ONE_INJECTED_SCRIPT.has(path);
   if ((isJs && lines > SIZE_CAP.js) || (isNative && lines > SIZE_CAP.native)) add("size", path, 1);
   if (isJs) add("native-loops", path, count(code, JS_RESTARTED_LOOP));
@@ -833,7 +828,6 @@ if (ARGS.includes("--expired")) {
 
   for (const path of [
     "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift",
-    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift",
   ]) {
     test(`ResearchProxy listener binds IPv4 loopback without acceptLocalOnly in ${path}`, () => {
       const { code } = scanFile(repoFile(path), "swift");
@@ -1399,6 +1393,13 @@ if (ARGS.includes("--expired")) {
     assert.ok(arm, "scripts/linux/ardia-launch has one case arm that hands flags to the CLI");
     const handed = arm[1].split(" | ").filter((flag) => flag !== "--skill").sort();
     assert.deepEqual(handed, documented);
+  });
+  test("every service image starts from the same pinned Node, so a security update can't miss one", () => {
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "*Dockerfile"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
+    const nodes = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/^FROM\s+(?:--\S+\s+)?(\S*\bnode:\S+)/gim)].map((match) => ({ path, image: match[1] })));
+    assert.ok(nodes.length > 5);
+    const [first] = nodes;
+    assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());

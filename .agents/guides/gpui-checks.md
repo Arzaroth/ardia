@@ -31,9 +31,11 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `list-outside-virtual-list` | error | `uniform_list(` or `ListState::new(` outside `primitives/virtual_list.rs` |
 | `blocking-in-render` | error | file, socket, keychain, channel waits, `block_on`, sleeps in `render`, `render_root` or window-open paths |
 | `full-cover-listener` | error | `absolute().inset_0()` layers with pointer listeners and no active-drag guard (the page-click regression) |
+| `full-cover-any-drag-listener` | error | `absolute().inset_0()` layers that take drops under `.when(cx.has_active_drag(), ...)`: they cover the page during a file drag, so the file never reaches it; gate on `cx.active_drag_value::<T>().is_some()` |
 | `sleep-on-main-thread` | error | `thread::sleep` in render code or in functions that take `&mut App`, `&mut Window` or `&mut Context` |
 | `os-secret-on-main-thread` | error | keychain (`security_framework` passwords, imported or module-qualified, `SecItem*`, `SecKeychain*`), Secret Service, `SecCode*`/`SecTrustEvaluate*` and `xpc_*_sync` calls in render code, `&mut App`/`&mut Window`/`&mut Context` functions, listener and gesture closures or foreground spawns (`cx`, `window`, `app`, a `foreground_executor()` or a local bound to one). Only the body of a closure or async block handed straight to a background spawn (including a local bound to `background_executor()`), a thread or `unblock` is exempt, not arguments evaluated before it starts. The same calls feed `blocking-call`, so render reach follows them too (#11935) |
 | `debug-print` | error | `println!`, `eprintln!`, `dbg!` in app code (command-line mains are listed in the rule) |
+| `http-client-without-redirect-rule` | error | a `reqwest` client built with the default redirects, which allow HTTPS to HTTP: send through `crate::net`, or set `redirect_policy(crate::net::redirects::policy())` |
 | `no-comments` | error | comments in Rust code (AGENTS.md); attributes, `SAFETY:` notes and licence headers stay |
 | `owned-sections-copy` | error | `sections_for(` outside the sidebar model: a deep copy of the sidebar model; draw code takes `shared_sections_for` |
 | `clone-in-render` | warning | cloning a whole entity state or a collection field inside a render body |

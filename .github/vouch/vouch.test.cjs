@@ -1,3 +1,4 @@
+const { requirePackage } = require("../../scripts/lib/packages.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -947,7 +948,7 @@ const REPOSITORY = "ardia-browser/ardia";
 const DEFAULT_PULL_ACTIONS = ["opened", "synchronize", "reopened"];
 
 function pullRequestWorkflows() {
-  const YAML = require("yaml");
+  const YAML = requirePackage("yaml");
   return fs
     .readdirSync(WORKFLOWS_DIR)
     .filter((file) => /\.ya?ml$/.test(file))
@@ -1045,6 +1046,27 @@ test("an unvouched author's fork pull request runs no job in any pull_request wo
         assert.deepEqual(building, [], `${file} runs ${building.join(", ")} for an unvouched fork pull request (${action}, vars ${JSON.stringify(vars.values)})`);
       }
     }
+  }
+});
+
+test("an edited description starts Vouch only where it can change the answer", async () => {
+  const condition = requirePackage("yaml").parse(fs.readFileSync(path.join(WORKFLOWS_DIR, "vouch-check-pr.yml"), "utf8")).jobs.vouch.if;
+  const team = fs.readFileSync(path.join(__dirname, "..", "TEAM.td"), "utf8").split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  assert.deepEqual(JSON.parse(/fromJSON\('(\[[^']*\])'\), github\.event\.pull_request\.user\.login/.exec(condition)[1]).sort(), [...team].sort());
+  const starts = (action, login, { type = "User", labels = [] } = {}) =>
+    jobRuns(condition, { github: { event_name: "pull_request_target", event: { action, label: { name: "land" }, pull_request: { user: { login, type }, labels: labels.map((name) => ({ name })) } } } }, []);
+  for (const login of team) {
+    assert.equal(starts("edited", login), false, login);
+    assert.equal(starts("edited", login, { labels: ["not-a-bug-fix"] }), true, login);
+    for (const action of ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed"]) assert.equal(starts(action, login), true, `${login} ${action}`);
+  }
+  assert.equal(starts("edited", "dependabot[bot]", { type: "Bot" }), false);
+  assert.equal(starts("edited", "stranger"), true);
+  for (const login of [team[0], "dependabot[bot]"]) {
+    const pull = fresh(130, login, { checks: [] });
+    const github = fakeGithub({ pulls: [pull], issues: [BUG], permissions: { [login]: "write" } });
+    await event(github, "edited", pull);
+    assert.deepEqual(ruleWrites(github), [], `${login}'s edits change nothing when Vouch does run`);
   }
 });
 
@@ -1407,6 +1429,23 @@ test("only the newest run of each check counts", () => {
     { key: "Vouch/vouch", name: "vouch", conclusion: null, startedAt: null },
   ]);
   assert.deepEqual(checks, [{ name: "linked-issue", conclusion: "SUCCESS" }, { name: "vouch", conclusion: null }]);
+});
+
+test("a run that started as a draft gives way to the ready one, whichever started last", () => {
+  assert.equal(vouch.DRAFT_RUN, require("../land/gate.cjs").DRAFT_RUN);
+  const check = (workflow, name, conclusion, hour) => ({
+    __typename: "CheckRun", name, status: "COMPLETED", conclusion, startedAt: `2026-12-22T0${hour}:00:00Z`,
+    checkSuite: { app: { slug: "github-actions" }, workflowRun: { event: "pull_request", workflow: { name: workflow } } },
+  });
+  const read = (...nodes) => vouch.rollupChecks({ statusCheckRollup: { contexts: { nodes } } }).map(({ conclusion }) => conclusion);
+  for (const [workflow, name] of [["GPUI", "GPUI test scope"], ["Linux", "identity"], ["Windows", "identity"], ["Mobile core", "Mobile core check scope"]]) {
+    const draft = `${name}${vouch.DRAFT_RUN}`;
+    for (const [draftHour, readyHour] of [[1, 2], [2, 1]]) {
+      assert.deepEqual(read(check(workflow, draft, "FAILURE", draftHour), check(workflow, name, "SUCCESS", readyHour)), ["SUCCESS"], workflow);
+      assert.deepEqual(read(check(workflow, name, "FAILURE", readyHour), check(workflow, draft, "SUCCESS", draftHour)), ["FAILURE"], workflow);
+    }
+    assert.deepEqual(read(check(workflow, draft, "FAILURE", 1)), ["FAILURE"], `${workflow}: a draft's failure counts while it's alone`);
+  }
 });
 
 test("the bug-fix-only status is never a failure: every ruled pull request gets success", () => {

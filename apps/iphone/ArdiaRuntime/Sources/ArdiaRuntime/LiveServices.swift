@@ -10,6 +10,7 @@ import CoreFoundation
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 import WidgetKit
 
 public final class LiveServices {
@@ -26,6 +27,8 @@ public final class LiveServices {
   public let nightShade: NightShadeController
   public let notifications: LiveNotifications
   let rules: LiveContentRuleSource
+  let clearOnExit: ClearOnLeaving
+  public var forgetIndexedTabs: () async -> Bool = { true }
   public private(set) var deck: DeckController?
 
   private weak var model: AppModel?
@@ -64,7 +67,7 @@ public final class LiveServices {
     self.settings = settings
     rules = LiveContentRuleSource(
       runtime: runtime, bundledDirectory: Bundle.main.url(forResource: "ContentRules", withExtension: nil),
-      lists: { [weak settings] in settings?.ruleInputs ?? [] },
+      lists: { [weak settings] in await settings?.prepareRuleInputs() ?? [] },
       exemptHosts: { [weak settings] in settings?.trustedHosts ?? [] })
     onboarding = LiveOnboardingSettings(runtime: runtime, sync: sync, offersDefaultBrowser: offersDefaultBrowser)
     pageMenu = LivePageMenuSource(
@@ -106,6 +109,9 @@ public final class LiveServices {
     notifications = LiveNotifications(model: model, downloads: web.downloads)
     notifications.stateChanged = { [weak settings] state in settings?.notifications = state }
     settings.notifications = notifications.state
+    clearOnExit = ClearOnLeaving(
+      runtime: runtime, model: model, web: web, background: SystemBackgroundWork(),
+      forgetsStoredBrowsing: { await Self.forgetStoredBrowsing(isCurrent: $0) })
     Self.current = self
   }
 
@@ -180,6 +186,7 @@ public final class LiveServices {
     WidgetRefresh.install()
     Task {
       guard await runtime.openedClient() != nil else { return }
+      clearOnExit.coreOpened()
       await settings.start()
       if let model, onboarding.needsOnboarding, !model.shell.isOnboarding {
         model.send(.beginOnboarding)
@@ -250,6 +257,7 @@ public final class LiveServices {
   public func scenePhaseChanged(_ phase: ScenePhase) {
     switch phase {
     case .active:
+      clearOnExit.becameActive()
       model?.ingestOutbox()
       Task { [notifications] in await notifications.refresh() }
       sync.sceneBecameActive()
@@ -260,6 +268,7 @@ public final class LiveServices {
       notifications.dismissPrivatePreview()
       sync.sceneEnteredBackground()
       SyncBackground.schedule()
+      clearOnExit.left()
     default:
       break
     }
@@ -307,6 +316,35 @@ public final class LiveServices {
         self.write(snapshot, kinds: ["RecentTabs"])
       }
     }
+  }
+
+  public static func forgetStoredBrowsing(isCurrent: () -> Bool = { true }) async -> Bool {
+    let services = current
+    guard !Task.isCancelled, isCurrent() else { return false }
+    let pages = await (services?.web ?? .shared).forgetSession()
+    guard !Task.isCancelled, isCurrent() else { return false }
+    services?.nightShade.forgetTones()
+    let icons = await FaviconLoader.shared.forget()
+    await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    guard !Task.isCancelled, isCurrent() else { return false }
+    let widgets = await services?.forgetWidgetTabs() ?? true
+    guard !Task.isCancelled, isCurrent() else { return false }
+    let indexed = await services?.forgetIndexedTabs() ?? true
+    return pages && icons && widgets && indexed
+  }
+
+  private func forgetWidgetTabs() async -> Bool {
+    guard SnapshotStore.shared != nil else { return true }
+    widgetWrite?.cancel()
+    await widgetWrite?.value
+    let stored = await Self.load()
+    var snapshot = widgetSnapshot ?? stored
+    snapshot.recentTabs = []
+    widgetSnapshot = snapshot
+    guard await Self.save(snapshot) else { return false }
+    reloadsAllWidgets = false
+    WidgetCenter.shared.reloadAllTimelines()
+    return true
   }
 
   private func write(_ snapshot: SystemSnapshot, kinds: [String]?) {

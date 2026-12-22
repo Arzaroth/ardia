@@ -4,8 +4,10 @@ import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import YAML from "yaml";
 import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty } from "./select-root-tests.mjs";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const allGlobs = readRootTestGlobs();
 const fullShards = [1, 2, 3, 4];
@@ -102,7 +104,7 @@ test("scoped PRs use one shard for small subsets and two for larger or slow subs
   const files = Array.from({ length: 20 }, (_, i) => `test-${i}.test.mjs`);
   assert.deepEqual(chooseShards({ full: false, files }), [1]);
   assert.deepEqual(chooseShards({ full: false, files: [...files, "extra.test.mjs"] }), [1, 2]);
-  const slow = ["scripts/agent/run.test.mjs", "scripts/agent/guard-git.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui-wayland-input.test.mjs"];
+  const slow = ["scripts/agent/run.test.mjs", "scripts/symbolicate-crash.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui-wayland-input.test.mjs"];
   assert.deepEqual(chooseShards({ full: false, files: slow }), [1, 2]);
   assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/ci/workflow-paths.test.mjs"] }), [1, 2]);
 });
@@ -160,12 +162,11 @@ const CONTRACT_TEST = "scripts/ci/select-root-tests.test.mjs";
 const FIXTURE_NAMES = {
   "engine/engine-key.test.mjs": [".gitignore", "README.md"],
   "packages/ardiacore/tests/engine-match.test.mjs": [".gitignore"],
-  "scripts/agent/guard-git-stack.test.mjs": ["README.md"],
-  "scripts/agent/guard-git.test.mjs": [".gitignore", "README.md"],
   "scripts/agent/run.test.mjs": [".gitignore"],
   "scripts/agent/warm-main.test.mjs": [".gitignore"],
   "scripts/ci/linux-fixture-scope.test.mjs": ["spec/control-socket.md"],
   "scripts/ci/workflow-paths.test.mjs": ["AGENTS.md", "LICENSE", "NOTICE", "deny.toml", "pnpm-lock.yaml", "pnpm-workspace.yaml", "rustfmt.toml", "sgconfig.yml", "tsconfig.base.json", "turbo.json"],
+  "scripts/ci/test-files-run.test.mjs": [".gitignore"],
   "scripts/lib/worktree-deps.test.mjs": [".gitignore", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
   "scripts/release/site-version.test.mjs": ["README.md"],
 };
@@ -265,6 +266,16 @@ test("a pull request that changes a file gpui-invariants scans without naming ru
   }
   gaps.push(...checksGaps(scanned).map((gap) => `${gap} though ${testFile} scans it`));
   assert.deepEqual(gaps, []);
+});
+
+test("a pull request that changes anything the privacy host scan reads runs it", () => {
+  const scan = readFileSync("scripts/privacy-endpoints.test.mjs", "utf8").match(/const SCANNED = \[([\s\S]*?)\];/)[1];
+  const roots = [...scan.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(roots.length > 5);
+  for (const file of ["spec/privacy.md", ...roots.map((root) => (root.endsWith(".json") ? root : `${root}/src/new.rs`))]) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", fullCi: "", allGlobs: readRootTestGlobs(), changedFiles: [file] });
+    assert.ok(full || globs.includes("scripts/privacy-endpoints.test.mjs"), file);
+  }
 });
 
 test("the named-path contract reads literal, relative and folder paths and flags each gap", () => {

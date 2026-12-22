@@ -41,6 +41,8 @@ struct ArdiaApp: App {
       WebSession.shared.skipDataDetection = arguments.contains("-ArdiaSkipDataDetection")
     }
     #endif
+    let icons = PageImageFetcher()
+    FaviconLoader.shared.fetch = { await icons.icon(at: $0) }
     let signer = AppLinkSigner()
     let opened = launch.demo || withoutCore ? nil : CoreBootstrap.runtime(tracing: tracing)
     let core: any CoreServices = opened?.0 ?? (launch.demo ? PreviewCoreServices.demo() : PreviewCoreServices())
@@ -83,6 +85,7 @@ struct ArdiaApp: App {
     integration.summarizePage = { id in await WebSession.shared.existingTab(id)?.summaryForIntent() ?? .notLoaded }
     integration.findOnPage = { id, phrase in await WebSession.shared.find(phrase, inTab: id) }
     if let live {
+      live.forgetIndexedTabs = { await integration.forgetTabs() }
       integration.saveBookmark = { url, title in await live.pageMenu.addBookmark(url: url, title: title) }
       integration.clearHistory = { timeFrame in await live.settings.run(.clearData(ClearChoice(), ClearRange(timeFrame))) }
     }

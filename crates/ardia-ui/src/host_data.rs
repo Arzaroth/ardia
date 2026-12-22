@@ -520,13 +520,7 @@ impl ExtensionInstallView {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SidePanelView {
-    pub extension_id: String,
-    pub title: String,
-    pub icon: Option<Arc<Image>>,
-    pub view: Option<NativeViewHandle>,
-}
+pub use crate::popovers::side_panel::SidePanelView;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CastPanel {
@@ -611,6 +605,10 @@ pub struct ImportBrowser {
 impl ImportBrowser {
     pub fn by_spaces(&self) -> bool {
         self.sidebar != ImportSidebar::None
+    }
+
+    pub fn picks_spaces(&self) -> bool {
+        self.sidebar == ImportSidebar::Zen || (self.by_spaces() && !self.spaces().is_empty())
     }
 
     pub fn spaces(&self) -> Vec<(&ImportBrowserProfile, &ImportSpace)> {

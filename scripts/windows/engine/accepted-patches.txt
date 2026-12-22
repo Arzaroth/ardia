@@ -119,6 +119,7 @@ chromium-ardia-container-partitions.patch
 chromium-adaptive-dark-web-content.patch
 chromium-hidden-document-pip-focus.patch
 chromium-extension-tab-opener.patch
+chromium-user-script-listener-per-profile.patch
 chromium-hidden-window-navigate.patch
 chromium-isolated-world-trusted-events.patch
 chromium-lazy-subframe-input-hook.patch
@@ -132,6 +133,7 @@ chromium-win-hosted-browser-windows.patch
 chromium-win-app-in-browser-process.patch
 chromium-win-install-names.patch
 chromium-win-webui-user-data-dir.patch
+chromium-win-data-dir-picks-profile.patch
 chromium-win-hosted-page-fills-window.patch
 chromium-win-hosted-no-browser-shortcuts.patch
 chromium-win-relaunch-to-app.patch

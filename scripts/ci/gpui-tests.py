@@ -112,6 +112,7 @@ LINUX_HARNESSES = (
     ("gpui_platform", "attached_linux"),
     ("ardia-app", "refusal_dialog_attached"),
     ("ardia-app-host", "fake_engine"),
+    ("ardia-ui", "shots"),
 )
 WINDOWS_ATTACHED = ("gpui_platform", "attached_windows")
 WINDOWS_HARNESSES = (
@@ -178,44 +179,61 @@ LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
 LIBTEST_SINGLETON_WEIGHTS = (
+    ("stateright_adapters::model::pinned_peers", 2000),
+    (CONTROL_WRITE_ORDERINGS, 1420),
     ("race_lab::cold_init::class3_sync_cold_init", 1320),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1150),
     ("tests::top_apps_boundary::a_row_swept_across_balanced_", 1050),
     ("tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms", 1000),
     ("tests::top_apps_boundary::a_row_swept_across_", 1000),
-    ("stateright_adapters::model::pinned_peers", 990),
     ("store::writer_tests::stateright_store::stateright_store", 960),
-    (CONTROL_WRITE_ORDERINGS, 900),
+    ("tests::peek_glass::command_t_on_a_new_tab_page_", 930),
     ("groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks", 870),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 740),
+    ("tests::peek_glass::chip_glass_and_its_shadow_cut_out_", 680),
+    ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 650),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip", 630),
+    ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_settles_from_below", 580),
     ("tests::top_apps_scale::top_apps_keep_their_columns_on_1x_and_3x_displays", 540),
     ("gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation", 520),
     ("adopt::tests::backup_manifest_scan_and_partial_limits_are_enforced", 500),
     ("store::a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost", 500),
+    ("tests::peek_glass::pinned_tiles_on_the_hover_sidebar_", 480),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_", 480),
+    ("tests::top_app_popout::background_tile_in_top_strip", 460),
+    ("tests::top_apps_scale::top_apps_keep_their_columns_at_every_fractional_scale", 450),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar", 440),
+    ("tests::profile_swipe_backdrop::raster_top_strip_light_colour", 410),
     ("stateright_sync", 410),
+    ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 410),
     ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 400),
+    ("tests::motion_check::folds_keep_drawing_when_only_their_own_frame_requests_drive_them", 390),
+    ("shutdown_exit::a_", 350),
+    ("shutdown_exit::stalled_sync_", 350),
+    ("platform::backend::notifications::freedesktop::tests::an_unanswered_", 350),
+    ("drain_store_stuck::", 340),
+    ("hosted_desktop::tests::a_stuck_write_", 340),
+    ("logging::tests::stalled_stderr_", 340),
+    ("tests::sidebar_mouse_buttons::the_side_buttons_slide_the_pages_like_a_swipe", 340),
     ("reduce_scale::a_page_update_and_a_tab_switch_cost_at_scale", 340),
-    ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 320),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_top_strip", 330),
     ("tests::toast_frames::copying_again_keeps_the_shown_toast_", 320),
-    ("shutdown_exit::a_", 300),
-    ("shutdown_exit::stalled_sync_", 300),
-    ("platform::backend::notifications::freedesktop::tests::an_unanswered_", 300),
     ("store::harness::scenarios::migrating_each_legacy_shape_keeps_the_safety_invariants_at_every_crash_point", 300),
     ("model_check::bookmarks::bookmarks", 280),
     ("stateright_adapters::model::bookmark_peers", 260),
+    ("tests::peek_glass::", 260),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_", 250),
     ("tests::top_apps_scale::top_apps_keep_their_columns_", 240),
     ("model_check::panes::mirrors", 240),
     ("stateright_adapters::model::settings_and_tabs_peers", 240),
-    ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 230),
     ("tests::window_forget::a_closed_browser_window_leaves_no_per_window_state_", 230),
+    ("store::migrate::tests::every_recorded_crash_", 230),
     ("fast::tests::layers_oracle::frames_drawn_through_scroll_layers_", 220),
     ("fast::tests::layers_oracle::list_frames_drawn_through_scroll_layers_", 220),
     ("fast::tests::layers_oracle::accessibility_trees_built_through_scroll_layers_", 220),
     ("tests::titlebar_double_click_targets::right_clicking_top_bar_controls_does_not_open_the_window_menu", 200),
     ("action_sequences::any_sequence_of_actions_keeps_the_state_consistent", 200),
+    ("gpu_access::tests::without_a_bundle_the_notice_says_to_reopen_and_times_out", 170),
     ("model_check::profiles::layouts", 170),
     ("model_check::panes::panes", 170),
     ("fast::tests::oracle::incremental_", 150),
@@ -367,12 +385,12 @@ def workspace_manifest_names(workspace=None):
     return {Path(item["manifest_path"]).resolve(): name for name, item in workspace.items()}
 
 
-def cargo_profile_flags(*, focused_macos=False):
+def cargo_profile_flags(*, focused_macos=False, focused=False):
     if os.environ.get("CARGO_PROFILE_TEST_OPT_LEVEL") == "0":
         flags = [
             "--config", "profile.test.package.gpui.opt-level=1",
         ]
-        if focused_macos:
+        if focused or focused_macos:
             for package in ("ardia-state", "ardia-storage", "ardia-sync", "ardia-sync-merge"):
                 flags += ["--config", f"profile.test.package.{package}.opt-level=0"]
         else:
@@ -1049,8 +1067,8 @@ def prune_package_profiles(active, trees, *, linux=False):
         prune_compiler_outputs(tree, active, linux=linux)
 
 
-def cargo_test_command(flags, *options, focused_macos=False):
-    return ["cargo", "test", "--locked", *options, *cargo_profile_flags(focused_macos=focused_macos), *flags]
+def cargo_test_command(flags, *options, focused_macos=False, focused=False):
+    return ["cargo", "test", "--locked", *options, *cargo_profile_flags(focused=focused or focused_macos), *flags]
 
 
 def stream_cargo(command, consume, cancelled):
@@ -1152,9 +1170,12 @@ def build_all_tests(
     cancelled=None,
     package_bins=None,
     focused_macos=False,
+    focused=False,
 ):
     command = [
-        *cargo_test_command(flags, "--no-run", "--message-format=json-render-diagnostics", focused_macos=focused_macos),
+        *cargo_test_command(
+            flags, "--no-run", "--message-format=json-render-diagnostics", focused=focused or focused_macos,
+        ),
         *target_flags,
     ]
     print("+", *(str(part) for part in command[:14]), flush=True)
@@ -1472,6 +1493,24 @@ def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancel
         return code, read_log(log)
 
 
+DID_NOTHING = re.compile(r"^(?:[\w-]+: )?(?:skipped\b|skipping\b|[\w-]+ rendered nothing\b).*$", re.MULTILINE)
+IDLE_HARNESSES = {"framework_load": "#13277"}
+GOLDEN_IMAGES = ("ardia-ui", "shots")
+
+
+def golden_images_env():
+    out = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / "ui-goldens"
+    fonts = REPO / "third_party/gpui/gpui_linux/src/linux/test-fonts.conf"
+    return {"ARDIA_GOLDENS": "check", "ARDIA_GOLDENS_OUT": str(out), "FONTCONFIG_FILE": str(fonts)}
+
+
+def linux_harnesses(packages, *, run_harnesses=False, run_visual=False):
+    return [
+        pair for pair in LINUX_HARNESSES
+        if pair[0] in packages and (run_visual if pair == GOLDEN_IMAGES else run_harnesses)
+    ]
+
+
 def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, capture_output=False, env_extra=None, cancelled=None):
     env = os.environ.copy()
     env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
@@ -1491,6 +1530,11 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     )
     if returncode != 0:
         raise ValueError(f"{label} failed (exit {returncode}):\n{output}")
+    if os.environ.get("CI") and (hint := DID_NOTHING.search(output or "")):
+        issue = IDLE_HARNESSES.get(exe.name.split("-")[0].removesuffix(".exe"))
+        if issue is None:
+            raise ValueError(f"{label} passed without testing anything: {hint.group(0)}")
+        print(f"::warning::{label} tested nothing ({issue}): {hint.group(0)}", flush=True)
     return f"+ {' '.join(command)}\n{output}" if capture_output else ""
 
 
@@ -2101,14 +2145,14 @@ def package_has_doctests(package, root=REPO):
     return False
 
 
-def run_doctests(pkg_flags, packages, *, root=REPO):
+def run_doctests(pkg_flags, packages, *, root=REPO, focused=False):
     selected = {pkg for pkg in packages if package_has_doctests(pkg, root)}
     if not selected:
         return 0, 0
     built = {pkg_flags[i + 1] for i, arg in enumerate(pkg_flags) if arg == "-p"}
     if not selected <= built:
         raise ValueError(f"doctest packages missing from the library build: {sorted(selected - built)}")
-    command = [*cargo_test_command(pkg_flags, "--no-fail-fast"), "--doc"]
+    command = [*cargo_test_command(pkg_flags, "--no-fail-fast", focused=focused), "--doc"]
     if selected == built:
         doc_log = capture(command, show=True)
     else:
@@ -2170,6 +2214,8 @@ def run_lanes(lanes, *, beside=None, reserved=0):
 
 
 def harness_job(executables, pair, **options):
+    if pair == GOLDEN_IMAGES:
+        options["env_extra"] = {**golden_images_env(), **(options.get("env_extra") or {})}
     return lambda: run_harness_binary(*executables[pair], capture_output=True, **options)
 
 
@@ -2611,13 +2657,14 @@ def linux_build_harnesses(packages, harnesses, unify_packages):
     return [pair for pair in LINUX_HARNESSES if pair[0] in scope]
 
 
-def pack_with_doctests(pack, files, archive, base, flags, packages, root):
+def pack_with_doctests(pack, files, archive, base, flags, packages, root, *, focused=False):
     if not packages:
         print(pack(files, archive, base), end="", flush=True)
         return 0, 0
+    kwargs = {"focused": True} if focused else {}
     with ThreadPoolExecutor(max_workers=1) as pool:
         packed = pool.submit(pack, files, archive, base)
-        counts = run_doctests(flags, packages, root=root)
+        counts = run_doctests(flags, packages, root=root, **kwargs)
         print(packed.result(), end="", flush=True)
         return counts
 
@@ -2627,11 +2674,12 @@ def build_linux_tests(
     out_dir,
     *,
     run_harnesses=False,
+    run_visual=False,
     root=REPO,
     unify_packages=None,
     prune_stale=False,
 ):
-    harnesses = [pair for pair in LINUX_HARNESSES if run_harnesses and pair[0] in packages]
+    harnesses = linux_harnesses(packages, run_harnesses=run_harnesses, run_visual=run_visual)
     allowed = set(packages)
     build_harnesses = linux_build_harnesses(packages, harnesses, unify_packages)
     pkg_flags = package_flags(allowed | set(unify_packages or ()), build_harnesses)
@@ -2707,6 +2755,7 @@ def run_linux(
     output,
     *,
     run_harnesses=False,
+    run_visual=False,
     shard=(1, 1),
     unify_packages=None,
     prune_stale=False,
@@ -2714,7 +2763,7 @@ def run_linux(
 ):
     index, count = shard
     first, last = index == 1, index == count
-    harnesses = [pair for pair in LINUX_HARNESSES if run_harnesses and pair[0] in packages]
+    harnesses = linux_harnesses(packages, run_harnesses=run_harnesses, run_visual=run_visual)
     partition = f"count:{index}/{count}" if count > 1 else None
     if archive is not None:
         executables, standard, counted = load_linux_tests(archive, packages, harnesses)
@@ -3076,7 +3125,8 @@ def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), porta
         if not targets or "--lib" in targets:
             library_packages.update(batch)
         built, entries = build_all_tests(
-            flags, list(cargo_harnesses.values()), target_flags=targets, manifest_names=manifest_names, **options,
+            flags, list(cargo_harnesses.values()), target_flags=targets, manifest_names=manifest_names,
+            focused=not portable_packages, **options,
         )
         for pair, cargo_pair in cargo_harnesses.items():
             exe, folder = built[cargo_pair]
@@ -3160,7 +3210,10 @@ def build_windows_tests(
     files = runtime_files(runtime | {exe for exe, _ in executables.values()} | {entry[3] for entry in standard})
     out_dir.mkdir(parents=True, exist_ok=True)
     archive = out_dir / WINDOWS_TESTS_ARCHIVE
-    doctests = pack_with_doctests(pack_windows_tests, files, archive, root, pkg_flags, doc_packages, root)
+    doctests = pack_with_doctests(
+        pack_windows_tests, files, archive, root, pkg_flags, doc_packages, root,
+        focused=focused and not portable_packages,
+    )
     if prune_stale:
         active.update(path for path in files if path.suffix == ".exe")
         focused_packages = set(runtime_pkgs) if focused else set()
@@ -3277,7 +3330,11 @@ def run_windows(packages, output, *, run_harnesses=False, shard=(1, 1), archive=
         else:
             pkg_flags = package_flags(packages, harnesses)
             executables, standard = build_all_tests(pkg_flags, harnesses)
-        doctests = lambda: run_doctests(pkg_flags, doc_packages)
+        doctests = (
+            (lambda: run_doctests(pkg_flags, doc_packages, focused=True))
+            if focused and not portable_packages
+            else (lambda: run_doctests(pkg_flags, doc_packages))
+        )
     else:
         executables, standard, counted = load_windows_tests(
             archive, packages, harnesses, require_doctests=bool(doc_packages), portable_packages=portable_packages,
@@ -3621,6 +3678,18 @@ class MacosTests:
         return jobs
 
 
+def macos_prune_packages(packages, targets, *, all_tests=False):
+    if all_tests:
+        return set(packages)
+    target_set = set(targets)
+    prunable = set(packages)
+    if "ardia-ui" in prunable and not all(("ardia-ui", name) in target_set for name in MACOS_HARNESSES["ardia-ui"]):
+        prunable.discard("ardia-ui")
+    if "gpui_platform" in prunable and not MACOS_ATTACHED_HARNESSES.issubset(target_set):
+        prunable.discard("gpui_platform")
+    return prunable
+
+
 def run_macos(packages, output, *, run_visual=False, run_attached=False, all_tests=False, focused_only=False, **options):
     if all_tests and focused_only:
         raise ValueError("macos: --all-tests and --focused-only cannot both be set")
@@ -3732,7 +3801,9 @@ def run_macos_tests(
                         raise
 
     if prune_stale:
-        prune_stale_artifacts(active, focused_packages=set(packages) if all_tests else set(), test_cache=True)
+        prune_stale_artifacts(
+            active, focused_packages=macos_prune_packages(packages, targets, all_tests=all_tests), test_cache=True,
+        )
         try:
             prune_compiler_outputs(target_root() / "debug", test_artifacts=active, macos=True)
         except OSError as error:
@@ -3825,6 +3896,7 @@ def main():
     linux_cmd.add_argument("report", type=Path)
     linux_cmd.add_argument("--crates", required=True)
     linux_cmd.add_argument("--harnesses", action="store_true")
+    linux_cmd.add_argument("--visual", action="store_true")
     linux_cmd.add_argument("--shard", type=parse_shard, default=(1, 1))
     linux_cmd.add_argument("--unify-crates", default="")
     linux_cmd.add_argument("--prune-stale-executables", action="store_true")
@@ -3834,6 +3906,7 @@ def main():
     linux_build_cmd.add_argument("out_dir", type=Path)
     linux_build_cmd.add_argument("--crates", required=True)
     linux_build_cmd.add_argument("--harnesses", action="store_true")
+    linux_build_cmd.add_argument("--visual", action="store_true")
     linux_build_cmd.add_argument("--unify-crates", default="")
     linux_build_cmd.add_argument("--prune-stale-executables", action="store_true")
 
@@ -3904,6 +3977,7 @@ def dispatch(args):
             [c for c in args.crates.split(",") if c],
             args.report.resolve(),
             run_harnesses=args.harnesses,
+            run_visual=args.visual,
             shard=args.shard,
             unify_packages=[c for c in args.unify_crates.split(",") if c] or None,
             prune_stale=args.prune_stale_executables,
@@ -3914,6 +3988,7 @@ def dispatch(args):
             [c for c in args.crates.split(",") if c],
             args.out_dir.resolve(),
             run_harnesses=args.harnesses,
+            run_visual=args.visual,
             unify_packages=[c for c in args.unify_crates.split(",") if c] or None,
             prune_stale=args.prune_stale_executables,
         )

@@ -20,13 +20,8 @@ const HEAVY_SECONDS = {
   "scripts/linux/smoke-gpui-wayland.test.mjs": 40,
   "scripts/ci/workflow-paths.test.mjs": 33,
   "scripts/release/appcast.test.mjs": 33,
-  "scripts/agent/guard-git.test.mjs": 32,
   "scripts/linux/smoke-gpui.test.mjs": 30,
-  "scripts/agent/guard-git-ci.test.mjs": 24,
   "scripts/agent/locked.test.mjs": 21,
-  "scripts/agent/guard-git-stack.test.mjs": 20,
-  "scripts/agent/guard-git-checks.test.mjs": 19,
-  "scripts/agent/guard-git-stack-rebase.test.mjs": 16,
   "engine/engine-key.test.mjs": 16,
   "scripts/ci/workflow-embeds.test.mjs": 13,
   "scripts/ci/linux-fixture-scope.test.mjs": 13,
@@ -35,10 +30,11 @@ const HEAVY_SECONDS = {
   "scripts/linux/drm-check.test.mjs": 12,
   "scripts/gpui-checks.test.mjs": 12,
   "scripts/agent/warm-main.test.mjs": 11,
-  "scripts/agent/guard-git-main.test.mjs": 11,
   "scripts/gpui-invariants.test.mjs": 11,
   "scripts/benchmarks/desktop/processes.test.mjs": 10,
+  "scripts/gpui-checks-touched.test.mjs": 15,
   "scripts/agent/deadline.test.mjs": 10,
+  "scripts/agent/guard-git.test.mjs": 10,
   "packages/ardiacore/tests/mac-crash-guards-wiring.test.mjs": 10,
   "scripts/release/smoke-harness.test.mjs": 9,
   "scripts/build-gpui-macos-engine-fallback.test.mjs": 9,
@@ -86,6 +82,7 @@ const CARGO_PATH_CONSUMERS = new Set([
   "scripts/linux/update-verify.sh",
 ]);
 const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift))$/s;
+const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
 const MOBILE_OR_CLI_PATTERN = /^apps\/(?:phone|android|iphone|cli)\//;
@@ -126,6 +123,7 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     }
     if (pipefailLintScans(file)) selected.add("scripts/lint-pipefail-readers.test.mjs");
     if (GPUI_INVARIANTS_SCAN_PATTERN.test(file)) selected.add("scripts/gpui-invariants.test.mjs");
+    if (PRIVACY_SCAN_PATTERN.test(file)) selected.add("scripts/privacy-endpoints.test.mjs");
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
