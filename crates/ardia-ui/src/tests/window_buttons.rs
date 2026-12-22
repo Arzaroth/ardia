@@ -5,6 +5,7 @@ use ardia_state::{Action, DownloadId, ProfilePatch};
 use ardia_theme::ProfileColor;
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
 
+use super::strip_peek_downloads::finished_download;
 use super::support::{AnyWindow, Browser, OpenWindow};
 use crate::UiHost;
 use crate::window::caption_buttons::{corner_in_strip, draw_as};
@@ -2517,4 +2518,126 @@ fn hidden_top_strip_peek_starts_the_tabs_after_the_buttons_it_draws(cx: &mut Tes
         );
         motion_clock::run_freely();
     }
+}
+
+#[gpui::test]
+fn nothing_in_the_top_strip_sits_under_the_window_buttons(cx: &mut TestAppContext) {
+    use crate::sidebar::motion_clock;
+    use gpui::WindowButton as B;
+    let desktops: [(Platform, Option<ButtonSides>); 5] = [
+        (Platform::Windows, None),
+        (Platform::Linux, None),
+        (
+            Platform::Linux,
+            Some((&[], &[B::Minimize, B::Maximize, B::Close])),
+        ),
+        (
+            Platform::Linux,
+            Some((&[B::Close, B::Minimize, B::Maximize], &[])),
+        ),
+        (
+            Platform::Linux,
+            Some((&[B::Close], &[B::Minimize, B::Maximize])),
+        ),
+    ];
+    let mut overlaps = Vec::new();
+    let mut measured = 0;
+    for (platform, desktop) in desktops {
+        let _drawn = super::support::DrawnPlatform::on(cx, platform);
+        let _desktop = desktop.map(|(left, right)| DesktopLayout::of(left, right));
+        let browser = Browser::open(cx);
+        for index in 0..24 {
+            browser.new_tab(cx, &format!("https://example.com/{index}"));
+        }
+        set(&browser, cx, "tabLayout", "top");
+        browser.upsert_download(cx, finished_download());
+        let tabs: Vec<&'static str> = browser.view(cx, |view| {
+            view.state.windows[0]
+                .tab_ids
+                .iter()
+                .map(|id| &*Box::leak(format!("strip-tab:{id}").into_boxed_str()))
+                .collect()
+        });
+        motion_clock::step_by_hand();
+        for hidden in [false, true] {
+            browser.update(cx, |view, window, cx| {
+                if hidden {
+                    view.handle(crate::msg::Msg::command("toggleSidebar"), window, cx);
+                    view.snap_dock(0.0);
+                }
+            });
+            for compact in [false, true] {
+                for scale in [1.0, 1.5] {
+                    browser.patch(
+                        cx,
+                        SettingsPatch::new()
+                            .set("compactToolbar", compact)
+                            .set("interfaceScale", scale),
+                    );
+                    for width in [560.0, 1200.0] {
+                        browser.visual(cx).simulate_resize(gpui::size(
+                            gpui::px(width * scale as f32),
+                            gpui::px(700.0 * scale as f32),
+                        ));
+                        crate::sidebar::tab_strip::reset_peek(&browser.window);
+                        if hidden {
+                            crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+                                peek.out = true;
+                                peek.from = 0.0;
+                                peek.leave_at = None;
+                                peek.moved_at = Some(motion_clock::now());
+                            });
+                        }
+                        motion_clock::advance(std::time::Duration::from_millis(400));
+                        browser.land_downloads(cx);
+                        browser.redraw(cx);
+                        let case = format!(
+                            "{platform:?} {desktop:?} hidden={hidden} compact={compact} scale={scale} width={width}"
+                        );
+                        let clip = browser.drawn(cx, "tab-strip-clip");
+                        let buttons: Vec<(&str, Bounds<Pixels>)> = CAPTIONS
+                            .into_iter()
+                            .chain(["app-menu"])
+                            .filter_map(|name| {
+                                browser.bounds(cx, name).map(|bounds| (name, bounds))
+                            })
+                            .collect();
+                        assert!(!buttons.is_empty(), "{case}: window buttons are drawn");
+                        let mut items: Vec<(&str, Bounds<Pixels>)> = tabs
+                            .iter()
+                            .filter_map(|name| {
+                                browser
+                                    .bounds(cx, name)
+                                    .map(|bounds| (*name, bounds.intersect(&clip)))
+                            })
+                            .collect();
+                        assert!(!items.is_empty(), "{case}: tabs are drawn");
+                        for name in ["strip-new-tab", "tab-strip-controls", "downloads-button"] {
+                            if let Some(bounds) = browser.bounds(cx, name) {
+                                items.push((name, bounds));
+                            }
+                        }
+                        measured += 1;
+                        for (name, item) in &items {
+                            for (button, bounds) in &buttons {
+                                if overlap(*item, *bounds) {
+                                    overlaps.push(format!(
+                                        "{case}: {name} {item:?} under {button} {bounds:?}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        motion_clock::run_freely();
+    }
+    assert_eq!(measured, 80);
+    assert!(
+        overlaps.is_empty(),
+        "{} overlaps:\n{}",
+        overlaps.len(),
+        overlaps.join("\n")
+    );
 }

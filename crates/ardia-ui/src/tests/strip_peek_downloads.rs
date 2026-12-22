@@ -8,7 +8,7 @@ use crate::mock::HostCall;
 use crate::sidebar::motion_clock;
 use crate::sidebar::tab_strip::{PEEK_CLOSE_DEBOUNCE, PEEK_IN, with_peek};
 
-fn finished_download() -> ardia_state::downloads::Download {
+pub(super) fn finished_download() -> ardia_state::downloads::Download {
     ardia_state::downloads::Download {
         id: ardia_state::DownloadId::new("sample-1"),
         url: "https://files.example/sample.pdf".into(),
