@@ -122,7 +122,10 @@ fn a_one_time_answer_shows_only_when_the_engine_offers_it(cx: &mut TestAppContex
 fn the_three_answers_stay_inside_the_prompt(cx: &mut TestAppContext) {
     for language in ["en", "zh-Hans"] {
         let (browser, tab) = web_browser(cx);
-        browser.set(cx, "language", language);
+        browser.patch(
+            cx,
+            ardia_state::settings::SettingsPatch::new().set("language", language),
+        );
         browser.host.set_site_page(
             tab,
             Some(SitePage {
