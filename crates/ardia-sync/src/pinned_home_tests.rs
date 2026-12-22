@@ -88,3 +88,77 @@ fn a_parked_pin_with_a_blank_home_takes_the_synced_one() {
     homes(&m).apply(&visible, &changed, &records);
     assert_eq!(parked_home(&m, "blank").as_deref(), Some(MAIL));
 }
+
+fn record(home: &str) -> SyncRecord {
+    SyncRecord {
+        h: "0000000000002-0000-other".into(),
+        v: json!(home),
+        o: ("other".into(), 2),
+    }
+}
+
+#[test]
+fn a_home_that_is_no_web_page_waits_and_changes_nothing_here_or_elsewhere() {
+    let key = format!("{PIN_HOME}mail");
+    for before in [None, Some(MAIL)] {
+        for refused in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///tmp/a.html",
+            "chrome://settings",
+            "ardia://settings",
+        ] {
+            let m = mac("refused-home");
+            park(
+                &m,
+                json!([{"id": "mail", "groupId": "g", "profileId": "default", "url": MAIL, "pinnedUrl": MAIL}]),
+            );
+            let mut scope = ScopeState::default();
+            if let Some(before) = before {
+                scope.base.insert(key.clone(), json!(before).to_string());
+            }
+            scope.records.insert(key.clone(), record(refused));
+            let held = || false;
+            let records = ApplyRecords::new(&scope, 2, 0, true, &held);
+            let visible: IndexMap<String, Value> =
+                [(key.clone(), json!(refused))].into_iter().collect();
+            let changed: IndexSet<String> = [key.clone()].into_iter().collect();
+            assert!(homes(&m).apply(&visible, &changed, &records));
+            assert_eq!(parked_home(&m, "mail").as_deref(), Some(MAIL), "{refused}");
+            assert!(records.deferred_keys().contains(&key), "{refused} waits");
+            let extraction = homes(&m).extract(&ExtractContext::new(&scope, 3)).unwrap();
+            assert_eq!(
+                extraction.values.get(&key),
+                before.map(|home| json!(home)).as_ref(),
+                "{refused}: nothing new is sent out"
+            );
+        }
+    }
+}
+
+#[test]
+fn web_homes_and_the_new_tab_page_still_sync() {
+    let key = format!("{PIN_HOME}mail");
+    for (offered, shown) in [
+        ("https://b.example/", "https://b.example/"),
+        ("HTTP://b.example/", "HTTP://b.example/"),
+        ("chrome://newtab/", ardia_state::tabs::NEW_TAB_ADDRESS),
+    ] {
+        let m = mac("web-home");
+        park(
+            &m,
+            json!([{"id": "mail", "groupId": "g", "profileId": "default", "url": MAIL, "pinnedUrl": MAIL}]),
+        );
+        let mut scope = ScopeState::default();
+        scope.base.insert(key.clone(), json!(MAIL).to_string());
+        scope.records.insert(key.clone(), record(offered));
+        let held = || false;
+        let records = ApplyRecords::new(&scope, 2, 0, true, &held);
+        let visible: IndexMap<String, Value> =
+            [(key.clone(), json!(offered))].into_iter().collect();
+        let changed: IndexSet<String> = [key.clone()].into_iter().collect();
+        assert!(homes(&m).apply(&visible, &changed, &records));
+        assert_eq!(parked_home(&m, "mail").as_deref(), Some(shown));
+        assert!(records.deferred_keys().is_empty());
+    }
+}

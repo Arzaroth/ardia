@@ -16,8 +16,8 @@ use super::area::{self, BlockKey};
 use super::{
     FOLDER_NAME, GROUP_LOOK, NO_BOX, PIN_GROUP, PIN_HOME, PIN_LETTERS, PIN_NEST_GROUP, PIN_ORDER,
     PIN_ROW, PIN_TAB, ROW, TILE, TILE_FOLDER, anchor_in, choice_still_out, choices, home_window,
-    is_row, legacy_color, looked_color, main_windows, order_choice_key, pinned_members,
-    settle_choices, synced_folder_id, synced_home, synced_name, unpinned_remotely,
+    is_row, legacy_color, looked_color, main_windows, offered_home, order_choice_key,
+    pinned_members, settle_choices, synced_folder_id, synced_home, synced_name, unpinned_remotely,
     windows_home_first,
 };
 use crate::adapters::CycleContext;
@@ -861,6 +861,7 @@ impl Adapter for HomesAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
+        super::homes::keep_refused_waiting(visible, changed, records);
         let incoming: HashMap<&str, String> = changed
             .iter()
             .filter_map(|k| synced_home(visible.get(k)).map(|h| (key_of(PIN_HOME, k), h)))
@@ -873,7 +874,7 @@ impl Adapter for HomesAdapter {
             if Some(home.as_str()) == current {
                 return None;
             }
-            let synced = synced_home(records.base(&format!("{PIN_HOME}{key}")).as_ref());
+            let synced = offered_home(records.base(&format!("{PIN_HOME}{key}")).as_ref());
             (records.rebasing
                 || current.is_none_or(is_blank_address)
                 || synced.is_none()

@@ -1,4 +1,23 @@
+use ardia_state::sync_engine::scope::ApplyRecords;
+use ardia_state::sync_engine::{IndexMap, IndexSet};
 use ardia_state::tabs::pin_address;
+use serde_json::Value;
+
+pub(super) fn is_syncable(home: &str) -> bool {
+    ardia_sync_protocol::tabs::is_web_url(home) || home == ardia_state::tabs::NEW_TAB_ADDRESS
+}
+
+pub(super) fn keep_refused_waiting(
+    visible: &IndexMap<String, Value>,
+    changed: &IndexSet<String>,
+    records: &ApplyRecords,
+) {
+    for key in changed {
+        if super::offered_home(visible.get(key)).is_some_and(|home| !is_syncable(&home)) {
+            records.defer(key);
+        }
+    }
+}
 
 pub(super) fn member_home(
     kept: Option<&str>,
