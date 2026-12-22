@@ -76,7 +76,12 @@ point, so it still gets every one.
  #include "build/build_config.h"
  #include "cc/animation/animation_host.h"
  #include "cc/animation/animation_timeline.h"
-@@ -117,13 +119,16 @@
+@@ -113,17 +115,21 @@
+ #include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
+ #include "third_party/blink/renderer/platform/graphics/touch_action.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
  #include "third_party/blink/renderer/platform/instrumentation/resource_coordinator/document_resource_coordinator.h"
  #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -93,7 +98,7 @@ point, so it still gets every one.
  #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
  #include "third_party/blink/renderer/platform/wtf/text/string_concatenate.h"
  #include "ui/gfx/geometry/rect.h"
-@@ -480,6 +485,51 @@
+@@ -480,6 +486,51 @@
               log_level, url);
  }
  
@@ -145,7 +150,7 @@ point, so it still gets every one.
  void ChromeClientImpl::AddMessageToConsole(LocalFrame* local_frame,
                                             mojom::ConsoleMessageSource source,
                                             mojom::ConsoleMessageLevel level,
-@@ -488,9 +538,8 @@
+@@ -488,9 +539,8 @@
                                             const String& source_id,
                                             const String& stack_trace) {
    if (!message.IsNull()) {
