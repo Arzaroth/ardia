@@ -57,6 +57,13 @@ fn take(browser: &Browser, cx: &mut TestAppContext, tabs: &[TabId; 2], step: Ste
     }
 }
 
+fn popover_open(browser: &Browser) -> bool {
+    browser
+        .state()
+        .window(browser.window.as_str())
+        .is_some_and(|window| window.chrome.popover.is_some())
+}
+
 fn undo(browser: &Browser, cx: &mut TestAppContext, path: &[Step]) {
     if path.contains(&Step::LeaveWindow) {
         activate(cx, browser.handle.into());
@@ -67,7 +74,16 @@ fn undo(browser: &Browser, cx: &mut TestAppContext, path: &[Step]) {
     if menu == Some(&Step::Menu) {
         send(browser, cx, Msg::Menu(None));
     }
-    frames(browser, cx, 3);
+    if popover_open(browser) {
+        frames(browser, cx, 1);
+        let before = browser.host.page_focus_asks().len();
+        frames(browser, cx, 3);
+        assert_eq!(
+            browser.host.page_focus_asks().len(),
+            before,
+            "an open popover keeps the keyboard: {path:?}"
+        );
+    }
     browser.set_popover(cx, None);
     frames(browser, cx, 6);
 }
@@ -136,4 +152,29 @@ fn a_page_switched_to_under_a_popover_waits_for_it_to_close(cx: &mut TestAppCont
         vec![first],
         "closing it hands the page the keyboard once"
     );
+}
+
+#[gpui::test]
+fn a_popover_opened_again_right_away_still_owes_the_page_the_keyboard(cx: &mut TestAppContext) {
+    for between in 0..4 {
+        let browser = Browser::open_with(cx, |host| host.enable_viewless_page_slots());
+        activate(cx, browser.handle.into());
+        let first = browser.new_tab(cx, "https://first.example/");
+        browser.new_tab(cx, "https://second.example/");
+        frames(&browser, cx, 4);
+        browser.set_popover(cx, Some(Popover::Downloads));
+        browser.activate_tab(cx, &first);
+        frames(&browser, cx, 6);
+        browser.set_popover(cx, None);
+        frames(&browser, cx, between);
+        browser.set_popover(cx, Some(Popover::Downloads));
+        frames(&browser, cx, 6);
+        browser.set_popover(cx, None);
+        frames(&browser, cx, 6);
+        assert_eq!(
+            browser.host.page_focus_asks().last(),
+            Some(&first),
+            "{between} frames in between"
+        );
+    }
 }

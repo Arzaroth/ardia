@@ -1,7 +1,7 @@
 use ardia_state::TabId;
 use gpui::{Context, Window};
 
-use super::BrowserWindowView;
+use super::{BrowserWindowView, FocusRestore};
 
 #[derive(Default)]
 pub(super) struct OwedPageFocus(Option<TabId>);
@@ -46,7 +46,7 @@ impl BrowserWindowView {
             };
             let shown = view.page_focus_target().is_some_and(|page| page.id == tab);
             if shown && view.page_keeps_keys_after_commit(&tab, window, cx) {
-                view.focus_committed_page(tab, window, cx);
+                view.focus_engine_page(tab, FocusRestore::None, window, cx);
             } else if shown {
                 view.owe_page_focus(&tab);
             }
