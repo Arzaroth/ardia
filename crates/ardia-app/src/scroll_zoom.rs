@@ -322,7 +322,7 @@ pub fn engine_zoom_shows_bubble(state: &ardia_state::BrowserState, tab: &TabId) 
 }
 
 pub(crate) fn note_engine_user_zoom(me: &AppCoordinator, tab: TabId) {
-    if !engine_zoom_shows_bubble(&me.store().snapshot(), &tab) {
+    if !engine_zoom_shows_bubble(&me.shown_state(), &tab) {
         return;
     }
     if let Ok(mut queue) = user_zooms().lock() {

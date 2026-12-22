@@ -120,6 +120,7 @@
     "crates/ardia-app/src/menu_bridge/macos/mod.rs": ["menu_bookmarks", "menu_context", "menu_extensions"],
     "crates/ardia-app/src/menu_marks.rs": ["menu_marks"],
     "crates/ardia-app/src/reconcile.rs": ["open_new_windows", "primary_browser_window"],
+    "crates/ardia-app/src/scroll_zoom.rs": ["engine_zoom_shows_bubble"],
     "crates/ardia-app/src/shell/menu.rs": ["menu_sync_key"],
     "crates/ardia-app/src/tab_lifecycle.rs": ["recent_tabs_to_reload"]
   }
