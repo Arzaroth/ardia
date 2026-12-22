@@ -48,6 +48,34 @@ impl CommandPanel {
         cx: &mut gpui::App,
     ) -> Outcome {
         let ctrl = kind == SubmitKind::Alternate && !crate::platform::current(cx).is_mac();
+        let waits = PanelKey::Enter {
+            meta: false,
+            alt: false,
+            shift: false,
+            ctrl,
+        };
+        if ctrl && self.queue_key(waits) {
+            return Outcome::Stay;
+        }
         self.enter(false, false, false, ctrl, engine, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn ctrl_enter_waits_its_turn_while_suggestions_load(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::platform::set(Platform::Linux, cx);
+            let engines = ardia_state::omnibox::engines::built_in_engines();
+            let mut panel = CommandPanel::new(cx);
+            panel.typed = "apple".into();
+            panel.defer_rows();
+            let outcome = panel.submit_in_place(SubmitKind::Alternate, &engines[0], cx);
+            assert!(matches!(outcome, Outcome::Stay), "{outcome:?}");
+            assert_eq!(panel.queued_keys(), 1);
+        });
     }
 }
