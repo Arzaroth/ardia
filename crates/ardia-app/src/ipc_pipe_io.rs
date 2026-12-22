@@ -4,9 +4,11 @@ use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::null;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use crate::control_events::stall::{STALL_CHECK, Stall};
+use crate::coordinator::AppCoordinator;
 use parking_lot::{Condvar, Mutex};
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_PIPE_CONNECTED_STATE, FILE_PIPE_LOCAL_INFORMATION, FilePipeLocalInformation,
@@ -188,6 +190,14 @@ impl Pipe {
         &self,
         start: impl FnOnce(*mut OVERLAPPED, *mut u32) -> i32,
     ) -> io::Result<usize> {
+        self.run_until_stalled(start, None)
+    }
+
+    fn run_until_stalled(
+        &self,
+        start: impl FnOnce(*mut OVERLAPPED, *mut u32) -> i32,
+        stall: Option<&Stall>,
+    ) -> io::Result<usize> {
         let mut event = PooledEvent::acquire()?;
         let overlapped = UnsafeCell::new(OVERLAPPED {
             hEvent: event.as_raw_handle(),
@@ -217,19 +227,26 @@ impl Pipe {
             state.deadline
         };
         let _pending = PendingIo(&self.0);
-        let timeout = deadline.map_or(INFINITE, |deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u128::from(INFINITE - 1)) as u32
-        });
         let handle = self.as_raw_handle();
-        if unsafe { GetOverlappedResultEx(handle, overlapped_ptr, &mut transferred, timeout, 0) }
-            != 0
-        {
-            return Ok(transferred as usize);
-        }
-        let problem = io::Error::last_os_error();
+        let problem = loop {
+            let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            let check = stall.map(|_| STALL_CHECK);
+            let wait = left.into_iter().chain(check).min();
+            let wait = wait.map_or(INFINITE, |wait| {
+                wait.as_millis().min(u128::from(INFINITE - 1)) as u32
+            });
+            if unsafe { GetOverlappedResultEx(handle, overlapped_ptr, &mut transferred, wait, 0) }
+                != 0
+            {
+                return Ok(transferred as usize);
+            }
+            let problem = io::Error::last_os_error();
+            let keep_waiting = left.is_none_or(|left| !left.is_zero())
+                && stall.is_some_and(|stall| !stall.given_up());
+            if !(keep_waiting && waited_out(&problem)) {
+                break problem;
+            }
+        };
         let completed = unsafe {
             CancelIoEx(handle, overlapped_ptr);
             GetOverlappedResult(handle, overlapped_ptr, &mut transferred, 1) != 0
@@ -250,14 +267,17 @@ impl Pipe {
     }
 }
 
+fn waited_out(problem: &io::Error) -> bool {
+    problem
+        .raw_os_error()
+        .is_some_and(|code| code == WAIT_TIMEOUT as i32 || code == ERROR_IO_INCOMPLETE as i32)
+}
+
 fn finish_after_cancel(problem: io::Error, completed: Option<u32>) -> io::Result<usize> {
     if let Some(transferred) = completed {
         return Ok(transferred as usize);
     }
-    if problem
-        .raw_os_error()
-        .is_some_and(|code| code == WAIT_TIMEOUT as i32 || code == ERROR_IO_INCOMPLETE as i32)
-    {
+    if waited_out(&problem) {
         Err(io::ErrorKind::TimedOut.into())
     } else {
         Err(problem)
@@ -295,10 +315,25 @@ impl Read for Pipe {
     }
 }
 
-impl Write for Pipe {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+impl Pipe {
+    pub(super) fn patient(&self, coordinator: &Weak<AppCoordinator>) -> PatientWriter {
+        PatientWriter {
+            pipe: self.clone(),
+            stall: Stall::of(coordinator),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn patient_by(&self, clock: crate::clock::Clock) -> PatientWriter {
+        PatientWriter {
+            pipe: self.clone(),
+            stall: Stall::new(clock),
+        }
+    }
+
+    fn write_until_stalled(&self, bytes: &[u8], stall: Option<&Stall>) -> io::Result<usize> {
         let length = bytes.len().min(u32::MAX as usize) as u32;
-        self.run(|overlapped, transferred| unsafe {
+        let start = |overlapped, transferred| unsafe {
             WriteFile(
                 self.as_raw_handle(),
                 bytes.as_ptr(),
@@ -306,7 +341,37 @@ impl Write for Pipe {
                 transferred,
                 overlapped,
             )
-        })
+        };
+        self.run_until_stalled(start, stall)
+    }
+}
+
+pub(super) struct PatientWriter {
+    pipe: Pipe,
+    stall: Stall,
+}
+
+impl Write for PatientWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stall.waiting();
+        let piece = &bytes[..bytes.len().min(super::PIPE_BUFFER as usize)];
+        let wrote = self.pipe.write_until_stalled(piece, Some(&self.stall));
+        if wrote.is_ok() {
+            self.stall.moved();
+        } else if self.stall.given_up() {
+            self.pipe.cancel();
+        }
+        wrote
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.write_until_stalled(bytes, None)
     }
 
     fn flush(&mut self) -> io::Result<()> {

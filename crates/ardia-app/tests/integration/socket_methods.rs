@@ -4596,3 +4596,95 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
         assert_eq!(err.code, "refused", "{method}");
     }
 }
+
+const EVENT_PAD: usize = 900 * 1024;
+
+fn watching(r: &Running, programs: usize) -> Vec<Client> {
+    let path = r.path.clone();
+    r.talk(move |_| {
+        (0..programs)
+            .map(|_| {
+                let mut c = Client::connect(&path);
+                let reply = c.call("subscribe", json!({ "events": ["download.changed"] }));
+                assert!(reply.get("error").is_none(), "{reply}");
+                c
+            })
+            .collect()
+    })
+}
+
+fn say(n: u64) {
+    let data = json!({ "n": n, "pad": "x".repeat(EVENT_PAD) });
+    ardia_app::control_events::emit("download.changed", data);
+}
+
+#[test]
+fn a_program_that_stops_reading_is_cut_off_while_another_keeps_every_event() {
+    let r = running();
+    let mut programs = watching(&r, 2);
+    let mut reading = programs.pop().unwrap();
+    let mut stuck = programs.pop().unwrap();
+    for n in 0..60 {
+        say(n);
+        let event = reading.next_event();
+        assert_eq!(event["data"]["n"], n);
+        assert!(event.get("dropped").is_none(), "nothing was dropped");
+    }
+    assert!(stuck.writer.write_all(b"\n").is_ok(), "still connected");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while stuck.writer.write_all(b"\n").is_ok() {
+        assert!(Instant::now() < deadline, "the stuck program was never cut");
+        r.advance(Duration::from_secs(61));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    say(60);
+    assert_eq!(reading.next_event()["data"]["n"], 60);
+    let status = r.talk(move |_| reading.call("status", json!({})));
+    assert!(status.get("error").is_none(), "{status}");
+}
+
+#[test]
+fn a_slow_program_that_keeps_reading_gets_every_event() {
+    use std::io::Read as _;
+    let r = running();
+    let mut slow = watching(&r, 1).pop().unwrap();
+    for n in 0..12 {
+        say(n);
+    }
+    let (mut text, mut lines) = (Vec::new(), 0);
+    let mut piece = vec![0; 64 * 1024];
+    while lines < 12 {
+        r.advance(Duration::from_secs(45));
+        let read = slow.reader.read(&mut piece).unwrap();
+        assert!(read > 0, "a program that reads slowly is not cut off");
+        lines += piece[..read].iter().filter(|b| **b == b'\n').count();
+        text.extend_from_slice(&piece[..read]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for (n, line) in String::from_utf8(text).unwrap().lines().enumerate() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(event["data"]["n"], n);
+        assert!(event.get("dropped").is_none());
+    }
+}
+
+#[test]
+fn a_program_that_fell_behind_is_told_how_many_events_it_missed() {
+    let r = running();
+    let mut behind = watching(&r, 1).pop().unwrap();
+    for n in 0..60 {
+        say(n);
+    }
+    let (mut next, mut missed) = (0, 0);
+    while next < 60 {
+        let event = behind.next_event();
+        let dropped = event["dropped"].as_u64().unwrap_or(0);
+        assert_eq!(event["data"]["n"], next + dropped);
+        next += dropped + 1;
+        missed += dropped;
+    }
+    assert!(
+        missed >= 60 - 38,
+        "32 MiB and a line at most waited: {missed}"
+    );
+}
