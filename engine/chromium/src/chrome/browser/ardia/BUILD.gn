@@ -92,6 +92,8 @@ ardia_sources = [
   "ac_cli_visible_tabs.cc",
   "ac_cli_visible_tabs.h",
   "ac_cookies.cc",
+  "ac_device_choosers.cc",
+  "ac_device_choosers.h",
   "ac_downloads.cc",
   "ac_downloads_list_gate.h",
   "ac_devtools_call_shared.cc",

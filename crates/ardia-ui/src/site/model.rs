@@ -82,6 +82,7 @@ pub struct VerificationAsk {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceOptionView {
+    pub pick: i32,
     pub name: String,
     pub connected: bool,
     pub paired: bool,
@@ -1064,10 +1065,8 @@ pub fn password_message(ask: &PasswordAsk) -> String {
 }
 
 pub fn password_username_line(ask: &PasswordAsk, username: &str) -> String {
-    if !username.is_empty() {
-        return username.to_owned();
-    }
     match &ask.federation {
+        _ if !username.is_empty() => username.to_owned(),
         Some(federation) => format!("Signed in with {}", host_or_origin(federation)),
         None => "No username".to_owned(),
     }

@@ -24,11 +24,6 @@
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit system audio capture capability query"
     },
-    "engine.deviceChooserAction": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "WebUSB/Bluetooth/HID device chooser action op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.holdTabsForCli": {
       "status": "tracked",
       "issue": 5077,
@@ -61,11 +56,6 @@
       "status": "tracked",
       "issue": 5077,
       "reason": "External app launch prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
-    "engine.selectDevice": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Device chooser selection op is not wired in LinuxAppHost::DispatchEngineOp"
     },
     "engine.setPageScript": {
       "status": "tracked",
@@ -297,11 +287,6 @@
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit system audio capture capability query"
     },
-    "engine.deviceChooserAction": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "WebUSB/Bluetooth/HID device chooser action op is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.holdTabsForCli": {
       "status": "tracked",
       "issue": 5077,
@@ -338,11 +323,6 @@
       "status": "tracked",
       "issue": 13408,
       "reason": "External app launch prompt resolution op is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.selectDevice": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Device chooser selection op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.setPageScript": {
       "status": "tracked",

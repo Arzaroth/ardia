@@ -23,6 +23,7 @@
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/ardia/ac_device_choosers.h"
 #include "chrome/browser/ardia/ac_permission_prompts.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -390,6 +391,16 @@ std::optional<base::Value> DispatchDesktopEngineOp(
       hooks.set_pip_close_pauses_video) {
     hooks.set_pip_close_pauses_video.Run(
         args.FindBool("pauses").value_or(false));
+    return base::Value(OkDict());
+  }
+  if (op == "selectDevice") {
+    SelectDevice(args.FindInt("chooserId").value_or(0),
+                 args.FindInt("index").value_or(-1));
+    return base::Value(OkDict());
+  }
+  if (op == "deviceChooserAction") {
+    ActOnDeviceChooser(args.FindInt("chooserId").value_or(0),
+                       StringArg(args, "action"));
     return base::Value(OkDict());
   }
   if (op == "resolvePermission") {

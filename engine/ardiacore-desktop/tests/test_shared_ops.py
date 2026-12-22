@@ -10,6 +10,11 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 
 STUB_HEADERS = {
+    'chrome/browser/ardia/ac_device_choosers.h': r'''
+#pragma once
+#include <string_view>
+namespace ardia { void SelectDevice(int chooser_id, int index); void ActOnDeviceChooser(int chooser_id, std::string_view action); }
+''',
     'chrome/browser/ardia/ac_permission_prompts.h': r'''
 #pragma once
 #include <string>
@@ -3285,8 +3290,15 @@ std::vector<std::string> g_search_engine_requests;
 std::optional<std::string> g_search_engine_error;
 
 std::vector<std::string> g_permission_answers;
+std::vector<std::string> g_chooser_answers;
 
 namespace ardia {
+void SelectDevice(int chooser_id, int index) {
+  g_chooser_answers.push_back(std::to_string(chooser_id) + "|" + std::to_string(index));
+}
+void ActOnDeviceChooser(int chooser_id, std::string_view action) {
+  g_chooser_answers.push_back(std::to_string(chooser_id) + "|" + std::string(action));
+}
 void ResolvePermissionPrompt(const std::string& id, const std::string& result, bool remember) {
   g_permission_answers.push_back(id + "|" + result + "|" + (remember ? "remember" : "once"));
 }
@@ -3380,6 +3392,15 @@ void TestSharedEngineOpsServeEveryDesktopHost() {
     auto answered = DispatchDesktopEngineOp("resolvePermission", answer, DesktopEngineOpHooks());
     assert(answered && answered->GetDict().FindBool("ok") == true);
     assert(g_permission_answers == std::vector<std::string>{"p7|deny|remember"});
+  }
+  {
+    base::DictValue pick;
+    pick.Set("chooserId", 4);
+    pick.Set("index", 2);
+    assert(DispatchDesktopEngineOp("selectDevice", pick, DesktopEngineOpHooks()));
+    pick.Set("action", "refresh");
+    assert(DispatchDesktopEngineOp("deviceChooserAction", pick, DesktopEngineOpHooks()));
+    assert((g_chooser_answers == std::vector<std::string>{"4|2", "4|refresh"}));
   }
 
   base::DictValue args;
