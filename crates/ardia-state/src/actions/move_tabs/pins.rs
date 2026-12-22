@@ -82,7 +82,14 @@ impl Tx<'_> {
         let next = (source.active_tab_ids.get(&tab.profile_id) == Some(id))
             .then(|| self.successor(&source, &tab.profile_id, id, &gone))
             .flatten();
-        self.activate(&copy);
+        let has_page = |id: &TabId| self.s.tabs.get(id).is_some_and(|t| t.page.has_page());
+        let into_split = self.s.split_of(copy.as_str()).is_some();
+        if into_split && has_page(id) && !has_page(&copy) {
+            self.swap_places(id, &copy);
+            self.activate(id);
+        } else {
+            self.activate(&copy);
+        }
         let landed = self.s.windows[window].active_tab_ids[&tab.profile_id].clone();
         if source.tab_ids == [id.clone()] {
             self.close_window(&source.id, false);

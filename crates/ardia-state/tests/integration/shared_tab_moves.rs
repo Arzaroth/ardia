@@ -741,20 +741,41 @@ fn a_pin_moved_into_a_window_showing_another_profile_stays_in_every_window() {
     }
 }
 
+const PANES: [&str; 2] = ["https://row.com", "https://line.com"];
+
+fn pinned_split() -> (World, Vec<WindowId>) {
+    let (mut w, ids) = world_sharing(2, Layout::Pinned, false);
+    let holders = PANES.map(|url| {
+        let pages = pages(&w.state);
+        pages.into_iter().find(|(_, u)| u == url).expect("a page").0
+    });
+    for holder in holders {
+        if w.state.tabs[&holder].window_id != ids[0] {
+            let here = tab_at(&w, &ids[0], &w.state.tabs[&holder].url.clone());
+            w.act(Action::ActivateTab { tab: here });
+        }
+    }
+    let panes = PANES.map(|url| tab_at(&w, &ids[0], url));
+    assert!(panes.iter().all(|t| w.state.tabs[t].page.has_page()));
+    w.act(Action::SplitTabs {
+        tabs: panes.to_vec(),
+        orientation: Orientation::Horizontal,
+    });
+    assert_eq!(w.state.splits.len(), 2, "both windows list the split");
+    (w, ids)
+}
+
 #[test]
-fn moving_a_pane_of_a_pinned_split_keeps_the_pins() {
+fn moving_a_pane_of_a_pinned_split_keeps_the_pins_and_brings_its_page() {
     for source in 0..2 {
-        for url in ["https://row.com", "https://line.com"] {
-            let (mut w, ids) = world_sharing(2, Layout::Pinned, false);
-            let panes = ["https://row.com", "https://line.com"].map(|u| tab_at(&w, &ids[0], u));
-            w.act(Action::SplitTabs {
-                tabs: panes.to_vec(),
-                orientation: Orientation::Horizontal,
-            });
+        for url in PANES {
+            let (mut w, ids) = pinned_split();
             let before = w.state.clone();
+            let page = tab_at(&w, &ids[0], url);
+            let to = &ids[1 - source];
             w.act(Action::MoveTabs {
                 tabs: vec![tab_at(&w, &ids[source], url)],
-                window: ids[1 - source].clone(),
+                window: to.clone(),
                 before: None,
             });
             for window in &ids {
@@ -765,7 +786,27 @@ fn moving_a_pane_of_a_pinned_split_keeps_the_pins() {
                 );
             }
             assert_pages_kept(&before, &w, "a pinned split");
+            assert_eq!(w.state.tabs[&page].window_id, *to, "{url} {source}");
+            assert_eq!(w.active(to), page, "{url} {source}");
+            assert_eq!(w.state.splits.len(), 2);
         }
+    }
+}
+
+#[test]
+fn merging_a_window_with_a_pinned_split_keeps_its_live_pages() {
+    for source in 0..2 {
+        let (mut w, ids) = pinned_split();
+        let before = w.state.clone();
+        w.act(Action::MoveTabs {
+            tabs: w.order(&ids[source]),
+            window: ids[1 - source].clone(),
+            before: None,
+        });
+        assert_eq!(w.state.windows.len(), 1);
+        assert_eq!(pins(&w.state, &ids[1 - source]), pins(&before, &ids[0]));
+        assert_pages_kept(&before, &w, "a merged pinned split");
+        assert_eq!(w.state.splits.len(), 1);
     }
 }
 
