@@ -7,7 +7,9 @@ use ardia_state::{Action, BrowserState, TabId};
 use gpui::{Bounds, Context, Pixels, Point, Window};
 
 use super::BrowserWindowView;
+use crate::host_data::ExtensionPopupView;
 use crate::msg::MenuTarget;
+use crate::popovers::extensions::popup_room;
 use crate::popovers::menu_items::link_text;
 use crate::sidebar::motion_clock;
 use crate::window::chrome::Chrome;
@@ -72,9 +74,12 @@ impl BrowserWindowView {
         &self,
         c: &Chrome,
         page: Rect,
-        active: Option<&TabId>,
+        popup: &ExtensionPopupView,
+        window: &Window,
     ) -> Rect {
-        self.panel_page(c, page, active, crate::popovers::extensions::POPUP_MIN)
+        let width = crate::scale::points(window.viewport_size().width);
+        let room = popup_room(popup, width, window.scale_factor());
+        self.panel_page(c, page, c.active.map(|tab| &tab.id), room)
     }
 
     pub(super) fn note_zoom_owner(&mut self) {

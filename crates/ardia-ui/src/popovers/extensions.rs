@@ -109,6 +109,14 @@ pub fn popup_size(popup: &ExtensionPopupView, window_scale: f32) -> (f32, f32) {
     )
 }
 
+pub fn popup_room(popup: &ExtensionPopupView, window_width: f32, window_scale: f32) -> (f32, f32) {
+    let (width, height) = popup_size(popup, window_scale);
+    (
+        fitted_width(width, window_width) + 2.0 * panel::POPOVER_MARGIN,
+        height + panel::POPOVER_MARGIN + POPUP_EDGE,
+    )
+}
+
 pub fn popup_corners() -> Corners<Pixels> {
     Corners::all(px(radius::card()))
 }

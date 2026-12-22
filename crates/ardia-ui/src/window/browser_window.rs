@@ -6614,7 +6614,7 @@ impl BrowserWindowView {
                     deferred(extension_popup(
                         &chrome,
                         &popup,
-                        self.extension_popup_page(&chrome, page, active_id.as_ref()),
+                        self.extension_popup_page(&chrome, page, &popup, window),
                         width,
                         window.scale_factor(),
                         popup_body,

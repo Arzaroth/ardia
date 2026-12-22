@@ -237,6 +237,73 @@ fn panels_opened_without_a_button_open_over_the_focused_pane(cx: &mut TestAppCon
     }
 }
 
+fn popup_without_an_anchor(height: f32) -> ExtensionPopupView {
+    ExtensionPopupView {
+        extension_id: "ext-a".into(),
+        anchor: None,
+        name: "Alpha".into(),
+        view: None,
+        size: (280.0, height),
+        content_scale: None,
+        sized: true,
+    }
+}
+
+#[gpui::test]
+fn a_tall_extension_popup_keeps_its_height_over_a_short_pane(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for address in [TOOLBAR, SIDEBAR] {
+        let (browser, tabs) = open_split(cx, 2, Orientation::Vertical, address);
+        let split = browser
+            .state()
+            .split_of(tabs[1].as_str())
+            .expect("a split")
+            .id
+            .clone();
+        let sizes = vec![0.8, 0.2];
+        browser.act(cx, Action::ResizeSplit { split, sizes });
+        browser.settle_split_motion(cx);
+        focus(&browser, cx, &tabs[1]);
+        let pane = pane_of(&browser, cx, &tabs[1]);
+        assert!(pane.h < 400.0, "{address}: a short bottom pane, {pane:?}");
+        let show = |cx: &mut TestAppContext, height: f32| {
+            let popup = Some(popup_without_an_anchor(height));
+            browser
+                .host
+                .set_extension_popup(browser.window.clone(), popup);
+            settle(&browser, cx);
+            browser.drawn(cx, "extension-popup")
+        };
+        let edge = crate::popovers::extensions::POPUP_EDGE;
+        let drawn = show(cx, 400.0);
+        assert_eq!(f32::from(drawn.size.height), 401.0, "{address}: {drawn:?}");
+        assert!(
+            f32::from(drawn.bottom()) <= 1100.0 - edge,
+            "{address}: {drawn:?}"
+        );
+        let (left, right) = (f32::from(drawn.left()), f32::from(drawn.right()));
+        assert!(
+            pane.x <= left && right <= pane.right(),
+            "{address}: {drawn:?}"
+        );
+
+        let short = gpui::size(gpui::px(1700.), gpui::px(500.));
+        browser.visual(cx).simulate_resize(short);
+        browser.settle_split_motion(cx);
+        let drawn = show(cx, 600.0);
+        assert!(f32::from(drawn.top()) >= edge, "{address}: {drawn:?}");
+        assert!(
+            f32::from(drawn.bottom()) <= 500.0 - edge + 0.5,
+            "{address}: {drawn:?}"
+        );
+        let page = page_of(&browser, cx);
+        assert!(
+            f32::from(drawn.size.height) > page.h / 2.0,
+            "{address}: {drawn:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn an_extension_popup_opened_by_a_shortcut_opens_over_the_focused_pane(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
@@ -244,15 +311,7 @@ fn an_extension_popup_opened_by_a_shortcut_opens_over_the_focused_pane(cx: &mut 
         let (browser, tabs) = open_split(cx, 2, orientation, TOOLBAR);
         for tab in &tabs {
             focus(&browser, cx, tab);
-            let popup = ExtensionPopupView {
-                extension_id: "ext-a".into(),
-                anchor: None,
-                name: "Alpha".into(),
-                view: None,
-                size: (280.0, 220.0),
-                content_scale: None,
-                sized: true,
-            };
+            let popup = popup_without_an_anchor(220.0);
             let window = browser.window.clone();
             browser
                 .host
