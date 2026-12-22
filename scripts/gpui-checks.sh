@@ -50,7 +50,8 @@ resolved_base=""
 change_base() {
   if [ -n "$resolved_base" ]; then echo "$resolved_base"; return; fi
   local branch stacked="" base=""
-  branch="$(git symbolic-ref --short -q HEAD)" || branch=""
+  branch="$(git symbolic-ref -q HEAD)" || branch=""
+  branch="${branch#refs/heads/}"
   if [ -n "$branch" ]; then stacked="$(git config --get "branch.$branch.ardiaBase")" || stacked=""; fi
   if [ -n "$stacked" ]; then
     if base="$(git merge-base "refs/remotes/origin/$stacked" HEAD 2>/dev/null)"; then

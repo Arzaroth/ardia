@@ -122,6 +122,8 @@ test("a stacked branch tests only its own crates, and says when it can't find it
   assert.equal(stacked.base, rustGit(tree, "rev-parse", "stack-base"));
   assert.deepEqual(stacked.crates, ["ardia-ui"]);
   assert.match(stacked.said, /measuring against origin\/stack-base at [0-9a-f]{10}/);
+  rustGit(tree, "tag", "layer");
+  assert.deepEqual(scopeOf(tree), stacked);
 
   rustGit(tree, "config", "branch.layer.ardiaBase", "gone");
   const missing = scopeOf(tree);
