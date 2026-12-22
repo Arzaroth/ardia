@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::Weak;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_ui::host_data::{HostTopics, ImportBrowser, UnreadBrowser, UnreadReason};
