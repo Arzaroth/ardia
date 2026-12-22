@@ -27,6 +27,7 @@ use at_quit::spawn_installer;
 pub use at_quit::{
     HeldAtQuit, QuitInstall, held_at_quit, install_after_saving, reopens_after, session_ending,
 };
+pub(crate) use at_quit::{START_LIMIT, answer_within};
 pub use blocks::{
     blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
 };

@@ -5515,6 +5515,10 @@ function checkDesktopRestart(source) {
   assert.match(body(`${app}/boot/shutdown.rs`, "shut_down_or_exit"), /relaunch::if_chosen\(/);
   const hosted = `${app}/hosted_desktop/mod.rs`;
   assert.match(body(hosted, "next_start"), /relaunch::chosen\(/);
+  for (const [path, name] of [["relaunch/mod", "chosen"], ["windows_updates/blocks", "reopen_after_refused_install"]]) {
+    assert.match(body(`${app}/${path}.rs`, name), /\.start_at_quit\(\)/);
+    assert.doesNotMatch(body(`${app}/${path}.rs`, name), /\.start\(\)/, "a restart that hangs after everything is saved must not keep Ardia open (#14494)");
+  }
   assert.match(body(hosted, "let_go"), /let_go_then\(hosted, next_start\)/);
   assert.match(body(hosted, "let_go_then"), /choose_next\([\s\S]*save_profile_then_settings\([\s\S]*if drained \{[\s\S]*next\.take\(\)/,
     "the restart and the update installer start only once everything is saved (#14494)");

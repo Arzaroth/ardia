@@ -89,7 +89,7 @@ pub fn reopen_after_refused_install(
     let target = crate::relaunch::RelaunchTarget::current(app.config());
     match target
         .ok_or_else(|| std::io::Error::other("no safe restart target"))
-        .and_then(|target| target.start())
+        .and_then(|target| target.start_at_quit())
     {
         Ok(()) => {
             log::info!(
