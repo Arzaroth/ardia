@@ -99,11 +99,11 @@ functions it was stopped in. Those names stay on the Mac, as do file names, othe
 stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
 
 A freeze that ends in a force quit is sent by the next launch. While sharing is on, a freeze that reaches 2 seconds is
-written to one file, `freeze-note` in the data folder: at most 4 KB, readable only by the user, holding the event's own
-fields, Ardia's version and the sharing period's ID, and nothing that isn't sent. It is erased when the freeze ends, when
-its 10-second report goes out, on quit and when sharing is turned off. The next launch erases what is left before it
-sends anything, and sends it only when sharing is on and was never turned off since. A damaged, oversized or linked file
-is erased unread (`crates/ardia-profile/src/stuck_note.rs`).
+written to one file, `freeze-note` in the data folder: at most 4 KB, readable only by the user on macOS and Linux and
+with the data folder's permissions on Windows. It holds the event's own fields, Ardia's version and the sharing period's
+ID. It is erased when the freeze ends, when its 10-second report goes out, on quit and when sharing is turned off. The
+next launch erases what is left before it sends anything, and sends it only when sharing is on and was never turned off
+since. A damaged, oversized or linked file is erased and never sent (`crates/ardia-profile/src/stuck_note.rs`).
 
 ## Hosts named in the source that Ardia doesn't contact
 

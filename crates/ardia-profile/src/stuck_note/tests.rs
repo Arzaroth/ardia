@@ -289,8 +289,22 @@ fn a_note_that_is_not_exactly_what_ardia_wrote_is_erased_and_never_sent() {
     run.hang();
     run.report();
     assert!(run.path().is_dir());
-    run.launch();
-    assert!(run.take_sent().is_empty());
+    std::fs::remove_dir(run.path()).unwrap();
+    run.report();
+    assert!(run.path().is_file(), "a failed write is tried again");
+}
+
+#[test]
+fn a_note_that_could_not_be_erased_is_erased_later() {
+    let mut run = Run::new(Some("a"));
+    run.hang();
+    run.report();
+    run.end();
+    ardia_fs::fs_modes::set_mode(run.dir.path(), 0o500).unwrap();
+    run.report();
+    ardia_fs::fs_modes::set_mode(run.dir.path(), 0o700).unwrap();
+    run.report();
+    assert!(!run.path().exists());
 }
 
 #[test]

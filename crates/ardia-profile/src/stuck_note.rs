@@ -47,10 +47,11 @@ impl Keeper {
     };
 
     fn discard(&mut self) {
-        if self.noted.take().is_some() {
-            if let Some(path) = &self.path {
-                let _ = remove_file(path);
-            }
+        let (Some(_), Some(path)) = (self.noted, &self.path) else {
+            return;
+        };
+        if remove_file(path).is_ok() || !path.is_file() {
+            self.noted = None;
             set_on_disk(false);
         }
     }
@@ -121,6 +122,7 @@ pub(crate) fn settle(sharing: Option<(&str, Duration)>) {
         keeper.discard();
     } else if let Err(problem) = write(&path, &text) {
         log::debug!("the freeze note wasn't written: {problem}");
+        keeper.discard();
     }
 }
 
