@@ -11,9 +11,11 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    label, the author's opt-in to the merge queue, then tries GitHub's auto-merge with a squash (two GraphQL calls).
    Here auto-merge is off, so it says the repository merges by hand and queues nothing. It never merges on the spot.
    Once `scripts/agent/land --watch <pr>` or `--status` says "it's green: merge it by hand", merge it with
-   `gh pr merge <pr> --squash`.
+   the command it prints: `gh pr merge <pr> --squash --match-head-commit <head>`. GitHub then refuses if someone pushed
+   after the checks ran.
 2. The **Land gate** check (`.github/workflows/land.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
-   - the latest run of every other check and status on the head passed or was skipped, and none is running;
+   - the latest run of every other check and status on the head passed or was skipped, and none is running. A manual run
+     that skips a job never replaces what that job said on the PR;
    - `Conventions` ran on the head (it runs on every PR, so its run proves the PR's workflows started; its fork-only
      vouch `gate` job never counts, so an unvouched PR's held-back run doesn't either);
    - only the newest run of each workflow counts, and every workflow run on the head has finished. A run that never
@@ -31,14 +33,29 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - a PR that adds or moves visible desktop UI chrome (`div`/`svg`/`img`, `Icon::`, pill/border/shadow shapes) or
      Settings controls/rows in `crates/ardia-ui/src/` or `crates/ardia-theme/src/` (`.github/land/ui-surface.cjs`)
      carries the `ui-approved` label regardless of `bug` labels or external PR scope. Pure bug fixes, color/layout
-     tweaks, cross-file helper refactors with net zero additions, and pure removals/reverts pass without `ui-approved`;
+     tweaks, cross-file helper refactors with net zero additions, and pure removals/reverts pass without `ui-approved`.
+     That never exempts a change under golden rules 3 to 5, which the gate doesn't check: see `ui-approved` under
+     [Opt-in, holds and waivers](#opt-in-holds-and-waivers);
    - Vouch labelled the author `vouch:trusted`;
    - Codex (`chatgpt-codex-connector`) reviewed the head: its review summary comment reads completed on the head
      commit with no unresolved findings (or the PR has `codex-waived`). Codex editing that comment re-runs the gate.
+     That summary can stay on running after the review ended (#13398). Once Codex has said nothing for 15 minutes the gate
+     says so: comment `@codex review` again. Codex's own result comment never counts, because it names only the first ten
+     characters of the commit;
      CodeRabbit and Greptile checks are advisory: pending, failed or rate-limited, they never block the gate;
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
      `run-ci`.
+   - `Merge check` ran on this head and passed: while the PR carries `land`, `.github/workflows/merge-check.yml` merges
+     its head into the current `main` and runs the repository-wide rule tests either side changed (#13594). Each push
+     and each label change runs it again; if it doesn't start, remove `land` and add it again. GitHub starts no PR
+     workflow while the PR has a merge conflict, so resolve that first. A stacked PR is tested against `main` too, so
+     moving it to `main` later never lands an untested head. The workflow leaves out `edited`, because a run skipped for
+     a text edit would hide a failed one. It doesn't compile Rust, and `main` can still move before you merge. A PR that
+     edits `scripts/agent/merge-check.mjs` or this workflow is judged by its own version, so whoever adds `land` must
+     read those files. A PR that had `land` before this check existed waits forever: remove `land` and add it again, or
+     push. A stacked PR whose base is older than this check can't start it either way: merge `main` into the stack
+     first, or wait until its base has landed and the PR targets `main`, then do the same;
    - When several open PRs share a head, they share the strictest verdict.
    - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
      It judges the head its event names, then every PR labelled `land` and every PR updated since its last pass, once a
@@ -47,7 +64,7 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      A run that gets no answer from GitHub for 2 minutes ends, and the next one starts over. A cancelled `Land / evaluate` on a
      head means only that, and one still running may be serving other PRs: read the `Land gate` check instead.
 3. Nothing merges by itself: auto-merge and the "land on green" ruleset are off. Once the gate is green, the PR's agent
-   merges it with `gh pr merge <pr> --squash`.
+   merges it with `gh pr merge <pr> --squash --match-head-commit <head>`, naming the head the gate checked.
 4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
    - 0 when the PR landed;
    - 3 when it needs you, printing why (it's green and waits for your hand merge, a failed check, a workflow that
@@ -78,6 +95,9 @@ or calls a script other than its reviewed entry point.
   before/after visual proof, any human contributor or maintainer driving the session can approve the change. They
   can add `ui-approved` or explicitly ask their agent in chat to add it. Agents must never add it on their own. If
   neither has label access, ask a maintainer who does.
+  **Exception:** a change under rule 3, 4 or 5 of [The Owner's Golden Rules](../../AGENTS.md#the-owners-golden-rules)
+  needs the owner's own approval. Another contributor's approval, or an agent reporting that the owner agreed, is not
+  enough. This holds even when the gate doesn't ask for `ui-approved`.
   Run `node .github/land/ui-surface.cjs --diff origin/main...HEAD` locally to check a branch.
 - Visual proof has no waiver. A PR that changes UI files lands only with before/after media in its description, even
   when the change shows nothing new on screen: then the before/after proves the affected surface looks the same. A

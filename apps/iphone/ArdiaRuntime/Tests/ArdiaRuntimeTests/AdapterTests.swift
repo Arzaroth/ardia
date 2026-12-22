@@ -454,6 +454,10 @@ struct AdapterRuleTests {
     coalescer.add(.tabsChanged(revision: 3))
     coalescer.add(.tabsChanged(revision: 5))
     #expect(coalescer.drain() == [.tabsChanged(revision: 5)])
+    #expect(CoreMapping.event(.spacesChanged) == .spacesChanged)
+    coalescer.add(.spacesChanged)
+    coalescer.add(.spacesChanged)
+    #expect(coalescer.drain() == [.spacesChanged])
     coalescer.add(.tabsChanged(revision: 6))
     coalescer.add(.resync)
     #expect(coalescer.drain().first == .resync)
@@ -488,7 +492,7 @@ struct AdapterRuleTests {
   }
 
   @Test("Errors become short messages with no codes", arguments: [
-    ArdiaShell.CoreError.storage(code: .full), .storage(code: .corrupt), .sync(code: .wrongPhrase), .cancelled, .internal(code: "x9"),
+    ArdiaShell.CoreError.storage(code: .full), .storage(code: .corrupt), .storage(code: .changeDropped), .sync(code: .wrongPhrase), .cancelled, .internal(code: "x9"),
   ])
   func messages(error: ArdiaShell.CoreError) {
     let text = UserMessage.text(for: error)
