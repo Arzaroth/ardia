@@ -45,6 +45,10 @@ jobs:
         if: matrix.side == 'after' && hashFiles('film-windows/engine-run.txt') != ''
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          printf '#!/bin/sh\n[ "$1 $2" = "-a 256" ] || exit 2\nshift 2\nexec sha256sum "$@"\n' > "$RUNNER_TEMP/tools/shasum"
+          chmod +x "$RUNNER_TEMP/tools/shasum"
+          export PATH="$(cygpath "$RUNNER_TEMP")/tools:$PATH"
           scripts/engine/fetch-ci-engine.sh --run "$(cat film-windows/engine-run.txt)" --platform win-x64 --dest "$RUNNER_TEMP/branch-engine"
           echo "BRANCH_ENGINE=$(cygpath -w "$(dirname "$(find "$RUNNER_TEMP/branch-engine" -name chrome.dll | head -1)")")" >> "$GITHUB_ENV"
       - name: Ardia and its engine
