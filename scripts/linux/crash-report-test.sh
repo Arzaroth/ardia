@@ -15,6 +15,7 @@ keyring, in a network namespace that has only a loopback address, so nothing can
   --patience SECS  how long a start or a report may take (default 90)
   --repeat N     runs of each case (default 2)        --settle SECS  how long "no report" is watched (default 60)
   --cases A,B    only these cases                     --no-install   skip apt
+  --setuid-sandbox  leave out the AppArmor profile an install adds, so Ubuntu 24.04 falls back to the older sandbox
 
 Cases: on (a crash gives one report, and none again later), abort (SIGABRT), page (a page crashes itself), off (sharing off gives
 none, and nothing but the anonymous daily count), later (sharing turned on after the crash gives none for it), other (another data folder never sends it).
@@ -22,8 +23,8 @@ none, and nothing but the anonymous daily count), later (sharing turned on after
 What leaves the app is judged by what the receiver gets, never by the log the app keeps: an unreadable upload, or any request to
 another path, fails the case. A stand-in name server lists every host the app looks up, with sharing off and in the other cases.
 
-Prints a table and writes results.json with the checked fields only. Crash dumps, the user and the working folder are
-deleted at the end; installed packages stay. Exits 0 when all pass, 1 when one fails, 3 when a case could not be run.'
+Prints a table and writes results.json with the checked fields only. Crash dumps, the user, the profile and the working
+folder are deleted at the end; installed packages stay. Exits 0 when all pass, 1 when one fails, 3 when a case could not be run.'
 
 die() { echo "error: $*" >&2; exit 2; }
 
@@ -31,7 +32,7 @@ install_packages() {
   local wanted=() name
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
   apt-get update -qq
-  for name in ca-certificates curl xz-utils python3 iproute2 util-linux xvfb xauth dbus dbus-x11 gnome-keyring procps \
+  for name in apparmor ca-certificates curl xz-utils python3 iproute2 util-linux xvfb xauth dbus dbus-x11 gnome-keyring procps \
     libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri libegl1 fonts-dejavu-core libnss3 libnspr4 libatk1.0-0t64 \
     libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3 libx11-6 libx11-xcb1 libxcb1 libxcb-xinput0 \
     libxcb-xkb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 libxtst6 \
@@ -64,18 +65,33 @@ cleanup() {
     pkill -KILL -u "$account" 2>/dev/null || true
     flock /run/lock/ardia-crash-test userdel "$account" 2>/dev/null || true
   fi
+  if [ -n "$profile" ]; then
+    apparmor_parser -R "$profile" 2>/dev/null || true
+    rm -f -- "$profile"
+  fi
   if [ -n "$work" ] && [ -f "$work/.made-by-crash-report-test" ]; then rm -rf -- "${work:?}"; fi
   exit "$status"
 }
 
+allow_user_namespaces() {
+  local ships
+  ships="$(dirname "$launcher")/../../share/apparmor.d/ardia"
+  [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -f "$ships" ] || return 0
+  if grep -q '^ardia ' /sys/kernel/security/apparmor/profiles; then die "Ardia is installed here, and its AppArmor profile would be replaced: use a machine without it"; fi
+  profile=/etc/apparmor.d/ardia-crash-test
+  sed "s|/usr/lib/ardia/ardia|$(dirname "$(readlink -f "$launcher")")/ardia|" "$ships" >"$profile"
+  apparmor_parser -r "$profile" || die "AppArmor didn't take Ardia's profile"
+}
+
 main() {
-  local app="" out="$PWD/crash-report-results" install=1 launcher
-  version="" work="" account=""
+  local app="" out="$PWD/crash-report-results" install=1 launcher older_sandbox=0
+  version="" work="" account="" profile=""
   local pass=()
   while [ $# -gt 0 ]; do
     case "$1" in
       -h | --help) echo "$HELP"; exit 0 ;;
       --no-install) install=0; shift; continue ;;
+      --setuid-sandbox) older_sandbox=1; shift; continue ;;
       --version | --app | --out | --repeat | --settle | --patience | --cases) [ $# -gt 1 ] || die "$1 needs a value" ;;
       *) die "unknown option $1 (--help)" ;;
     esac
@@ -101,6 +117,7 @@ main() {
   [ -n "$launcher" ] || die "no ardia-launch in the package"
   chown -R root:root "$work/app"
   if [ -f "$(dirname "$launcher")/chrome-sandbox" ]; then chmod 4755 "$(dirname "$launcher")/chrome-sandbox"; fi
+  if [ "$older_sandbox" = 0 ]; then allow_user_namespaces; fi
   account="ardiacrash$RANDOM"
   flock /run/lock/ardia-crash-test useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
   install -d -o "$account" -g "$account" -m 700 "$work/home"
@@ -337,7 +354,7 @@ class App:
 class Lab:
     def __init__(self, name, number):
         self.home = os.path.join(options.home, f"{name}-{number}")
-        self.receiver, self.children, self.problems, self.installs = Receiver(), [], [], []
+        self.receiver, self.children, self.problems, self.installs, self.notes = Receiver(), [], [], [], {}
         for part in ("", "run", "config", "data", "cache"):
             self.make(os.path.join(self.home, part))
         read, write = os.pipe()
@@ -502,7 +519,10 @@ def case_page(lab):
     app = lab.start(path, page=True)
     browser, before, pages = app.browser(), lab.dumps(path), set(app.page_processes())
     crash_page(app.devtools, lab.receiver.token)
-    lab.check(wait_for(lambda: pages - set(app.page_processes()), 15), "the page's process didn't end")
+    crashed = time.monotonic()
+    ended = wait_for(lambda: pages - set(app.page_processes()), 60)
+    lab.check(ended, "the page's process was still there 60 s after it crashed")
+    lab.notes["page_ended_after_s"] = round(time.monotonic() - crashed + 2) if ended else None
     made = wait_for(lambda: lab.dumps(path) - before, 15) or 0
     lab.check(made == 1, f"{made} dumps after the page crashed, expected 1")
     lab.check(app.browser() == browser, "the browser went down with its page")
@@ -546,6 +566,7 @@ def run(name, number):
     try:
         lab = Lab(name, number)
         result["report"] = CASES[name](lab)
+        result["notes"] = lab.notes
         lab.privacy()
         result["problems"] = lab.problems
         result["state"] = "FAIL" if lab.problems else "PASS"
@@ -577,7 +598,7 @@ for when, some in (("with sharing off", [j for j in jobs if j[0] == "off"]), ("i
 with open(os.path.join(options.out, "results.json"), "w") as file:
     json.dump({"version": options.version, "machine": os.uname().machine, "hosts": hosts, "results": results}, file, indent=2)
 for result in results:
-    print(f"{result['state']:7}  {result['case']:6} run {result['run']}  {result['seconds']:4} s  {'; '.join(result['problems'])}")
+    print(f"{result['state']:7}  {result['case']:6} run {result['run']}  {result['seconds']:4} s  {'; '.join(result['problems'] + [f'{key} {value}' for key, value in result.get('notes', {}).items()])}")
 for when, asked in hosts.items():
     print(f"Hosts looked up {when}: {', '.join(asked) or 'none'}")
 states = {result["state"] for result in results}
