@@ -362,6 +362,34 @@ std::string Stepped(Variant variant, bool displayed) {
   return page.delegate.log + (asked.size() > before ? "asked" : "");
 }
 
+void AOneTimeYesNeverBecomesALastingOne() {
+  constexpr auto kTemporary = ContentSettingsType::kTemporary;
+  constexpr auto kLasting = ContentSettingsType::kLasting;
+  using Wanted = std::vector<std::pair<RequestType, ContentSettingsType>>;
+  for (auto [wanted, variant, temporary] : std::vector<std::tuple<Wanted, std::optional<Variant>, bool>>{
+           {{{RequestType::kCameraStream, kTemporary}}, {}, true},
+           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kMicStream, kTemporary}}, {}, true},
+           {{{RequestType::kNotifications, kLasting}}, {}, false},
+           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kNotifications, kLasting}}, {}, false},
+           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kUnnamed, kLasting}}, {}, false},
+           {{{RequestType::kCameraStream, kTemporary}}, Variant::kPreviouslyGranted, false}}) {
+    Page page(wanted);
+    if (variant) page.delegate.flow = {*variant};
+    page.Open();
+    RunTasks();
+    assert(asked.back().flags.at("temporary") == temporary);
+    ardia::ResolvePermissionPrompt(asked.back().text["id"], "accept", false);
+    RunTasks();
+    assert(page.delegate.log == (temporary ? "once " : "dismiss "));
+  }
+  assert(Answered(kLasting, "deny", true) == "deny ");
+  assert(Answered(kLasting, "deny", false) == "dismiss ");
+  assert(Answered(kLasting, "dismiss", true) == "dismiss ");
+  assert(Answered(kLasting, "nonsense", true) == "dismiss ");
+  assert(Answered(kLasting, "accept", true, Variant::kPreviouslyGranted) == "dismiss ");
+  assert(Answered(kLasting, "deny", true, Variant::kPreviouslyGranted) == "deny ");
+}
+
 int main() {
   ardia::PermissionPromptHost host;
   host.shows = [](content::WebContents* contents) { return contents->shown; };
@@ -430,29 +458,7 @@ int main() {
   assert(Answered(kTemporary, "accept", false, Variant::kPreviouslyDenied) == "once ");
   assert(Answered(kTemporary, "accept", false, Variant::kPreviouslyGranted) == "dismiss ");
 
-  using Wanted = std::vector<std::pair<RequestType, ContentSettingsType>>;
-  for (auto [wanted, variant, temporary] : std::vector<std::tuple<Wanted, std::optional<Variant>, bool>>{
-           {{{RequestType::kCameraStream, kTemporary}}, {}, true},
-           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kMicStream, kTemporary}}, {}, true},
-           {{{RequestType::kNotifications, kLasting}}, {}, false},
-           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kNotifications, kLasting}}, {}, false},
-           {{{RequestType::kCameraStream, kTemporary}, {RequestType::kUnnamed, kLasting}}, {}, false},
-           {{{RequestType::kCameraStream, kTemporary}}, Variant::kPreviouslyGranted, false}}) {
-    Page page(wanted);
-    if (variant) page.delegate.flow = {*variant};
-    page.Open();
-    RunTasks();
-    assert(asked.back().flags.at("temporary") == temporary);
-    ardia::ResolvePermissionPrompt(asked.back().text["id"], "accept", false);
-    RunTasks();
-    assert(page.delegate.log == (temporary ? "once " : "dismiss "));
-  }
-  assert(Answered(kLasting, "deny", true) == "deny ");
-  assert(Answered(kLasting, "deny", false) == "dismiss ");
-  assert(Answered(kLasting, "dismiss", true) == "dismiss ");
-  assert(Answered(kLasting, "nonsense", true) == "dismiss ");
-  assert(Answered(kLasting, "accept", true, Variant::kPreviouslyGranted) == "dismiss ");
-  assert(Answered(kLasting, "deny", true, Variant::kPreviouslyGranted) == "deny ");
+  AOneTimeYesNeverBecomesALastingOne();
 
   for (Variant variant : {Variant::kAsk, Variant::kPreviouslyDenied, Variant::kPreviouslyGranted}) {
     assert(Stepped(variant, false) == "asked");
