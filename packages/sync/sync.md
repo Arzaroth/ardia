@@ -377,22 +377,35 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
 - **When.** A device writes a snapshot of its replica when no snapshot has been written in 10 minutes
   and the logs it would newly cover (applied here, not covered by the newest snapshot in the folder) number
   more than 40 and either reach 400 or weigh a quarter of that snapshot. Files an earlier snapshot already
-  covers, waiting out their hour, don't count, nor do logs past a gap that no snapshot can retire. A snapshot
+  covers, waiting for its hour, don't count, nor do logs past a gap that no snapshot can retire. A snapshot
   is the whole replica (a profile with full history is about 3 MB), so this keeps a day of browsing, a log
   per 15-second cycle, to a few snapshots instead of one every 10 minutes (#1118; tested in
   `scope.test.ts`: 8 hours of steady edits write 5, not 48). With no snapshot yet, 40 logs are enough.
   Each snapshot goes to the folder once, under a new file name.
 - **What it leaves out.** Tombstones older than 45 days are dropped from the snapshot, and so are
   history records older than 90 days.
-- **What it removes.** Then it removes, once they're an hour old, the files the snapshot covers:
-  logs `(d, s)` with `s ≤ vv[d]`, and snapshots whose `vv` it dominates. A cycle that writes no snapshot
-  removes the logs this device's newest snapshot covers once they're an hour old, so covered logs don't wait
-  for the next snapshot. It never removes a snapshot: only a cycle that has just written a replacement does,
-  since two Macs' snapshots with equal vectors dominate each other and pruning each other's without a
-  replacement would empty the folder for a Mac joining later (tested: concurrent compaction, then concurrent
-  idle cycles an hour later, then a new Mac joins and gets every record).
-- **Why that's safe.** A snapshot is self-contained, so any device can start from it, and
-  concurrent compactions only remove files covered by their own snapshot.
+- **What it removes.** A snapshot in a synced folder such as iCloud Drive may still be uploading after it's
+  written, so writing one removes nothing. Every cycle, a device looks at the snapshots **it wrote itself** that
+  had an hour of running time (#13534). It removes the logs `(d, s)` they cover (`s ≤ vv[d]`) and the snapshots
+  that hold strictly less, its own older ones included. Snapshots with equal vectors both stay, or two Macs could
+  remove each other's and leave nothing for a Mac joining later.
+- **Running time.** The time between two cycles, added up per snapshot over all sessions. A gap of more than
+  5 minutes counts as nothing, so neither a night's sleep nor a wrong clock matters. macOS and Linux don't count
+  sleep at all; on Windows a sleep under 5 minutes counts. It's saved as `ran` (milliseconds) in the
+  scope's `files`, only on the device that wrote the snapshot: at quit, and in cycles that save something anyway. A
+  missing or unreadable `ran` counts as zero, and an older version drops it. Both only keep files longer.
+- **What stays.** With 5-minute sessions or slow cycles (50 seconds or 4 minutes each), and a change in every cycle,
+  at most 10 snapshots and 340 logs per scope (tested in `crates/ardia-sync-merge/tests/running_time.rs`).
+- **Why that's safe.** A snapshot is self-contained, so any device can start from it, and a file only goes when an
+  uploaded one still holds what it held (`crates/ardia-sync-merge/tests/prune_interleavings.rs` checks every order
+  of a few steps, with a device lost at any point and one on an older version).
+- **Not covered: an upload that needs more than that hour.** If the device is then lost before the upload ends,
+  changes the others hadn't read yet are gone. Two ways to get there:
+  - The device runs offline for an hour. Once it's online, its removals can go out before the snapshot (#14112).
+  - The upload itself takes longer than an hour of running time.
+- **Not covered: very slow cycles.** If every cycle takes longer than 5 minutes, no time counts and nothing is removed.
+- **The TypeScript merge** (`packages/sync/src/compaction.ts`) still has the old rule: files go once they're an hour
+  old, right after a snapshot is written. The apps run the Rust one.
 - **Missing logs keep tombstones.** While a replica is missing a log that a later one from the
   same device skipped past (its version vector has a gap), compaction keeps tombstones up to
   90 days instead of 45, since that log could hold an older write that would otherwise come

@@ -29,13 +29,19 @@ The simulation keeps the logs available and stays within tombstone retention. It
 scripts/agent/run -- cargo test -p ardia-sync-merge --test prune_interleavings -- --nocapture
 ```
 
-This test removes files. It runs the shipped `flush`, `pull` and `compact` through every order of a few steps on a folder in memory: write, read the whole folder or one more file from an old listing, write a snapshot, finish uploading it, keep running, sleep, and crash before or during the removals. Each removal is its own step, so other devices can act in between. Five walks cover two keys, a clock that jumps two days ahead and back, a deletion that passes its 45-day limit once every device has it, a key added again after its deletion, and three devices. Each allows two or three writes and two snapshots.
+This test removes files. It runs the shipped `flush`, `pull` and `compact` through every order of a few steps on a folder in memory: write, read the whole folder or one more file from an old listing, write a snapshot, finish uploading it, keep running, sleep, and crash before or during the removals. Each removal is its own step, so other devices can act in between. Six walks cover two keys, a clock that jumps two days ahead and back, a deletion that passes its 45-day limit once every device has it, a key added again after its deletion, three devices, and an older version beside two new ones. Each allows one to three writes and two snapshots.
 
-Only its own device sees a snapshot until it's uploaded, and a removal reaches the others at once. An upload may finish at any moment, at the latest when the device has run for as long as `prune_grace`, which is two minutes here to keep the walks small. Every log is two hours old when it's written.
+Only its own device sees a snapshot until it's uploaded, and a removal reaches the others at once. An upload may finish at any moment, at the latest when the device has run for as long as `prune_grace`, which is two minutes here to keep the walks small. Each run is a session of one minute that ends with a save, so a snapshot needs two of them. The older version uploads at once and removes files by the rule from before #13534, written out in the test.
 
 In every state a new device reads only the uploaded files and must hold the newest of all published writes. That is what the others have if a device is lost at that moment, with everything it hadn't uploaded. Each device must hold the same after it reads the whole folder. A file may only go when the uploaded files left still hold every write, and no device may go back to an older record. A failure prints the shortest order of steps that causes it.
 
 A snapshot can happen at any moment, so the thresholds in `compaction_due` aren't tested. A device away for longer than the deletion limit is out of scope (#12484), and so are failed uploads, size limits and an upload that takes longer than the device runs.
+
+`tests/running_time.rs` checks what counts as running time with the real hour, that counting alone never makes the state worth saving, that an unreadable number counts as zero, and how many files stay with sessions of 5, 10 and 30 minutes, without a break, and when each cycle takes 50 seconds or 4 minutes. A gap of more than 5 minutes between two cycles counts as nothing. The limit is that long so slow cycles still count, because a folder where none do is never tidied. How long reading such a folder takes is an opt-in measurement:
+
+```sh
+scripts/agent/run -- cargo test -p ardia-sync --test folder_read_scale -- --ignored --nocapture
+```
 
 Two standalone proofs use the production modules directly. They cover revocation during one pending owner check and two ASCII bytes following a fragment delimiter. Native tests cover prompt callbacks, vault read outcomes and bookmark imports.
 
