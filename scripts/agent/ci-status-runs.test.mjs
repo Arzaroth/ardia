@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import test from "node:test";
-import { ciStatus, writeJson, fixture, until } from "./ci-status-fixtures.mjs";
+import { cacheOf, ciStatus, writeJson, fixture, until } from "./ci-status-fixtures.mjs";
 
 test("readers queued behind other watched runs wait for their turn instead of giving up", async (t) => {
   const { env, dir } = fixture(t);
@@ -66,4 +66,35 @@ test("a finished run is forgotten once it was read, so the poller stops asking f
   t.after(() => reader.kill("SIGKILL"));
   await until(() => asked(456) >= 8, 50_000, "the poller to ask eight more times");
   assert.ok(asked(123) - before <= 1, `the finished run was asked for ${asked(123) - before} more times`);
+});
+
+test("a reader at the end of the queue keeps its turn when the finished runs before it are dropped", async (t) => {
+  const { env, run } = fixture(t);
+  const drainingPoller = `import fcntl, json, os, sys, time
+cache = sys.argv[1]
+watch = os.path.join(cache, "watch")
+os.makedirs(watch)
+lock = open(os.path.join(cache, "poller.lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+ahead = [os.path.join(watch, f"run-{number}") for number in range(301, 312)]
+for path in ahead:
+    open(path, "w").close()
+print("ready", flush=True)
+while not os.path.exists(os.path.join(watch, "run-777")):
+    time.sleep(0.01)
+for poll in range(1, 100):
+    if ahead and poll > 1:
+        os.unlink(ahead.pop())
+    now = time.time()
+    done = {} if ahead else {"777": {"id": 777, "status": "completed", "conclusion": "success", "fetched_at": now}}
+    status = {"repo": "example/repo", "fetched_at": now, "errors": [], "failed": [], "prs": {}, "runs": done, "poll": poll}
+    with open(os.path.join(cache, "next"), "w") as out:
+        json.dump(status, out)
+    os.replace(os.path.join(cache, "next"), os.path.join(cache, "status.json"))
+    time.sleep(0.15)`;
+  const poller = spawn("python3", ["-c", drainingPoller, cacheOf(env)], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => poller.kill("SIGKILL"));
+  await new Promise((resolve) => poller.stdout.once("data", resolve));
+  const last = run(["--run", "777", "--wait", "--deadline", "50"], { AC_CI_OLD_RUNS_PER_POLL: "1" });
+  assert.equal(last.status, 0, last.stderr);
 });

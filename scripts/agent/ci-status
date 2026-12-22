@@ -506,12 +506,14 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     counter_kind = None
     record = None
     needs = "core" if watch_name.startswith("run-") else "graphql"
+    turns = 1
     while time.time() <= deadline_at + 0.5:
         now = time.time()
         touch(os.path.join(paths.watch, watch_name))
         touch(paths.last_read)
         ensure_poller(paths)
         status = read_status(paths)
+        turns = max(turns, queue_polls(paths, watch_name))
         both_spent = bool(status) and {"graphql", "core"} <= {api for api, until in status.get("limited", {}).items() if until > now}
         current = bool(status) and (now - status.get("fetched_at", 0) < STALE_AFTER or both_spent)
         if current:
@@ -546,10 +548,10 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
             return status, no_answer(status, what)
         elif not current and now >= writing_by:
             return status, no_answer(status, what)
-        elif current and not waiting and now >= started + queue_polls(paths, watch_name) * POLL + 15:
+        elif current and not waiting and now >= started + turns * POLL + 15:
             print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
             return None, 2
-        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= queue_polls(paths, watch_name) + 2:
+        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= turns + 2:
             print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead", file=sys.stderr)
             return None, 2
         if now >= deadline_at:
