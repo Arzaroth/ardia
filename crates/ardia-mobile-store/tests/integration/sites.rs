@@ -295,6 +295,29 @@ fn an_unreadable_site_search_hides_only_itself_and_survives_every_save() {
 }
 
 #[test]
+fn a_kept_site_search_never_takes_the_place_of_one_just_saved() {
+    let hidden = DOCS.replace("s1", "s2");
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_holding_site_searches(dir.path(), &format!("[{DOCS},{hidden},{WIKI}]"));
+    let wanted = [
+        CustomSiteSearch {
+            keyword: "manual".into(),
+            ..site_search(DOCS)
+        },
+        site_search(WIKI),
+    ];
+    assert_eq!(
+        store.custom_site_searches(),
+        [site_search(DOCS), site_search(WIKI)]
+    );
+    store
+        .update_custom_site_searches(|sites| sites[0].keyword = "manual".into())
+        .unwrap();
+    assert_eq!(store.custom_site_searches(), wanted);
+    assert!(stored_site_searches(&store, dir.path()).ends_with(&format!(",{hidden}]")));
+}
+
+#[test]
 fn site_searches_that_are_not_a_list_or_are_too_long_are_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let broken = format!("[{DOCS},");

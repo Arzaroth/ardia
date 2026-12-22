@@ -38,25 +38,42 @@ impl StoredSiteSearches {
         if custom_site_searches_from(&sites) != sites {
             return Err(SettingError::InvalidValue);
         }
+        let wanted = sites.clone();
         let mut kept = Vec::with_capacity(self.entries.len() + sites.len());
         for (stored, before) in self.entries {
             let Some(before) = before else {
-                kept.push(stored);
+                kept.push((false, stored));
                 continue;
             };
             let Some(at) = sites.iter().position(|site| site.id == before.id) else {
                 continue;
             };
             let site = sites.remove(at);
-            kept.push(if site == before {
+            let entry = if site == before {
                 stored
             } else {
-                to_raw_value(&site).map_err(|_| SettingError::InvalidValue)?
-            });
+                written(&site)?
+            };
+            kept.push((true, entry));
         }
         for site in &sites {
-            kept.push(to_raw_value(site).map_err(|_| SettingError::InvalidValue)?);
+            kept.push((true, written(site)?));
         }
-        serde_json::to_string(&kept).map_err(|_| SettingError::InvalidValue)
+        let in_place = listed(&kept)?;
+        let shown = Self::read(&in_place).sites();
+        if wanted.iter().all(|site| shown.contains(site)) {
+            return Ok(in_place);
+        }
+        kept.sort_by_key(|(readable, _)| !readable);
+        listed(&kept)
     }
+}
+
+fn written(site: &CustomSiteSearch) -> Result<Box<RawValue>, SettingError> {
+    to_raw_value(site).map_err(|_| SettingError::InvalidValue)
+}
+
+fn listed(kept: &[(bool, Box<RawValue>)]) -> Result<String, SettingError> {
+    let entries: Vec<&RawValue> = kept.iter().map(|(_, entry)| entry.as_ref()).collect();
+    serde_json::to_string(&entries).map_err(|_| SettingError::InvalidValue)
 }
