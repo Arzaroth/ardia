@@ -399,6 +399,10 @@ public struct BrowsingRoot: View {
     model.haptics.end(&drag.threshold, committed: steps != 0)
     guard steps != 0, let target = neighbour(line: line, index: index, step: steps) else { return }
     if line.indices.contains(index) { session.captureLiveSnapshot(for: line[index].id) }
+    select(target, keeping: line)
+  }
+
+  private func select(_ target: CoreTab, keeping line: [CoreTab]) {
     drag.committedID = target.id
     model.selectTab(id: target.id)
     guard model.selectedTab?.id == target.id else {
@@ -459,8 +463,8 @@ public struct BrowsingRoot: View {
         session.downloads.markFailuresSeen()
         model.present(.library(.downloads), from: .downloads)
       },
-      previousTab: { if let previous = neighbour(line: line, index: index, step: -1) { model.selectTab(id: previous.id) } },
-      nextTab: { if let next = neighbour(line: line, index: index, step: 1) { model.selectTab(id: next.id) } }
+      previousTab: { if let previous = neighbour(line: line, index: index, step: -1) { select(previous, keeping: line) } },
+      nextTab: { if let next = neighbour(line: line, index: index, step: 1) { select(next, keeping: line) } }
     )
   }
 
