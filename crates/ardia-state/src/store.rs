@@ -132,16 +132,8 @@ pub struct DownloadHistoryWrites {
 
 type CommitHook = Arc<dyn Fn(&BrowserState) + Send + Sync>;
 
-#[derive(Clone)]
-struct Published {
-    state: Arc<BrowserState>,
-    revision: u64,
-    pin_revision: u64,
-    download_progress: u64,
-}
-
 struct Shared {
-    published: arc_swap::ArcSwap<Published>,
+    published: Publication,
     committing: ardia_profile::strict::Mutex<()>,
     ids: IdGen,
     listeners: RwLock<Listeners>,
@@ -254,17 +246,6 @@ pub fn load_state(
     (state, loaded.report, files)
 }
 
-fn pin_inputs_changed(before: &BrowserState, next: &BrowserState) -> bool {
-    !Arc::ptr_eq(&before.windows, &next.windows)
-        || !Arc::ptr_eq(&before.tabs, &next.tabs)
-        || !Arc::ptr_eq(&before.groups, &next.groups)
-        || !Arc::ptr_eq(&before.splits, &next.splits)
-        || !Arc::ptr_eq(&before.profiles, &next.profiles)
-        || !Arc::ptr_eq(&before.persisted, &next.persisted)
-        || !Arc::ptr_eq(&before.settings, &next.settings)
-        || !Arc::ptr_eq(&before.history, &next.history)
-}
-
 impl BrowserStore {
     fn with_shared(
         state: BrowserState,
@@ -273,12 +254,7 @@ impl BrowserStore {
         fence: Option<Arc<crate::persistence::WriteFence>>,
     ) -> Arc<Shared> {
         Arc::new(Shared {
-            published: arc_swap::ArcSwap::from_pointee(Published {
-                state: Arc::new(state),
-                revision: 0,
-                pin_revision: 0,
-                download_progress: 0,
-            }),
+            published: Publication::new(state),
             committing: ardia_profile::strict::Mutex::new(()),
             ids,
             listeners: RwLock::new(Listeners::default()),
@@ -320,7 +296,7 @@ impl BrowserStore {
             true,
             Some(Arc::clone(files.dir().fence())),
         );
-        let pin_guard = PinGuard::new(Arc::clone(&shared.published.load().state));
+        let pin_guard = PinGuard::new(Arc::clone(&shared.published.read().state));
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
             .name("ardia-state-save".into())
@@ -342,11 +318,11 @@ impl BrowserStore {
     }
 
     pub fn snapshot(&self) -> Arc<BrowserState> {
-        Arc::clone(&self.shared.published.load().state)
+        Arc::clone(&self.shared.published.read().state)
     }
 
     pub fn current(&self) -> (u64, Arc<BrowserState>) {
-        let published = self.shared.published.load();
+        let published = self.shared.published.read();
         (published.revision, Arc::clone(&published.state))
     }
 
@@ -355,7 +331,7 @@ impl BrowserStore {
     }
 
     pub fn revision(&self) -> u64 {
-        self.shared.published.load().revision
+        self.shared.published.read().revision
     }
 
     pub fn subscribe(
@@ -402,16 +378,7 @@ impl BrowserStore {
         for hook in self.shared.commit_hooks.read().iter() {
             hook(next);
         }
-        let before = self.shared.published.load_full();
-        let revision = before.revision + 1;
-        self.shared.published.store(Arc::new(Published {
-            state: Arc::clone(next),
-            revision,
-            pin_revision: before.pin_revision + u64::from(pin_inputs_changed(&before.state, next)),
-            download_progress: before.download_progress
-                + u64::from(download_progress::only_progressed(changes)),
-        }));
-        revision
+        self.shared.published.publish(next, changes)
     }
 
     pub fn dispatch(&self, action: Action) -> Result<Outcome, ActionError> {
@@ -906,7 +873,9 @@ struct SaveOutcome {
 
 mod download_progress;
 mod flush;
+mod published;
 mod save;
+use published::{Publication, Published};
 use save::save_dirty;
 
 fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
@@ -963,7 +932,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 pin_revision: revision,
                 download_progress: progress,
                 ..
-            } = shared.published.load().as_ref().clone();
+            } = shared.published.read().as_ref().clone();
             let saved = catch_unwind(AssertUnwindSafe(|| {
                 let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
                 save_dirty(
@@ -1089,7 +1058,7 @@ mod fence_tests {
         let profile = state.profile_order[0].clone();
         let engine = state.engine_profile(&profile);
         let store = BrowserStore::in_memory(state, IdGen::with_launch("history-pins"));
-        let revision = || store.shared.published.load().pin_revision;
+        let revision = || store.shared.published.read().pin_revision;
         let before = revision();
         let mut history = crate::history::History::default();
         history.record_visit("https://pin.example/", "Home", None, 42);

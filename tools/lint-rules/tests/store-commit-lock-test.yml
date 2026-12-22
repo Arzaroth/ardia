@@ -1,7 +1,7 @@
 id: store-commit-lock
 valid:
   - "fn commit_if(&self) { let _commit = self.shared.committing.lock(); }"
-  - "fn current(&self) -> Arc<State> { Arc::clone(&self.shared.published.load().state) }"
+  - "fn current(&self) -> Arc<State> { Arc::clone(&self.shared.published.read().state) }"
 invalid:
   - "fn save_until_shutdown(shared: &Shared) { let _commit = shared.committing.lock(); }"
   - "fn current(&self) -> Arc<State> { let _commit = self.shared.committing.lock(); self.snapshot() }"
