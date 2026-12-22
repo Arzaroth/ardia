@@ -51,13 +51,15 @@ impl AppCoordinator {
         let reply = engine.choose_files_to_open(parent);
         let me = self.weak();
         self.spawn(async move {
-            match reply.await {
-                Ok(paths) => {
-                    if let Some(me) = me.upgrade() {
-                        me.open_chosen_files(window.as_ref(), private, paths);
-                    }
+            let answer = reply.await;
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            match answer {
+                Ok(paths) => me.open_chosen_files(window.as_ref(), private, paths),
+                Err(problem) => {
+                    me.say_the_file_picker_failed(window.as_ref(), &problem.to_string());
                 }
-                Err(problem) => log::debug!("the open panel didn't answer: {problem}"),
             }
         });
         Ok(())

@@ -138,7 +138,9 @@ impl Shell {
                             Ok(paths) => {
                                 coordinator.open_chosen_files(window.as_ref(), private, paths);
                             }
-                            Err(problem) => log::error!("the files to open picker {problem}"),
+                            Err(problem) => {
+                                coordinator.say_the_file_picker_failed(window.as_ref(), &problem);
+                            }
                         }
                     });
             }

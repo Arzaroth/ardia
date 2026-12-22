@@ -374,6 +374,19 @@ impl AppCoordinator {
         self.ask_for_files_to_open(window, private)
     }
 
+    pub(crate) fn say_the_file_picker_failed(&self, window: Option<&WindowId>, problem: &str) {
+        log::error!("the picker for files to open {problem}");
+        if let Some(window) = window {
+            self.notify_toast(
+                window,
+                ToastKind::Error,
+                format!("Couldn't open the file picker\n{problem}"),
+                None,
+                None,
+            );
+        }
+    }
+
     fn files_window(&self, requested: Option<&WindowId>, private: bool) -> Option<WindowId> {
         let state = self.store.snapshot();
         if let Some(requested) = requested.filter(|id| state.window(id.as_str()).is_some()) {
@@ -489,6 +502,27 @@ pub(crate) mod tests {
         let window = state.window_order.first().cloned().expect("a window");
         let tab = state.active_tab(window.as_str()).expect("a tab").id.clone();
         (app, window, tab)
+    }
+
+    #[test]
+    fn a_file_picker_that_fails_says_so_in_the_window_that_asked() {
+        let (app, window, _) = save_test_app("picker-failed");
+        app.say_the_file_picker_failed(Some(&window), "failed: no file chooser");
+        app.say_the_file_picker_failed(Some(&WindowId::new("gone")), "failed: closed");
+        let state = app.store().snapshot();
+        let toasts: Vec<_> = state
+            .windows
+            .values()
+            .flat_map(|window| &window.chrome.toasts)
+            .map(|toast| (toast.kind, toast.message.as_str()))
+            .collect();
+        assert_eq!(
+            toasts,
+            [(
+                ToastKind::Error,
+                "Couldn't open the file picker\nfailed: no file chooser"
+            )]
+        );
     }
 
     #[test]
