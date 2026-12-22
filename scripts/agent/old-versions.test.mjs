@@ -153,9 +153,9 @@ test("the crates come from the repository's own manifests", () => {
   for (const name of ["serde", "tokio"]) assert.ok(!names.has(name), name);
 });
 
-const cargo = process.platform === "darwin" && spawnSync("cargo", ["--version"], { stdio: "ignore" }).status === 0;
+const cargo = process.env.ARDIA_TEST_REAL_CARGO === "1";
 
-test("after a clean-up cargo finds the kept version fresh and builds the removed one again", { skip: !cargo && "needs a Mac with cargo" }, () => {
+test("after a clean-up cargo finds the kept version fresh and builds the removed one again", { skip: !cargo && "needs a build Mac, where ARDIA_TEST_REAL_CARGO=1 starts cargo" }, () => {
   const { home, target, env } = slotFolder();
   const crate = path.join(root, `crate-${serial++}`);
   fs.mkdirSync(path.join(crate, "src"), { recursive: true });
