@@ -26,7 +26,7 @@ const withoutCommentsCache = new Map();
 const withoutComments = (text) => {
   let clean = withoutCommentsCache.get(text);
   if (clean === undefined) {
-    clean = text.replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    clean = text.replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
       (token) => token.startsWith("/") ? token.replace(/[^\n]/g, " ") : token);
     withoutCommentsCache.set(text, clean);
   }
@@ -75,7 +75,7 @@ const production = (text) => {
   const cached = productionCache.get(text);
   if (cached !== undefined) return cached;
   const code = withoutComments(text);
-  const literal = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
+  const literal = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
   const blank = code.replace(literal, (token) => token.replace(/[^\n]/g, " "));
   let kept = "";
   let from = 0;
@@ -118,6 +118,24 @@ const testsThatLeaveFrames = (source) =>
   [...source.matchAll(/#\[test\]\n(?:[ \t]*#\[[^\n]*\]\n)*([ \t]*)fn (\w+)\([\s\S]*?\n\1\}/g)]
     .filter(([body]) => /\brenderer\s*\.draw\(/.test(body) && !/\b(?:finished|wait_until_rendered|waitUntilCompleted)\(/.test(body))
     .map(([, , name]) => name);
+
+test("a Mac launch notes its run before Chromium loads, since a crash no run claims is never sent", () => {
+  const boot = read("crates/ardia-app/src/boot/macos.rs");
+  const launch = boot.slice(boot.indexOf("pub(crate) fn launch("));
+  const noted = launch.indexOf("note_this_run(&config.data_dir)");
+  assert.ok(noted > 0 && noted < launch.indexOf("load()"));
+});
+
+test("both ways a session ends mark the run as still alive, since a helper started after the last mark is never claimed", () => {
+  const body = (path, name) => {
+    const text = read(path);
+    const start = text.indexOf(`pub fn ${name}() {`);
+    assert.ok(start >= 0, name);
+    return text.slice(start, text.indexOf("\n}", start));
+  };
+  assert.match(body("crates/ardia-app/src/telemetry_events.rs", "session_ending"), /^pub fn session_ending\(\) \{\s*note_still_running\(\);/);
+  for (const name of ["session_ending_captures", "quit"]) assert.match(body("crates/ardia-app/src/telemetry/mod.rs", name), /telemetry_events::session_ending\(\);/);
+});
 
 test("every Metal test that draws waits for its frames, since one left on a CI Mac's shared GPU fails another test", () => {
   const body = (line) => `    #[test]\n    fn draws() -> Result<()> {\n        ${line}\n        Ok(())\n    }`;
@@ -249,6 +267,17 @@ test("Copy Link shows its toast before asking the page anything and never waits 
   const commands = production(read(`${ui}/window/commands.rs`));
   const copy = block(commands, /fn copy_url\([^{]+\{([\s\S]*?)\n    \}/, "copy_url");
   assert.doesNotMatch(copy, /tab_info\(|evaluate_page\(/, "Copy Link must not wait on the engine or the page before its toast");
+});
+
+test("search suggestions are asked for only where typing is waited out and the search engine's rest is kept (#13284)", () => {
+  const callers = (call) => crateRustPaths
+    .filter((path) => !/(?:^|[/_])tests?(?:\.rs|\/)/.test(path) && call.test(production(read(path))));
+  assert.deepEqual(callers(/\.search_suggestions\(/), [`${ui}/omnibox/provider_queries.rs`],
+    "ask through query_engine or query_providers, which wait for a pause and drop the request when the text changes");
+  assert.deepEqual(callers(/call_service\(\s*"ac_search_suggest"|\bsearch\(\)\s*\.suggest\(/), [`${app}/ntp_extras.rs`],
+    "send suggestion requests through fetch_search_suggestions, which spaces them out and backs off after a 429");
+  assert.equal(production(read(`${ui}/omnibox/provider_queries.rs`)).match(/from_millis\(REMOTE_DEBOUNCE_MS\)/g)?.length, 2,
+    "both senders wait for a pause in typing");
 });
 
 test("every close Ardia dispatches says who picked the tab, and an automatic one asks the shared answer first (#13211)", () => {
@@ -485,6 +514,16 @@ test("the overflow resync names every TabInfo field and re-reads each engine val
   assert.deepEqual([...named].sort(), [...fields].sort());
   assert.match(resync, /self\.note_engine_zoom\(\s*engine_tab,\s*\*zoom_factor,\s*crate::engine_zoom::ZoomReport::Resync,?\s*\)/);
   assert.match(resync, /theme_color: engine_tints\s*\.then\(/);
+  assert.match(resync, /self\.resync_page_chrome\(&tab, engine_tab, \*has_dev_tools, \*fullscreen\);/);
+  assert.match(resync, /self\.resync_icon\(&tab, &info\);/);
+  assert.match(production(read(`${app}/events_pump/resync_page.rs`)), /info\.favicon_url\.as_deref\(\)/);
+  const desktop = production(read("crates/ardia-engine/src/desktop.rs"));
+  assert.match(desktop, /"favicon" => events\.push\(entry\.favicon_changed\(tab, text\("url"\)\)\)/);
+  assert.match(desktop, /DevToolsChanged \{ tab, open, \.\. \} => state\.note_dev_tools\(\*tab, \*open\)/);
+  const chrome = production(read("crates/ardia-engine/src/desktop/page_chrome.rs"));
+  assert.match(chrome, /self\.info\.favicon_url = url\.clone\(\);/);
+  assert.match(desktop, /entry\.info\.fullscreen = Some\(fullscreen\);/);
+  assert.match(chrome, /entry\.info\.has_dev_tools = open;/);
   assert.match(pump, /EngineEvent::ZoomChanged \{ tab, zoom \} => \{\s*self\.note_engine_zoom\(tab, zoom, crate::engine_zoom::ZoomReport::Event\);/);
   const reconcile = production(read(`${app}/reconcile.rs`));
   assert.match(reconcile, /ardia_state::zoom::to_send\(listed\.zoom, applied\.zoom\)/);
@@ -1200,7 +1239,7 @@ function threadImports(code) {
 }
 
 function threadTimers(source) {
-  const code = production(source).replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const code = production(source).replace(/"(?:\\[\s\S]|[^"\\])*"/g, '""');
   const { threadModules, spawnNames, builderNames, sleepNames } = threadImports(code);
   const mods = threadModules.join("|");
   const builders = ["Builder", ...builderNames].join("|");
@@ -1256,7 +1295,7 @@ test("app and UI timers and loops never add a dedicated worker thread", () => {
 });
 
 function threadSleeps(source) {
-  const code = production(source).replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const code = production(source).replace(/"(?:\\[\s\S]|[^"\\])*"/g, '""');
   const { threadModules, spawnNames, builderNames, sleepNames } = threadImports(code);
   const mods = threadModules.join("|");
   const bare = (names) => names.map((name) => String.raw`(?<![.:])\b${name}\s*\(`);
@@ -1274,6 +1313,9 @@ test("production code drops test modules at any indent", () => {
   const source = "fn live() {}\nmod inner {\n    #[cfg(test)]\n    mod tests {\n        fn t() { sleep(); }\n    }\n}\n";
   assert.ok(!production(source).includes("sleep"));
   assert.ok(production(source).includes("fn live"));
+  const continued = 'fn live() {}\n#[cfg(test)]\nmod tests {\n    const SQL: &str = "a \\\n        }} // b";\n    fn t() { sleep(); }\n}\nfn after() {}\n';
+  assert.ok(!production(continued).includes("sleep"), "a string continued on the next line doesn't end the test module early");
+  assert.ok(production(continued).includes("fn after"));
 });
 
 test("app and UI files that spawn threads keep their thread::sleep budget", () => {
@@ -1729,7 +1771,7 @@ test("the file icon cache reads time only from the app's injected clock", () => 
 });
 
 const ownedElementState = /(?:\.|\bWindow::)with_(?:optional_)?element_state\s*(?:::<[\s\S]*?>)?\s*\(/;
-const rustLiteral = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
+const rustLiteral = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
 const ownedElementStateCalls = (text) => ownedElementState.test(production(text).replace(rustLiteral, (token) => token.replace(/[^\n]/g, " ")));
 
 test("GPUI draws borrow element state in place instead of moving it out and back", () => {
@@ -2334,7 +2376,7 @@ test("the corner plate rule rejects the raw page-top anchors it targets", () => 
 });
 
 function unbudgetedRows(source, horizontalByDefault = false) {
-  const code = production(source).replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const code = production(source).replace(/"(?:\\[\s\S]|[^"\\])*"/g, '""');
   return [...code.matchAll(/\bdiv\(\)/g)].flatMap((match) => {
     let end = match.index + match[0].length;
     const methods = new Set();
@@ -2366,7 +2408,7 @@ test("sidebar and toolbar rows reserve width or clip horizontal overflow", () =>
 
 const opaqueWhite = new RegExp(String.raw`^(?:(?:(?:::)?gpui::)?(?:(?:Hsla::)?white\(\)|rgb\(\s*0x[fF]{6}\s*\)|rgba\(\s*0x[fF]{8}\s*\))|(?:(?:crate::primitives::theme_bridge::)?hsla\(\s*)?(?:(?:ardia_theme::)?RgbaColor::WHITE)(?:\s*,?\s*\))?)(?:\.into\(\))?$`);
 const surfaceCalls = /\.(?:bg|attach|set_background)\s*\(/g;
-const rustLiterals = /\bb?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"|b?'(?:\\.|[^'\\\n])'/g;
+const rustLiterals = /\bb?r(#*)"[\s\S]*?"\1|b?"(?:\\[\s\S]|[^"\\])*"|b?'(?:\\.|[^'\\\n])'/g;
 const letHeads = /\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=(?![=>])/g;
 const assignments = /(?<![\w.:])(\w+)\s*=(?![=>])/g;
 
@@ -2834,7 +2876,7 @@ const blankLiteralsCache = new Map();
 const blankLiterals = (code) => {
   let blanked = blankLiteralsCache.get(code);
   if (blanked === undefined) {
-    blanked = code.replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g,
+    blanked = code.replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])'/g,
       (token) => token.replace(/[^\n]/g, " "));
     blankLiteralsCache.set(code, blanked);
   }
@@ -3139,6 +3181,16 @@ function checkRustStructure(paths, ceilings, source = read) {
 
 const crateRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "crates/*.rs"], { cwd: root, encoding: "utf8" })
   .split("\0").filter(Boolean).sort();
+
+test("release builds can't read the debug switches (#12100)", () => {
+  const switched = crateRustPaths.filter((path) => /"ARDIA_DEBUG_/.test(read(path)));
+  assert.deepEqual(switched, ["crates/ardia-engine/src/events/loss/debug_switch.rs"], "read an ARDIA_DEBUG_ variable only in a debug_switch.rs module");
+  for (const path of crateRustPaths.filter((path) => read(path).includes("debug_switch"))) {
+    const uses = withoutComments(read(path)).matchAll(/([^\n]*)\n[^\n]*\bdebug_switch(?:;|::)/g);
+    for (const [, before] of uses) assert.equal(before.trim(), "#[cfg(debug_assertions)]", `${path} must put #[cfg(debug_assertions)] right above each use of debug_switch`);
+  }
+  assert.match(read("crates/ardia-engine/src/events/loss.rs"), /^#\[cfg\(debug_assertions\)\]\nmod debug_switch;/m);
+});
 
 test("AppKit's shared clear colour exists before Chromium replaces dealloc (#13505)", () => {
   const boot = production(read(`${app}/boot/macos.rs`));
@@ -5547,6 +5599,11 @@ function checkProfiledLaunches(source) {
   for (const [path, name] of [[`${app}/boot.rs`, "launch"], [`${app}/hosted_desktop/mod.rs`, "start"]]) {
     assert.match(body(path, name), /\bprofiling::start\s*\(/, `${path}::${name} must start profiling, or that launch never sends app_freeze or perf_gpui (#12391)`);
   }
+  const profileOwned = (code, claim) => code.search(claim) >= 0 && code.search(claim) < code.search(/\bprofiling::start\s*\(/);
+  assert.ok(profileOwned(body(`${app}/boot.rs`, "launch"), /instance::claim\(/) && profileOwned(body(`${app}/hosted_desktop/mod.rs`, "start"), /prepare_profile\(/)
+    && /instance::claim\(/.test(body(`${app}/hosted_desktop/mod.rs`, "prepare_profile")), "profiling must start after the instance lock is held, or a second instance sends and erases the running one's freeze note");
+  const quit = body(`${app}/boot/shutdown.rs`, "persist_and_stop_by");
+  assert.ok(quit.search(/profiling::stop\(/) >= 0 && quit.search(/profiling::stop\(/) < quit.lastIndexOf("done.send("), "a quit must stop profiling before it lets the process end, or a slow clean quit leaves a freeze note");
   const turn = /main_loop::main_loop_turn\s*\(/;
   assert.match(body("third_party/gpui/gpui_linux/src/linux/platform.rs", "dispatch_attached"), turn, "an attached Linux dispatch must be a main-loop turn for the freeze watcher");
   assert.match(production(source("third_party/gpui/gpui_linux/src/linux/wayland/client.rs")), /\.set_display_dispatch\(Some\(main_loop_turn_around\(/, "the host's direct Wayland display dispatch must be a main-loop turn");
@@ -5565,6 +5622,12 @@ test("every desktop launch starts profiling and attached loops report their turn
   checkProfiledLaunches(read);
   assert.throws(() => checkProfiledLaunches((path) => path === `${app}/hosted_desktop/mod.rs`
     ? read(path).replace(/crate::profiling::start\(&config\.data_dir\);/, "")
+    : read(path)), assert.AssertionError);
+  assert.throws(() => checkProfiledLaunches((path) => path === `${app}/hosted_desktop/mod.rs`
+    ? read(path).replace("crate::instance::claim(", "crate::instance::peek(")
+    : read(path)), assert.AssertionError);
+  assert.throws(() => checkProfiledLaunches((path) => path === `${app}/boot/shutdown.rs`
+    ? read(path).replace(/(\s*crate::profiling::stop\(\);)([\s\S]*?stop_extras\(\);)/, "$2$1")
     : read(path)), assert.AssertionError);
   assert.throws(() => checkProfiledLaunches((path) => path === "third_party/gpui/gpui_windows/src/events.rs"
     ? read(path).replace("gpui::main_loop::modal_loop_entered();", "gpui::main_loop::main_loop_waiting();")

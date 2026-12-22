@@ -21,6 +21,11 @@ build scripts and docs aren't shipped and aren't scanned.
   uses `URLSession` on the Mac. They follow the `HTTP_PROXY` and `HTTPS_PROXY` variables and the system proxy on macOS and Windows,
   but no extension or Chromium policy proxy, and they belong to no profile: they never carry a site's Chromium cookies
   and keep no cookie store.
+  Once a request has been on HTTPS, no redirect takes it to HTTP, and only `http` and `https` addresses are followed, at
+  most ten times (`crates/ardia-app/src/net/redirects.rs`). A request with a body (telemetry, reports, sign-in) follows
+  no redirect, one with headers such as a token follows only on its own host and port, and only a plain `GET` such as the
+  Mac update feed may go to another host. A plugin's own fetches use the same HTTPS rule: they may start on `http` and
+  may cross hosts, with the plugin's headers and body, as `fetch` does on the web.
 - **Direct sockets.** A plugin's WebSocket and TCP calls and the Remote Control relay connect straight to the host,
   through no proxy.
 
@@ -37,7 +42,7 @@ build scripts and docs aren't shipped and aren't scanned.
 | `api.github.com` | Linux release list for updates | Chromium system context | Yes | App-wide | App-wide | None | Automatic update checks on | Install updates automatically | `engine/ardiacore-linux/src/ardia/linux/ac_linux_updates_policy.h` |
 | `services.helium.imput.net` | The `!bang` list (`/bangs.json`), refreshed at most once a day when you type `!`; no query is sent | Ephemeral URLSession with no cookies (Mac), Chromium system context (Linux and Windows) | Yes | Any window can start it, a private one included: typing `!` there can start the once-a-day refresh of the public list, with no query, no cookies and no profile | App-wide | None | You type `!` in the address bar | None; the bundled list works offline | `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_bang_list_policy.h` |
 | `www.google.com`, `api.bing.com`, `duckduckgo.com`, `ac.ecosia.org`, `search.brave.com`, `www.startpage.com`, `search.yahoo.com`, `www.baidu.com`, `suggest.yandex.com` | Search suggestions from the profile's search engine as you type | The window profile's Chromium network context | Yes, plus extension and policy proxies | Off | Each window asks with its own profile | Mac and Windows: that engine's own cookies from the profile, as Chrome does, never saved; Linux: none | Suggest while typing on | Settings › Profiles › Suggest while typing | `crates/ardia-omnibox/src/engines.rs`, `engine/chromium/src/chrome/browser/ardia/ac_search_suggest.cc`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_suggest_policy.h` |
-| A page's icon host (from the page) | The icon a page reports, and the icon the app fetches when Chromium hasn't stored one | The tab's own profile's network context (a private tab's is its off-the-record one, as for the page's own requests) | Yes, plus extension and policy proxies | A private tab's reported icon loads through its own off-the-record profile and the app fetches no missing icon for it; the private window reads regular profiles' local icon stores read-only (see below, #3837) | Only the tab's own profile fetches | Mac: no cookies (the profile's icon fetcher); Linux: Chromium's page image download from the tab, which can send the tab profile's cookies for that host like the page's own requests | Shown tabs only | None | `crates/ardia-app/src/favicons.rs`, `crates/ardia-app/src/icon_loader.rs`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_favicons.cc` |
+| A page's icon host (from the page) | The icon a page reports, and the icon the app fetches when its own icon cache (`<data dir>/Favicons`, up to 7 days) has none and Chromium's icon store has none or hasn't answered yet, as on the first paint after launch. A bookmark with a saved icon address is fetched without asking Chromium's store | The tab's own profile's network context (a private tab's is its off-the-record one, as for the page's own requests) | Yes, plus extension and policy proxies | A private tab's reported icon loads through its own off-the-record profile and the app fetches no missing icon for it; the private window reads regular profiles' local icon stores read-only (see below, #3837) | Only the tab's own profile fetches | Mac: no cookies (the profile's icon fetcher); Linux: Chromium's page image download from the tab, which can send the tab profile's cookies for that host like the page's own requests | Shown tabs only | None | `crates/ardia-app/src/favicons.rs`, `crates/ardia-app/src/icon_loader.rs`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_favicons.cc` |
 | A search engine's or scoped site's host (from the engine or page) | `https://<host>/favicon.ico` for the icons in Settings › Profiles › Search and the address bar's scope chip, when no bundled or stored icon exists | The given profile's Chromium network context (Default in Settings, the window's own in the address bar) | Yes, plus extension and policy proxies | Not fetched for a private window's profile | That profile only | No cookies | The row is shown | None | `crates/ardia-app/src/icon_loader.rs` |
 | Media artwork hosts (from the page) | The Media Session artwork a page names, or its video's poster, for a session that is playing or paused but still shown in the sidebar and mini players | The tab's own profile's icon fetcher (`fetchIcon`, credentials omitted, 2 MiB cap) on macOS, Linux and Windows | Yes, plus extension and policy proxies | A private tab's artwork loads through its own off-the-record profile, as the page's own requests | The tab's own profile only | No cookies | A tab's media session, playing or paused, is shown in a player | None | `crates/ardia-app/src/media_artwork.rs`, `engine/ardiacore/src/ardia/core/ac_icon_fetch.mm`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc`, `crates/ardia-engine/src/page_script.js` |
 | Website notification icons (from the page) | The icon of a site's notification | The tab's own profile's Chromium network context, then a local file or `data:` image; the notification layer refuses anything else | Yes | Private windows post no notifications | The tab's own profile only | No cookies (Mac); Windows and Linux attach no site icon through this path | The site has notification permission | Block the site's notifications | `crates/ardia-app/src/page_notifications.rs` |
@@ -64,10 +69,12 @@ them (`packages/sync/sync.md`). Only Google Drive sync, listed above, sends anyt
 
 ### Site icons on phones
 
-Ardia asks the site itself for its icon, never a third party that would learn which sites you open.
+Ardia asks the site itself for its icon, never a third party that would learn which sites you open. A site can redirect
+its own icon to another host, such as its image host, and Ardia follows that, as it does for the page's other files.
 
 - iPhone (`apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift`): `https://<host>/apple-touch-icon.png`, then
-  `https://<host>/favicon.ico`, with no cookies. Answers stay in the app's own `Caches/SiteIcons`, 8 MB at most. In
+  `https://<host>/favicon.ico`, with no cookies, and only from public addresses. Answers stay in the app's own
+  `Caches/SiteIcons`, 8 MB at most, until you clear the cache or your data. In
   Incognito the app requests no icon and stores none. It shows an icon regular tabs already loaded in this run, or a letter.
 - Android (`apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt`): the icon the page names, or
   `/favicon.ico` on its host, with no cookies. Incognito icons stay in memory.
@@ -117,8 +124,12 @@ never sends the everyday app's crashes, and the everyday app never sends that la
   profile the app notes when it first ran with such an engine, and never reads a crash written before that, however long
   sharing has been on. A launch with an older engine starts that over. It also reads nothing when
   `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
-- **macOS** keeps every copy's crash reports in one folder for the user, so there a report is matched to the app by its
-  path and version, which can't tell two running copies apart (#13316).
+- **macOS** keeps every copy's crash reports in one folder for the user. So each launch notes its process ID and start
+  time in its own data folder (`telemetry-runs`, never sent; each look for crashes keeps the newest 64), and marks that
+  note at each hourly look for crashes, when a page process ends and when it quits. A report is read only when it names
+  one of those launches: the browser by its own ID and start time, any other process by the browser that started it, and
+  only if it started before that launch's last mark, because macOS can give the ID to another copy later. A copied data
+  folder claims none of the original's.
 
 A crash from while sharing was off is never sent, then or later. If the settings don't say when sharing was turned on,
 it counts from the first time the app looks, so no older crash is sent. What's sent is the module and offset of each
@@ -137,6 +148,25 @@ percentages and counts. The lists are in `crates/ardia-profile/src/freeze/cause.
 described in `crates/ardia-telemetry/port-fields.json`. On a Mac Ardia works them out from the names of the macOS
 functions it was stopped in. Those names stay on the Mac, as do file names, other programs' names and anything on the
 stack: what's sent is offsets into Ardia, its engine and macOS. With sharing off nothing is sent, then or later.
+
+A freeze that ends in a force quit is sent by the next launch. While sharing is on, a freeze that reaches 2 seconds is
+written to one file, `freeze-note` in the data folder: at most 4 KB, readable only by the user on macOS and Linux and
+with the data folder's permissions on Windows. It holds the event's own fields, Ardia's version and the sharing period's
+ID. It is emptied, then erased, when the freeze ends, before its 10-second report goes out, on quit and when sharing is
+turned off, and an empty note is never sent, even if erasing it fails. The next launch erases what is left before it
+sends anything, and sends it only when sharing is on and was never turned off since. A damaged, oversized or linked file
+is erased and never sent (`crates/ardia-profile/src/stuck_note.rs`).
+
+## Where a Windows crash dump is kept
+
+On Windows a dump stays on the computer, in `Crashpad` inside the profile the engine opened. An app launch with
+`ARDIA_DATA_DIR` always uses the profile in that folder, or ends before the crash handler starts. Without it, and for a
+headless launch, a `UserDataDir` policy picks the profile first and `--user-data-dir` second, whatever the app's own
+data folder is. The app then refuses to start on a profile that isn't its own, but a crash before it checks leaves its
+dump in the profile the engine opened. Only the Ardia that normally uses that profile collects it, and it sends a report
+only under the sharing choice in its own Settings, which covers all its profiles. Like any file in the profile, the dump
+can be opened by other programs running as the same Windows user. `BREAKPAD_DUMP_LOCATION` is ignored whenever
+`ArdiaApp.dll` is beside `Ardia.exe`, as it is in every install.
 
 ## Hosts named in the source that Ardia doesn't contact
 

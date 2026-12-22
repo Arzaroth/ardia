@@ -62,7 +62,7 @@ async function holdLock({ root, env, cleanup }, name = "pod") {
   const ready = join(root, "ready");
   const gate = join(root, "gate");
   assert.equal(spawnSync("mkfifo", [gate]).status, 0);
-  const holder = spawn(locked, [name, "--wait", "10", "--", "bash", "-c", `touch "${ready}"; read -r _ < "${gate}"`], { env, stdio: "ignore", detached: true });
+  const holder = spawn(locked, [name, "--wait", "10", "--", "bash", "-c", `exec 3<>"${gate}"; touch "${ready}"; read -r _ <&3`], { env, stdio: "ignore", detached: true });
   const exited = new Promise((resolve) => holder.once("exit", (code, signal) => resolve(code ?? signal)));
   let released;
   const release = () =>
@@ -285,6 +285,18 @@ test("cargo slots: under a machine cap every slot together stays within it, what
     assert.ok(total <= Number(/cores (\d)/.exec(cap)[1]), `${cap}: ${total}`);
     assert.ok(jobs.length >= slots, cap);
   }
+});
+
+test("cargo slots: a caller can't raise the cap with any setting", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = cappedEnv(t, "");
+  const cap = join(root, "home", ".config", "ardia", "cargo-cap");
+  mkdirSync(dirname(cap), { recursive: true });
+  writeFileSync(cap, "cores 1\nbuild-slots 1\ncheck-slots 0\n");
+  const asked = { ...env, HOME: join(root, "home"), AC_CARGO_BUILD_SLOTS: "8", AC_CARGO_CHECK_SLOTS: "8", CARGO_BUILD_JOBS: "64", RUST_TEST_THREADS: "64", NEXTEST_TEST_THREADS: "64" };
+  assert.deepEqual(lanes({ ...asked, AC_LOCK_ROOT: "", AC_CARGO_CAP_FILE: join(root, "absent") }), { "cargo-build-1": 1 }, "the cap file moves only for tests, with their own locks");
+  delete asked.AC_CARGO_CAP_FILE;
+  const run = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", 'echo "$CARGO_BUILD_JOBS $RUST_TEST_THREADS $NEXTEST_TEST_THREADS"'], { env: asked, encoding: "utf8", timeout: 20_000 });
+  assert.deepEqual([run.status, run.stdout], [0, "1 1 1\n"], run.stderr);
 });
 
 test("cargo slots: a one-slot cap leaves one slot for builds and checks alike", { skip: !canLock && "needs lockf or flock" }, async (t) => {
