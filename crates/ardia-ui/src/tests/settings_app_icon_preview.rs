@@ -118,6 +118,7 @@ fn app_icon_selection_keeps_labels_still_and_the_check_clear(cx: &mut TestAppCon
         .debug_bounds("app-icon-check")
         .expect("selection check");
     assert!(previous.right() <= check.left(), "{previous:?} {check:?}");
+    assert!(check.right() <= after.left(), "{check:?} {after:?}");
 }
 
 #[gpui::test]
