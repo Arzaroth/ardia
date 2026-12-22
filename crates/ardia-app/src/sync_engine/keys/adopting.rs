@@ -2,17 +2,13 @@ use crate::sync_engine::keys::{FileKeyStore, KeyStore};
 use std::path::Path;
 use zeroize::Zeroizing;
 
-pub(crate) trait SecureKeyStore: KeyStore {
-    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
-}
-
 pub(crate) struct AdoptingKeyStore {
-    secure: Box<dyn SecureKeyStore>,
+    secure: Box<dyn KeyStore>,
     legacy: FileKeyStore,
 }
 
 impl AdoptingKeyStore {
-    pub(crate) fn new(secure: Box<dyn SecureKeyStore>, legacy_directory: &Path) -> Self {
+    pub(crate) fn new(secure: Box<dyn KeyStore>, legacy_directory: &Path) -> Self {
         AdoptingKeyStore {
             secure,
             legacy: FileKeyStore::new(legacy_directory),
@@ -21,14 +17,7 @@ impl AdoptingKeyStore {
 }
 
 impl KeyStore for AdoptingKeyStore {
-    fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        self.load_checked(account)
-            .inspect_err(|problem| log::warn!("[sync] the sync key couldn't be read: {problem}"))
-            .ok()
-            .flatten()
-    }
-
-    fn load_checked(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    fn lookup(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         if let Some(found) = self.secure.lookup(account)? {
             if self
                 .legacy
@@ -39,7 +28,7 @@ impl KeyStore for AdoptingKeyStore {
             }
             return Ok(Some(found));
         }
-        let Some(legacy) = self.legacy.load_checked(account)? else {
+        let Some(legacy) = self.legacy.lookup(account)? else {
             return Ok(None);
         };
         let adopted = self.secure.save(&legacy, account)
@@ -61,6 +50,10 @@ impl KeyStore for AdoptingKeyStore {
             self.legacy.delete(account);
         }
         saved
+    }
+
+    fn reachable(&self, account: &str) -> bool {
+        self.secure.reachable(account)
     }
 
     fn delete(&self, account: &str) {

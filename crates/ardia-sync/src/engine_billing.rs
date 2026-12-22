@@ -30,7 +30,7 @@ impl SyncEngine {
     ) -> Result<(KeySecret, Arc<Relay>), RelayError> {
         let secret = self
             .key_store
-            .load_checked(device)
+            .lookup(device)
             .map_err(|_| RelayError::Credentials)?
             .and_then(|bytes| KeySecret::parse(&bytes))
             .filter(|key| matches!(key, KeySecret::RelayOwner(_)))

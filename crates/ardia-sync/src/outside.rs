@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -5,6 +6,7 @@ use ardia_state::ProfileId;
 use ardia_state::actions::Action;
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use parking_lot::Mutex;
+use zeroize::Zeroizing;
 
 use super::host::SyncHost;
 use super::keys::{KeyState, KeyStore, decode_sync_keys};
@@ -24,6 +26,7 @@ pub struct EngineOutside {
     ubiquity: Arc<dyn Ubiquity>,
     data_dir: PathBuf,
     active: Mutex<Active>,
+    unreachable: Mutex<HashSet<String>>,
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -46,6 +49,7 @@ impl EngineOutside {
             ubiquity,
             data_dir: data_dir.to_path_buf(),
             active: Mutex::new(Active::default()),
+            unreachable: Mutex::default(),
         }
     }
 
@@ -56,25 +60,62 @@ impl EngineOutside {
         };
     }
 
-    pub fn key_for(&self, device: &str, folder: Option<&str>) -> Option<Arc<SyncKeys>> {
+    pub fn key_for(
+        &self,
+        device: &str,
+        folder: Option<&str>,
+    ) -> Result<Option<Arc<SyncKeys>>, String> {
         let relay = folder.and_then(ardia_state::sync_api::relay_url).is_some();
-        let secret = self.key_store.load(device)?;
-        decode_sync_keys(&secret, relay)
+        let secret = self.stored_key(device)?;
+        Ok(secret.and_then(|secret| decode_sync_keys(&secret, relay)))
     }
 
-    fn forget_key(&self, device: &str) -> EffectOutcome {
-        self.key_store.delete(device);
+    fn stored_key(&self, device: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        let stored = self.key_store.lookup(device);
+        if stored.is_err() {
+            self.unreachable.lock().insert(device.to_owned());
+        }
+        stored
+    }
+
+    fn reachable(&self, device: &str) -> bool {
+        let reachable = self.key_store.reachable(device);
+        if !reachable {
+            log::warn!("[sync] the keyring is locked, so removing sync's key or data waits");
+            self.unreachable.lock().insert(device.to_owned());
+        }
+        reachable
+    }
+
+    fn waits_for_next_launch(&self, device: &str, at_launch: bool) -> bool {
+        self.unreachable.lock().contains(device) || (at_launch && !self.reachable(device))
+    }
+
+    fn forget_key(&self, device: &str, at_launch: bool) -> EffectOutcome {
+        let waits = self.waits_for_next_launch(device, at_launch);
+        if !waits {
+            self.key_store.delete(device);
+        }
         if self.active.lock().device.as_deref() == Some(device) {
             self.keys.set(None);
             super::owner_check::revoke();
             self.active.lock().device = None;
         }
-        let relay_key_gone = super::relay::Relay::device_key_gone(self.key_store.as_ref(), device);
-        if self.key_store.load(device).is_some() || !relay_key_gone {
-            log::warn!("[sync] the old sync key couldn't be removed yet");
+        if waits || !self.reachable(device) {
             return EffectOutcome::Later;
         }
-        EffectOutcome::Done
+        let relay_key_gone = super::relay::Relay::device_key_gone(self.key_store.as_ref(), device);
+        match self.stored_key(device) {
+            Ok(None) if relay_key_gone => EffectOutcome::Done,
+            Ok(_) => {
+                log::warn!("[sync] the old sync key couldn't be removed yet");
+                EffectOutcome::Later
+            }
+            Err(problem) => {
+                log::warn!("[sync] can't tell yet whether the old sync key is gone: {problem}");
+                EffectOutcome::Later
+            }
+        }
     }
 
     fn in_use(&self, folder: &Path, chain: &Path) -> Option<bool> {
@@ -87,14 +128,21 @@ impl EngineOutside {
         Some(same_folder(&mine, chain))
     }
 
-    fn leave_relay(&self, folder: &str, device: &str) -> EffectOutcome {
+    fn leave_relay(&self, folder: &str, device: &str, at_launch: bool) -> EffectOutcome {
         use super::relay::{Relay, RelayError};
         let Some(url) = ardia_state::sync_api::relay_url(folder) else {
             return EffectOutcome::Done;
         };
-        let secret = match self.key_store.load_checked(device) {
+        if self.waits_for_next_launch(device, at_launch) {
+            return EffectOutcome::Later;
+        }
+        let secret = match self.stored_key(device) {
+            Ok(None) if !self.reachable(device) => return EffectOutcome::Later,
             Ok(secret) => secret,
-            Err(_) => return EffectOutcome::Later,
+            Err(problem) => {
+                log::warn!("[sync] leaving the relay waits for its key: {problem}");
+                return EffectOutcome::Later;
+            }
         };
         let Some(keys) = secret
             .as_ref()
@@ -124,16 +172,27 @@ impl EngineOutside {
         }
     }
 
-    fn delete_chain(&self, folder: &str, device: &str) -> EffectOutcome {
+    fn delete_chain(&self, folder: &str, device: &str, at_launch: bool) -> EffectOutcome {
         if ardia_state::sync_api::relay_url(folder).is_some() {
             log::warn!(
                 "[sync] the sync relay deletes its data before sync stops, so nothing is left to do"
             );
             return EffectOutcome::Done;
         }
-        let Some(keys) = self.key_for(device, Some(folder)) else {
-            log::warn!("[sync] the sync data can't be deleted without its key, so it stays");
-            return EffectOutcome::Done;
+        if self.waits_for_next_launch(device, at_launch) {
+            return EffectOutcome::Later;
+        }
+        let keys = match self.key_for(device, Some(folder)) {
+            Ok(Some(keys)) => keys,
+            Ok(None) if !self.reachable(device) => return EffectOutcome::Later,
+            Ok(None) => {
+                log::warn!("[sync] the sync data can't be deleted without its key, so it stays");
+                return EffectOutcome::Done;
+            }
+            Err(problem) => {
+                log::warn!("[sync] deleting sync data waits for its key: {problem}");
+                return EffectOutcome::Later;
+            }
         };
         if let Some(account) = ardia_state::sync_api::google_drive_account(folder) {
             let is_current = self.active.lock().folder.as_deref() == Some(Path::new(folder));
@@ -206,7 +265,7 @@ impl Outside for EngineOutside {
         self.host.quitting()
     }
 
-    fn run(&self, effect: &Effect, _at_launch: bool) -> EffectOutcome {
+    fn run(&self, effect: &Effect, at_launch: bool) -> EffectOutcome {
         match effect {
             Effect::StoreMark { mark } => {
                 if !self.host.quitting() {
@@ -224,8 +283,8 @@ impl Outside for EngineOutside {
             Effect::CreateProfile {
                 profile, details, ..
             } => self.create_profile(profile, details),
-            Effect::DeleteChain { folder, device } => self.delete_chain(folder, device),
-            Effect::LeaveRelay { folder, device } => self.leave_relay(folder, device),
+            Effect::DeleteChain { folder, device } => self.delete_chain(folder, device, at_launch),
+            Effect::LeaveRelay { folder, device } => self.leave_relay(folder, device, at_launch),
             Effect::ForgetDrive { account } => {
                 let in_use = self
                     .active
@@ -243,7 +302,7 @@ impl Outside for EngineOutside {
                     EffectOutcome::Later
                 }
             }
-            Effect::ForgetKey { device } => self.forget_key(device),
+            Effect::ForgetKey { device } => self.forget_key(device, at_launch),
         }
     }
 }

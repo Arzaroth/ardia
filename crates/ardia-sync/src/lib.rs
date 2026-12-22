@@ -347,6 +347,8 @@ impl SyncEngine {
                 let device = doc.device_id.clone()?;
                 outside
                     .key_for(&device, doc.folder.as_deref())
+                    .ok()
+                    .flatten()
                     .map(|key| (device, key))
             });
         let key_for = |device: &str| {

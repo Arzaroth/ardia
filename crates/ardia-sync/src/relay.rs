@@ -214,7 +214,7 @@ impl Relay {
     ) -> Result<Option<SigningKey>, RelayError> {
         let account = format!("{DEVICE_KEY_PREFIX}{device_id}");
         let saved = key_store
-            .load_checked(&account)
+            .lookup(&account)
             .map_err(|_| RelayError::Credentials)?;
         if let Some(saved) = saved {
             let seed = Zeroizing::new(
@@ -243,7 +243,7 @@ impl Relay {
     pub fn device_key_gone(key_store: &dyn KeyStore, device_id: &str) -> bool {
         let account = format!("{DEVICE_KEY_PREFIX}{device_id}");
         key_store.delete(&account);
-        matches!(key_store.load_checked(&account), Ok(None))
+        matches!(key_store.lookup(&account), Ok(None))
     }
 
     pub fn new(

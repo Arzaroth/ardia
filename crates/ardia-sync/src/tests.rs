@@ -1428,15 +1428,11 @@ impl FaultyKeys {
 
 #[cfg(unix)]
 impl KeyStore for FaultyKeys {
-    fn load(&self, account: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-        self.load_checked(account).ok().flatten()
-    }
-
-    fn load_checked(&self, account: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
+    fn lookup(&self, account: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
         if account.starts_with("relay-") && Self::set(&self.faults.relay_key_unreadable) {
             return Err("the key store is locked".to_owned());
         }
-        self.files.load_checked(account)
+        self.files.lookup(account)
     }
 
     fn save(&self, secret: &[u8], account: &str) -> bool {
