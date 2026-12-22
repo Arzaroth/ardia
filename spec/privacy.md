@@ -124,12 +124,14 @@ never sends the everyday app's crashes, and the everyday app never sends that la
   profile the app notes when it first ran with such an engine, and never reads a crash written before that, however long
   sharing has been on. A launch with an older engine starts that over. It also reads nothing when
   `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
-- **macOS** keeps every copy's crash reports in one folder for the user. So each launch notes its process ID and start
-  time in its own data folder (`telemetry-runs`, never sent; each look for crashes keeps the newest 64), and marks that
-  note at each hourly look for crashes, when a page process ends and when it quits. A report is read only when it names
+- **macOS** keeps every copy's crash reports in one folder for the user. So each launch notes its process ID, start
+  time, version and build number in its own data folder (`telemetry-runs`; the notes are never sent, and each look for
+  crashes keeps the newest 64), and marks that note at each hourly look for crashes, when a page process ends and when it quits. A report is read only when it names
   one of those launches: the browser by its own ID and start time, any other process by the browser that started it, and
   only if it started before that launch's last mark, because macOS can give the ID to another copy later. A copied data
-  folder claims none of the original's.
+  folder claims none of the original's. The version a crash is sent with comes from that note, because macOS's own
+  report can name the version an update put in the app's place. When the note has no version and the report's build ID
+  isn't the running one, no version is sent.
 
 A crash from while sharing was off is never sent, then or later. If the settings don't say when sharing was turned on,
 it counts from the first time the app looks, so no older crash is sent. What's sent is the module and offset of each
@@ -204,7 +206,7 @@ Pages, links and patterns: Ardia opens these only as pages you navigate to, or m
 - Hosts Helium's code would use, still in the patches' context lines but replaced: `push.helium.computer` (its push
   server, swapped for the placeholder), `clients2.9oo91e.qjz9zk` (Google's crash upload, already unresolvable), `goo.gl.qjz9zk` (a Chromium help link, already unresolvable).
 - Not hosts, method names that read like one: `engine.info`, `host.info`, `engine.op`, `window.op`, `tab.op`, `profile.op`.
-- A web standard linked in a patch comment: `dom.spec.whatwg.org`.
+- Patch comments link to the web standards at `dom.spec.whatwg.org` and `infra.spec.whatwg.org`.
 
 ## Google and Chromium endpoints that are off
 

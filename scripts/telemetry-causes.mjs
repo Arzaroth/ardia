@@ -3,6 +3,8 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { buildVersions, crashedVersionSql } from "./symbols/build-versions.mjs";
+import { memoryStop, shortName } from "../apps/dashboard/src/lib/memory-stop.ts";
 
 const HELP = `Ranks what froze, crashed or failed by how many people it reached, and compares a build with the one before it.
 
@@ -13,6 +15,9 @@ is one cause: how many people hit it, how many per 1,000 people on that build, t
 whether it is new. A cause is actionable when it names a kind of work, a function or a place to look; each heading says
 what share of the events are. An offset means something else in every build, so a cause that is only an offset is never
 compared or called new.
+
+A Mac crash report can name a newer version than the one that crashed, when an update replaced the app while it ran. So
+a crash counts under the version its build ID was published with, and a line says when the report named another.
 
 Reads ClickHouse with ~/.config/ardia/telemetry.env and writes nothing. --names downloads that build's published symbols
 once (kept in dist/frame-symbols) and shows function names instead of offsets. Exits 3 when a query fails.`;
@@ -59,35 +64,9 @@ export function pickBuilds(rows, build, against) {
 }
 
 export function freezeStack(text) {
-  if (COMPACT.test(text)) return text.split(" ").map((word) => ({ image: IMAGES[word[0]], offset: `0x${word.slice(1)}` }));
+  if (COMPACT.test(text)) return text.split(" ").map((word, i) => ({ image: IMAGES[word[0]], offset: `0x${word.slice(1)}`, returns: i > 0 }));
   const list = parsed(text);
-  return Array.isArray(list) ? list.map((f) => ({ image: String(f?.module ?? ""), offset: String(f?.image_offset ?? "") })).reverse() : [];
-}
-
-export function rustPath(symbol) {
-  const names = [];
-  let rest = symbol.replace(/^_*R/, "");
-  while (rest) {
-    const skipped = /^[sB][0-9A-Za-z]*_/.exec(rest);
-    const sized = /^(\d+)_?/.exec(rest);
-    if (skipped) rest = rest.slice(skipped[0].length);
-    else if (sized && /^[A-Za-z_]\w*$/.test(rest.slice(sized[0].length, sized[0].length + Number(sized[1])))) {
-      names.push(rest.slice(sized[0].length, sized[0].length + Number(sized[1])));
-      rest = rest.slice(sized[0].length + Number(sized[1]));
-    } else rest = rest.slice(1);
-  }
-  return names.join("::");
-}
-
-export function shortName(symbol) {
-  if (/^_*R[A-Z]/.test(symbol)) return rustPath(symbol) || symbol;
-  let text = symbol.replace(/^invocation function for block in /, "").replace(/ \(identical code folded\)$/, "").replaceAll("(anonymous namespace)::", "").replace(/^decltype\((?:[^()]|\([^()]*\))*\)\s*/, "");
-  if (/^_*(\d+)?[-+]\[/.test(text)) return text;
-  for (let before = ""; before !== text; ) {
-    before = text;
-    text = text.replace(/<[^<>]*>/g, "");
-  }
-  return text.replace(/\(.*$/, "").replace(/\[abi:\w+\]/g, "").replace(/^(?:[\w:]+[&*]*\s+)+(?=[\w:~]+$)/, "").trim() || symbol;
+  return Array.isArray(list) ? list.slice().reverse().map((f, i) => ({ image: String(f?.module ?? ""), offset: String(f?.image_offset ?? ""), returns: i > 0 })) : [];
 }
 
 const own = (image) => image === "Ardia" || image === "Chromium Framework";
@@ -109,7 +88,7 @@ export function freezeCause(row, name = () => null) {
 }
 
 const NOT_THE_CRASH = new Set(["PostedTask", "StalledCompositor"]);
-const framesOf = (entry) => (Array.isArray(entry?.stacktrace?.frames) ? entry.stacktrace.frames.slice().reverse() : []);
+const framesOf = (entry) => (Array.isArray(entry?.stacktrace?.frames) ? entry.stacktrace.frames.slice().reverse().map((f, i) => ({ ...f, returns: i > 0 })) : []);
 
 export function crashStack(listText) {
   const list = parsed(listText);
@@ -137,10 +116,17 @@ export function crashReason(row, type) {
 
 export function crashCause(row, name = () => null) {
   const { type, frames } = crashStack(row.list);
+  const symbolOf = (f) => name(row.images, { image: f.module, offset: f.image_offset, returns: f.returns }) || (f.resolved ? f.function : null);
+  const stop = memoryStop(frames.map(symbolOf));
+  if (stop) {
+    const frame = frames[stop.at];
+    const label = [row.process || "browser", "out of memory", stop.cause || frame?.function].filter(Boolean).join(" · ");
+    return { label, actionable: Boolean(stop.cause), detail: "" };
+  }
   const ours = frames.find((f) => f?.in_app);
   const above = ours ? frames.slice(0, frames.indexOf(ours)) : frames;
   const system = above.filter((f) => f?.resolved).slice(-2).map((f) => f.function).join(" < ");
-  const symbol = ours && (name(row.images, { image: ours.module, offset: ours.image_offset }) || (ours.resolved ? ours.function : null));
+  const symbol = ours && symbolOf(ours);
   const place = symbol && !PLACEHOLDER.test(symbol) ? shortName(symbol) : "";
   const known = Boolean(row.fatal_at || row.layout_exception || system || place);
   const calls = [system, place || (known || !ours ? "" : ours.function)].filter(Boolean).join(" < ");
@@ -203,22 +189,30 @@ export const freezesSql = (versions, hours) => `SELECT app_version, os, distinct
 FROM telemetry.events
 WHERE event = 'app_freeze' AND ${since(hours)} AND app_version IN (${quoted(versions)})`;
 
-const CRASHED = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', app_version)";
+const CRASHED_LABEL = "multiIf(properties['crashed_version'] != '', properties['crashed_version'], properties['source'] = 'native_crash', 'unknown', app_version)";
 
-const crashedOn = (versions, hours) => `event = '$exception' AND properties['source'] IN ('native_crash', 'helper_crash') AND ${since(hours)}
-  AND ${CRASHED} IN (${quoted(versions)})`;
+const isCrash = (hours) => `event = '$exception' AND properties['source'] IN ('native_crash', 'helper_crash') AND ${since(hours)}`;
+const crashedOn = (versions, hours, builds) => `${isCrash(hours)}
+  AND ${crashedVersionSql(CRASHED_LABEL, builds)} IN (${quoted(versions)})`;
 
-export const peopleSql = (versions, hours) => `SELECT build, os, uniqExact(person) FROM (
+export const releasedSql = `SELECT DISTINCT app_version FROM telemetry.events WHERE timestamp >= now() - INTERVAL 60 DAY AND app_version != ''`;
+
+export const relabelledSql = (versions, hours, builds) => `SELECT ${CRASHED_LABEL} AS label, ${crashedVersionSql(CRASHED_LABEL, builds)} AS ran, count(), uniqExact(distinct_id)
+FROM telemetry.events
+WHERE ${isCrash(hours)} AND label != ran AND (label IN (${quoted(versions)}) OR ran IN (${quoted(versions)}))
+GROUP BY label, ran ORDER BY count() DESC, label, ran`;
+
+export const peopleSql = (versions, hours, builds = new Map()) => `SELECT build, os, uniqExact(person) FROM (
   SELECT app_version AS build, os, distinct_id AS person FROM telemetry.events WHERE ${since(hours)} AND app_version IN (${quoted(versions)})
   UNION ALL
-  SELECT ${CRASHED} AS build, os, distinct_id AS person FROM telemetry.events WHERE ${crashedOn(versions, hours)}
+  SELECT ${crashedVersionSql(CRASHED_LABEL, builds)} AS build, os, distinct_id AS person FROM telemetry.events WHERE ${crashedOn(versions, hours, builds)}
 ) GROUP BY build, os`;
 
-export const crashesSql = (versions, hours) => `SELECT ${CRASHED}, os, distinct_id, properties['crash_process'], properties['crash_signal'],
+export const crashesSql = (versions, hours, builds = new Map()) => `SELECT ${crashedVersionSql(CRASHED_LABEL, builds)}, os, distinct_id, properties['crash_process'], properties['crash_signal'],
   properties['crash_fatal_at'], properties['crash_layout_exception'], properties['objc_exception'],
   properties['crash_fault_near_null'], properties['crash_gpu_compositor_hang'], properties['$exception_list'], properties['crash_images']
 FROM telemetry.events
-WHERE ${crashedOn(versions, hours)}`;
+WHERE ${crashedOn(versions, hours, builds)}`;
 
 export const failuresSql = (versions, hours) => `SELECT app_version, os, distinct_id, event, properties['reason']
 FROM telemetry.events
@@ -231,17 +225,19 @@ const FIELDS = {
 };
 const records = (kind, rows) => rows.map((row) => Object.fromEntries(FIELDS[kind].map((field, i) => [field, String(row[i] ?? "")])));
 
-export async function topCauses({ query, hours = 24, build, against, namer = async () => () => null }) {
+export async function topCauses({ query, hours = 24, build, against, namer = async () => () => null, resolver = async () => new Map() }) {
   for (const version of [build, against]) if (version && !BUILD.test(version)) throw new Error(`not a version: ${version}`);
   if (!Number.isInteger(hours) || hours < 1 || hours > 720) throw new Error("--hours takes a whole number from 1 to 720");
   const { chosen, before } = pickBuilds(await query(buildsSql(hours)), build, against);
   if (!chosen) return { chosen, before, sections: {} };
   const versions = [chosen, before].filter(Boolean);
-  const [people, freezes, crashes, failures] = await Promise.all([
-    query(peopleSql(versions, hours)),
+  const builds = await resolver((await query(releasedSql)).map(([version]) => version));
+  const [people, freezes, crashes, failures, relabelled] = await Promise.all([
+    query(peopleSql(versions, hours, builds)),
     query(freezesSql(versions, hours)),
-    query(crashesSql(versions, hours)),
+    query(crashesSql(versions, hours, builds)),
     query(failuresSql(versions, hours)),
+    builds.size ? query(relabelledSql(versions, hours, builds)) : [],
   ]);
   const context = { chosen, before, people: new Map(people.map(([version, os, count]) => [`${version}\t${os}`, Number(count)])) };
   const rows = { freezes: records("freezes", freezes), crashes: records("crashes", crashes), failures: records("failures", failures) };
@@ -249,6 +245,8 @@ export async function topCauses({ query, hours = 24, build, against, namer = asy
   return {
     chosen,
     before,
+    checked: builds.size > 0,
+    relabelled: relabelled.map(([label, ran, crashes, people]) => ({ label, ran, crashes: Number(crashes), people: Number(people) })),
     sections: {
       freezes: rank(rows.freezes, (row) => freezeCause(row, name), context),
       crashes: rank(rows.crashes, (row) => crashCause(row, name), context),
@@ -259,7 +257,9 @@ export async function topCauses({ query, hours = 24, build, against, namer = asy
 
 const rateText = (value) => (value == null ? "–" : value.toFixed(1));
 
-export function report({ chosen, before, sections }, top = 12) {
+const crashesText = (count) => `${count} ${count === 1 ? "crash" : "crashes"}`;
+
+export function report({ chosen, before, sections, checked = true, relabelled = [] }, top = 12) {
   if (!chosen) return "No nightly had enough people in this window (--build <version> picks one).";
   const lines = [`${chosen} against ${before ?? "nothing earlier"}: people hit, then people per 1,000 on the build (and on the one before)`];
   for (const [kind, { causes, events, actionable }] of Object.entries(sections)) {
@@ -269,12 +269,16 @@ export function report({ chosen, before, sections }, top = 12) {
       lines.push(`${String(c.people).padStart(4)}  ${rateText(c.per_1000).padStart(6)} (${rateText(c.before_per_1000)})  ${c.is_new ? "NEW " : ""}${c.os}  ${c.cause}${c.detail ? ` (at ${c.detail})` : ""}${c.actionable ? "" : "  [no cause]"}`);
     }
     if (causes.length > top) lines.push(`      … ${causes.length - top} more`);
+    if (kind === "crashes") {
+      if (!checked) lines.push("      No published build IDs were read, so crashes count under the version their report names, which can be a newer one");
+      for (const r of relabelled) lines.push(`      ${crashesText(r.crashes)} from ${r.ran} by build ID, though the report says ${r.label}`);
+    }
   }
   return lines.join("\n");
 }
 
 export async function symbolNamer(rows, { root, token, log }) {
-  const [{ SymbolStore }, { imageUuids, frameOffset }, { lookup }, { REPO }] = await Promise.all([
+  const [{ SymbolStore }, { imageUuids, frameOffset }, { lookupFrame }, { REPO }] = await Promise.all([
     import("./symbols/releases.mjs"),
     import("./symbols/frames.mjs"),
     import("./symbols/symbol-map.mjs"),
@@ -286,7 +290,7 @@ export async function symbolNamer(rows, { root, token, log }) {
   return (images, frame) => {
     const map = maps.get(imageUuids(images).get(frame.image));
     const offset = frameOffset({ image_offset: frame.offset });
-    return (map && offset != null && lookup(map, offset)?.name) || null;
+    return (map && offset != null && lookupFrame(map, { offset, returns: frame.returns })?.name) || null;
   };
 }
 
@@ -306,7 +310,9 @@ async function main() {
   const { clickhouse } = await import("./telemetry-env.mjs");
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const namer = values.names ? (rows) => symbolNamer(rows, { root, token: process.env.GITHUB_TOKEN, log: (line) => console.error(line) }) : undefined;
-  const found = await topCauses({ query: clickhouse, hours: Number(values.hours), build: values.build, against: values.against, namer });
+  const { REPO } = await import("./lib/repo.mjs");
+  const resolver = (versions) => buildVersions({ versions, repo: REPO, cache: resolve(root, "dist/frame-symbols"), log: (line) => console.error(line) });
+  const found = await topCauses({ resolver, query: clickhouse, hours: Number(values.hours), build: values.build, against: values.against, namer });
   console.log(values.json ? JSON.stringify(found, null, 2) : report(found, Number(values.top) || 12));
 }
 
