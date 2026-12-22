@@ -22,7 +22,7 @@ GPUI on Windows uses the same wire format on the local named pipe
 additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
 when the primary is busy. Each name has a kernel limit of one server instance.
 When a connection ends, its name waits until the program has read what is in the pipe or has left, for at most 2 s, and
-all names together for at most 500 ms when Ardia stops. A program paused for longer loses what it hadn't read. The
+all names together for at most 250 ms when Ardia stops. A program paused for longer loses what it hadn't read. The
 connection then ends with `ERROR_PIPE_NOT_CONNECTED` (233). The app publishes the IDs
 after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
 links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to

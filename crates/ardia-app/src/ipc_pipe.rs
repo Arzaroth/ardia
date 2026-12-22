@@ -1047,7 +1047,7 @@ mod tests {
         server
             .shared
             .reader_wait
-            .set(PATIENT, Duration::from_millis(500));
+            .set(PATIENT, Duration::from_millis(250));
         let paused = listener_with_five_unread_events(&server, &app);
         end_connection(&server, &paused);
         assert!(
@@ -1066,6 +1066,28 @@ mod tests {
             "the next Ardia can take the name while the paused program lives"
         );
         drop(paused);
+    }
+
+    #[test]
+    fn turning_control_off_with_a_paused_reader_is_no_freeze() {
+        let stop = || {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let (app, _) = app_with_control();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::control_protocol::SOCKET_NAME);
+            let server = ControlServer::start(path, &app).unwrap();
+            let paused = listener_with_five_unread_events(&server, &app);
+            let stopping = Instant::now();
+            drop(server);
+            let took = stopping.elapsed();
+            drop(paused);
+            took
+        };
+        let took = [stop(), stop(), stop()];
+        assert!(
+            took.iter().min().unwrap() < &Duration::from_millis(400),
+            "{took:?}"
+        );
     }
 
     #[test]

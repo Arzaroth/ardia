@@ -86,9 +86,9 @@ impl Drop for PooledEvent {
 }
 
 const READER_WAIT: Duration = Duration::from_secs(2);
-const READER_WAIT_AT_STOP: Duration = Duration::from_millis(500);
+const READER_WAIT_AT_STOP: Duration = Duration::from_millis(250);
 const READ_CHECK: Duration = Duration::from_millis(5);
-const FLUSH_RELEASE: Duration = Duration::from_millis(250);
+const FLUSH_RELEASE: Duration = Duration::from_millis(50);
 
 pub(super) struct ReaderWait {
     limits: Mutex<(Duration, Duration)>,
@@ -388,6 +388,13 @@ impl Write for Pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_longest_wait_when_ardia_stops_is_shorter_than_a_freeze() {
+        let timer_rounding = Duration::from_millis(16) * 2;
+        let longest = READER_WAIT_AT_STOP + FLUSH_RELEASE + timer_rounding;
+        assert!(longest < Duration::from_millis(400), "{longest:?}");
+    }
 
     #[test]
     fn a_write_that_finishes_during_cancellation_keeps_its_byte_count() {
