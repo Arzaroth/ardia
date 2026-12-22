@@ -929,6 +929,22 @@ impl AppCoordinator {
         }
     }
 
+    fn pages_still_drawn(
+        &self,
+        frames: &[(TabId, Rect)],
+        live: &[(TabId, EngineTabId)],
+    ) -> HashSet<EngineTabId> {
+        let state = self.store.snapshot();
+        let bridge = self.bridge.lock();
+        frames
+            .iter()
+            .filter(|(tab, _)| {
+                state.tab(tab.as_str()).is_some() && !live.iter().any(|(shown, _)| shown == tab)
+            })
+            .filter_map(|(tab, _)| bridge.tabs.by_left(tab).copied())
+            .collect()
+    }
+
     fn reconcile_page_slots(
         &self,
         window: &WindowId,
@@ -950,6 +966,11 @@ impl AppCoordinator {
                     .unwrap_or_default(),
             )
         };
+        let undrawn = if crate::popup_host::keeps_leaving_page(self.backend()) {
+            self.pages_still_drawn(&frames, live)
+        } else {
+            HashSet::new()
+        };
         let wanted: HashMap<_, _> = frames
             .into_iter()
             .filter_map(|(tab, frame)| {
@@ -958,34 +979,6 @@ impl AppCoordinator {
                     .map(|(_, id)| (*id, frame))
             })
             .collect();
-        let gone: Vec<_> = placed
-            .keys()
-            .filter(|tab| !wanted.contains_key(tab))
-            .copied()
-            .collect();
-        for tab in gone {
-            let Some(placement) = placed.get_mut(&tab) else {
-                continue;
-            };
-            match placement.try_update(None, now, |target| {
-                engine.set_tab_slot(engine_window, tab, target.map(|target| target.frame), &[])
-            }) {
-                Some(Ok(())) | None => {}
-                Some(Err(problem)) if problem.is_gone() => {}
-                Some(Err(problem)) => {
-                    log::debug!("{tab} couldn't leave its page slot: {problem}");
-                }
-            }
-            if !placement.is_visible() {
-                let mut bridge = self.bridge.lock();
-                if bridge.engine_active.get(window) == Some(&tab) {
-                    bridge.engine_active.remove(window);
-                }
-            }
-            if *placement == SlotPlacement::Hidden {
-                placed.remove(&tab);
-            }
-        }
         for (state_tab, tab) in live {
             let tab = *tab;
             let Some(frame) = wanted.get(&tab).copied() else {
@@ -1036,6 +1029,34 @@ impl AppCoordinator {
                 placed.remove(&tab);
             } else {
                 placed.insert(tab, placement);
+            }
+        }
+        let gone: Vec<_> = placed
+            .keys()
+            .filter(|tab| !wanted.contains_key(tab) && !undrawn.contains(tab))
+            .copied()
+            .collect();
+        for tab in gone {
+            let Some(placement) = placed.get_mut(&tab) else {
+                continue;
+            };
+            match placement.try_update(None, now, |target| {
+                engine.set_tab_slot(engine_window, tab, target.map(|target| target.frame), &[])
+            }) {
+                Some(Ok(())) | None => {}
+                Some(Err(problem)) if problem.is_gone() => {}
+                Some(Err(problem)) => {
+                    log::debug!("{tab} couldn't leave its page slot: {problem}");
+                }
+            }
+            if !placement.is_visible() {
+                let mut bridge = self.bridge.lock();
+                if bridge.engine_active.get(window) == Some(&tab) {
+                    bridge.engine_active.remove(window);
+                }
+            }
+            if *placement == SlotPlacement::Hidden {
+                placed.remove(&tab);
             }
         }
         let next_retry = placed.values().filter_map(SlotPlacement::retry_at).min();
@@ -5408,6 +5429,58 @@ mod tests {
                 assert!(take().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_page_being_left_stays_up_until_the_next_one_shows_on_windows() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let left = h.show_calls()[0]["key"].clone();
+            let next = h
+                .app
+                .dispatch_action(Action::NewTab {
+                    window: h.window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://slot-reconcile.test/next".into()),
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            h.pump_all();
+            let step = |wanted: &dyn Fn(&Value) -> bool| h.show_calls().iter().position(wanted);
+            let hidden = |call: &Value| call["key"] == left && call["visible"] == json!(false);
+            let shown = |call: &Value| call["key"] != left && call["visible"] != json!(false);
+            let stays = crate::popup_host::keeps_leaving_page(backend);
+            assert_eq!(
+                step(&hidden).is_none(),
+                stays,
+                "{backend:?}: the interface hasn't drawn the switch yet"
+            );
+            h.app
+                .page_slots(h.window.clone(), vec![(next, h.frame)], Vec::new());
+            h.pump_all();
+            let (shown, hidden) = (step(&shown).unwrap(), step(&hidden).unwrap());
+            assert_eq!(shown < hidden, stays, "{backend:?}: {:?}", h.show_calls());
+        }
+    }
+
+    #[test]
+    fn a_page_goes_away_once_the_interface_draws_something_else_in_its_place() {
+        let h = SlotApp::build(EngineBackend::Windows, false);
+        h.slots(Vec::new());
+        h.app
+            .dispatch_action(Action::NewTab {
+                window: h.window.clone(),
+                tab: ardia_state::actions::NewTab::default(),
+            })
+            .unwrap();
+        h.pump_all();
+        h.app.page_slots(h.window.clone(), Vec::new(), Vec::new());
+        h.pump_all();
+        assert_eq!(h.show_calls().last().unwrap()["visible"], json!(false));
     }
 
     #[test]

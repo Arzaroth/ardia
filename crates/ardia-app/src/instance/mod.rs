@@ -8,6 +8,7 @@ use ardia_platform::OsKind;
 
 use crate::cli::LaunchConfig;
 
+mod forward;
 #[cfg(unix)]
 pub(crate) mod unix;
 #[cfg(windows)]
@@ -18,12 +19,11 @@ use unix as platform;
 #[cfg(windows)]
 use windows as platform;
 
+pub(crate) use forward::window as forward_window;
 pub(crate) use platform::finish_queued;
 pub use platform::{claim_queued, discard_queued, enqueue, take_queued};
 #[cfg(unix)]
 pub use unix::SYSTEM_ALIASES;
-#[cfg(unix)]
-pub(crate) use unix::window as forward_window;
 #[cfg(all(test, windows))]
 pub(crate) use windows::forward_pipe_links;
 
@@ -191,8 +191,7 @@ pub fn hand_off_with(
     );
     let folder = config.data_dir.display();
     if config.startup.ipc {
-        #[cfg(unix)]
-        if OsKind::current().is_mac()
+        if !OsKind::current().is_linux()
             && let Some(window) = crate::launch_open::launch_window_switch(&config.switches)
         {
             return forward_window(config, window, wait, queue, &who).unwrap_or_else(|message| {

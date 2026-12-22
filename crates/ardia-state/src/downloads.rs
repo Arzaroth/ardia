@@ -367,6 +367,35 @@ pub fn download_visible_in(state: &BrowserState, download: &Download, window: &W
     session.is_none() && download_belongs_to(state, download, &shown.profile_id)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowDownloads {
+    pub part: Option<f64>,
+    pub paused: bool,
+}
+
+pub fn downloads_running_in(state: &BrowserState, window: &WindowId) -> Option<WindowDownloads> {
+    let mut running = 0usize;
+    let mut measured = 0usize;
+    let mut paused = 0usize;
+    let (mut received, mut total) = (0.0, 0.0);
+    for download in state.downloads.items().iter() {
+        if !download.is_active() || !download_visible_in(state, download, window) {
+            continue;
+        }
+        running += 1;
+        paused += usize::from(download.paused);
+        if let Some((done, size)) = download.progress_bytes() {
+            measured += 1;
+            received += done;
+            total += size;
+        }
+    }
+    (running > 0).then(|| WindowDownloads {
+        part: (measured == running).then(|| received / total),
+        paused: paused == running,
+    })
+}
+
 fn finite_start(download: &Download) -> Option<f64> {
     download.start_time.filter(|t| t.is_finite())
 }

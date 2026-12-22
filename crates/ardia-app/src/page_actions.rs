@@ -385,10 +385,23 @@ impl AppCoordinator {
                         me.open_chosen_files(window.as_ref(), private, paths);
                     }
                 }
+                Err(ardia_engine::EngineError::Unsupported(_)) => {
+                    if let Some(me) = me.upgrade() {
+                        me.ask_shell_for_files(window, private);
+                    }
+                }
                 Err(problem) => log::debug!("the open panel didn't answer: {problem}"),
             }
         });
         Ok(())
+    }
+
+    fn ask_shell_for_files(&self, window: Option<WindowId>, private: bool) {
+        if self.config.background || self.is_shutting_down() {
+            log::info!("a hidden or closing instance doesn't show the Open File picker");
+            return;
+        }
+        self.effect(crate::coordinator::ShellEffect::ChooseFilesToOpen { window, private });
     }
 
     fn files_window(&self, requested: Option<&WindowId>, private: bool) -> Option<WindowId> {

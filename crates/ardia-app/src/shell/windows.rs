@@ -1,3 +1,13 @@
+use std::collections::HashMap;
+
+use ardia_state::WindowId;
+use ardia_state::downloads::{WindowDownloads, downloads_running_in};
+use gpui_platform::{WindowsJumpListTask, WindowsTaskbarProgress};
+use windows_sys::Win32::System::Recovery::{
+    REGISTER_APPLICATION_RESTART_FLAGS, RESTART_NO_CRASH, RESTART_NO_HANG,
+    RegisterApplicationRestart,
+};
+
 use crate::shell::{App, Shell, ShellBackend, WINDOWS_APP_ID, WINDOWS_APP_NAME};
 
 impl ShellBackend for Shell {
@@ -5,5 +15,146 @@ impl ShellBackend for Shell {
 
     fn install_identity(cx: &mut App) {
         cx.set_app_identity(WINDOWS_APP_ID, WINDOWS_APP_NAME);
+    }
+}
+
+const TASKS: [(&str, &str, &str); 2] = [
+    ("New Window", "Open a new window", "--new-window"),
+    (
+        "New Incognito Window",
+        "Open a window that keeps no history",
+        "--incognito",
+    ),
+];
+
+#[derive(Default)]
+pub(super) struct Taskbar {
+    introduced: bool,
+    shown: HashMap<WindowId, (isize, WindowsTaskbarProgress)>,
+}
+
+fn button(downloads: Option<WindowDownloads>) -> WindowsTaskbarProgress {
+    match downloads {
+        None => WindowsTaskbarProgress::Hidden,
+        Some(WindowDownloads { part: None, .. }) => WindowsTaskbarProgress::Unmeasured,
+        Some(WindowDownloads {
+            part: Some(part),
+            paused,
+        }) => {
+            let part = (part * 100.0).floor() / 100.0;
+            if paused {
+                WindowsTaskbarProgress::Paused(part)
+            } else {
+                WindowsTaskbarProgress::Running(part)
+            }
+        }
+    }
+}
+
+fn offer_tasks() {
+    let started =
+        crate::counted::thread_under("ardia-jump-list", crate::counted::token(), move || {
+            let tasks = TASKS.map(|(title, description, arguments)| WindowsJumpListTask {
+                title: ardia_ui::i18n::tr(title).to_owned(),
+                description: ardia_ui::i18n::tr(description).to_owned(),
+                arguments: arguments.to_owned(),
+                icon: std::env::current_exe().ok(),
+            });
+            if let Err(problem) = gpui_platform::windows_set_jump_list_tasks(WINDOWS_APP_ID, &tasks)
+            {
+                log::warn!("the taskbar menu has no Ardia tasks: {problem:#}");
+            }
+        });
+    if let Err(problem) = started {
+        log::warn!("the taskbar menu thread didn't start: {problem}");
+    }
+}
+
+fn reopen_after_windows_restarts() {
+    const FLAGS: REGISTER_APPLICATION_RESTART_FLAGS = RESTART_NO_CRASH | RESTART_NO_HANG;
+    let answer = unsafe { RegisterApplicationRestart(std::ptr::null(), FLAGS) };
+    if answer < 0 {
+        log::warn!("Windows won't reopen Ardia after it restarts: {answer:#x}");
+    }
+}
+
+fn installed_instance(background: bool) -> bool {
+    !background && !crate::system_probe::is_login_item_isolated()
+}
+
+impl Shell {
+    pub(super) fn sync_taskbar(&mut self) {
+        let taskbar = &mut self.menus.taskbar;
+        if !std::mem::replace(&mut taskbar.introduced, true)
+            && installed_instance(self.coordinator.config().background)
+        {
+            offer_tasks();
+            reopen_after_windows_restarts();
+        }
+        let state = self.coordinator.store().snapshot();
+        let running = state
+            .downloads
+            .items()
+            .iter()
+            .any(|download| download.is_active());
+        if !running && taskbar.shown.is_empty() {
+            return;
+        }
+        taskbar
+            .shown
+            .retain(|window, _| state.window(window.as_str()).is_some());
+        for window in state.windows.keys() {
+            let Some(native) = self.coordinator.registered_app_window(window) else {
+                continue;
+            };
+            let hwnd = native.as_ptr::<std::ffi::c_void>() as isize;
+            let wanted = button(downloads_running_in(&state, window));
+            let shown = taskbar
+                .shown
+                .get(window)
+                .filter(|(on, _)| *on == hwnd)
+                .map_or(WindowsTaskbarProgress::Hidden, |(_, progress)| *progress);
+            if wanted == shown {
+                continue;
+            }
+            gpui_platform::windows_set_taskbar_progress(hwnd, wanted);
+            if wanted == WindowsTaskbarProgress::Hidden {
+                taskbar.shown.remove(window);
+            } else {
+                taskbar.shown.insert(window.clone(), (hwnd, wanted));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_taskbar_button_follows_the_windows_downloads() {
+        let downloads = |part, paused| Some(WindowDownloads { part, paused });
+        assert_eq!(button(None), WindowsTaskbarProgress::Hidden);
+        assert_eq!(
+            button(downloads(None, false)),
+            WindowsTaskbarProgress::Unmeasured
+        );
+        assert_eq!(
+            button(downloads(Some(0.429), false)),
+            WindowsTaskbarProgress::Running(0.42)
+        );
+        assert_eq!(
+            button(downloads(Some(0.5), true)),
+            WindowsTaskbarProgress::Paused(0.5)
+        );
+    }
+
+    #[test]
+    fn every_task_is_a_switch_a_launch_understands() {
+        use crate::launch_open::{LaunchWindow, launch_window_switch};
+        assert_eq!(
+            TASKS.map(|(_, _, switch)| launch_window_switch(&[switch])),
+            [Some(LaunchWindow::New), Some(LaunchWindow::Private)]
+        );
     }
 }

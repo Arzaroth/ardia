@@ -96,6 +96,28 @@ impl Shell {
                 self.show_utility(UtilityWindowKind::Settings, activate, cx);
             }
             ShellEffect::Platform(effect) => effect.apply(self, cx),
+            ShellEffect::ChooseFilesToOpen { window, private } => {
+                let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: None,
+                });
+                let coordinator = self.coordinator.clone();
+                self.coordinator
+                    .spawn_under(crate::counted::token(), async move {
+                        match chosen.await {
+                            Ok(Ok(Some(paths))) => {
+                                coordinator.open_chosen_files(window.as_ref(), private, paths);
+                            }
+                            Ok(Ok(None)) => {}
+                            Ok(Err(problem)) => {
+                                log::error!("the Open File picker failed: {problem:#}");
+                            }
+                            Err(_) => log::debug!("the Open File picker closed without an answer"),
+                        }
+                    });
+            }
             ShellEffect::ChoosePath { id, request } => {
                 if self.coordinator.pending_path_picker(id) {
                     let picker = request.picker();

@@ -12,13 +12,11 @@ use serde_json::{Value, json};
 
 use crate::cli::LaunchConfig;
 
+use super::forward::{Reply, RunningArdia};
 use super::{
     LinkDelivery, MAX_QUEUE_FILE, MAX_QUEUE_FILES, MAX_QUEUED_LINKS, QUEUE_LINKS_REFUSED,
     QUEUED_LINK_LIFETIME, QueuedRecord, forward_lines_before, is_record_name, queueable,
 };
-
-mod forward;
-pub(crate) use forward::window;
 
 const QUEUE_VERSION: u64 = 1;
 const OPENING: &str = "opening-";
@@ -425,7 +423,7 @@ pub(super) fn leave_for_later(
     if UnixStream::connect(config.socket_path()).is_ok() {
         let socket = config.socket_path();
         let record = file.file_name().and_then(|name| name.to_str());
-        let mut running = match RunningArdia::connect(&socket, Duration::from_secs(2)) {
+        let mut running = match connect_running(&socket, Duration::from_secs(2)) {
             Ok(running) => running,
             Err(problem) => {
                 log::warn!("the running Ardia didn't take the queued links: {problem}");
@@ -449,7 +447,7 @@ pub(super) fn leave_for_later(
                     return delivered();
                 }
                 let urls: Vec<String> = queueable(&config.open_urls).into_iter().cloned().collect();
-                match forward::confirmed(&mut running, &urls) {
+                match confirmed(&mut running, &urls) {
                     Ok(confirmed) if confirmed == urls.len() => {
                         claim_queued(&file);
                         delivered()
@@ -513,80 +511,22 @@ fn connect_patiently(socket: &Path, wait: Duration) -> io::Result<UnixStream> {
     }
 }
 
-struct RunningArdia {
-    reader: io::BufReader<UnixStream>,
-    writer: UnixStream,
+pub(super) fn connect_running(socket: &Path, wait: Duration) -> io::Result<RunningArdia> {
+    let stream = connect_patiently(socket, wait)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    Ok(RunningArdia::over(stream.try_clone()?, stream))
 }
 
-impl RunningArdia {
-    fn connect(socket: &Path, wait: Duration) -> io::Result<Self> {
-        let stream = connect_patiently(socket, wait)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-        Ok(Self {
-            reader: io::BufReader::new(stream.try_clone()?),
-            writer: stream,
-        })
+fn confirmed(running: &mut RunningArdia, urls: &[String]) -> io::Result<usize> {
+    let mut confirmed = 0;
+    for (index, url) in urls.iter().enumerate() {
+        match running.ask(index + 1, "open_url", serde_json::json!({ "url": url }))? {
+            Reply::Answered(_) => confirmed += 1,
+            Reply::Later | Reply::Refused { .. } => break,
+        }
     }
-
-    fn ask(&mut self, id: usize, method: &str, params: Value) -> io::Result<Reply> {
-        writeln!(
-            self.writer,
-            "{}",
-            json!({ "id": id, "method": method, "params": params })
-        )?;
-        let mut line = String::new();
-        let limit = crate::ipc::socket::MAX_LINE as u64;
-        if (&mut self.reader).take(limit).read_line(&mut line)? == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the running Ardia hung up",
-            ));
-        }
-        let mut reply: Value = serde_json::from_str(&line)
-            .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
-        let answers_this = reply.get("id") == Some(&json!(id));
-        let answers_the_connection = reply.get("id").is_none_or(Value::is_null);
-        if !answers_this && !(answers_the_connection && reply.get("error").is_some()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the running Ardia answered another request",
-            ));
-        }
-        let Some(error) = reply.get("error") else {
-            return if let Some(result) = reply.get_mut("result") {
-                Ok(Reply::Answered(result.take()))
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the running Ardia's answer has no result",
-                ))
-            };
-        };
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("the running Ardia refused")
-            .to_owned();
-        if !answers_this {
-            return Err(io::Error::other(message));
-        }
-        if message == crate::control_protocol::NO_ANSWER_IN_TIME {
-            return Ok(Reply::Later);
-        }
-        let code = error
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        Ok(Reply::Refused { code, message })
-    }
-}
-
-enum Reply {
-    Answered(Value),
-    Later,
-    Refused { code: String, message: String },
+    Ok(confirmed)
 }
 
 pub(super) fn is_pipe_disconnected_os(_problem: &io::Error) -> bool {

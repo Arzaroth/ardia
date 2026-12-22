@@ -143,6 +143,53 @@ fn connect_pipe_patiently(
     }
 }
 
+pub(super) fn connect_running(
+    socket: &Path,
+    wait: Duration,
+) -> io::Result<super::forward::RunningArdia> {
+    const REPLY_WAIT: Duration = Duration::from_secs(10);
+
+    let door = Door::of(socket)?;
+    let pipe = door.connect(Instant::now() + wait)?;
+    pipe.set_deadline(Instant::now() + REPLY_WAIT);
+    Ok(super::forward::RunningArdia::over(pipe.clone(), pipe))
+}
+
+struct Door {
+    name: String,
+    user: Vec<u8>,
+    data: PathBuf,
+    owner_file: PathBuf,
+}
+
+impl Door {
+    fn of(socket: &Path) -> io::Result<Self> {
+        const MISSING_USER: &str = "this Windows user's identity can't be read";
+
+        let data = socket
+            .parent()
+            .ok_or_else(|| io::Error::other("the control pipe has no data folder"))?;
+        Ok(Self {
+            name: crate::ipc::socket::own_pipe_name(socket)
+                .ok_or_else(|| io::Error::other(MISSING_USER))?,
+            user: crate::ipc::socket::identity::current_user()
+                .ok_or_else(|| io::Error::other(MISSING_USER))?,
+            owner_file: pid_beside(&data.join(LOCK_FILE)),
+            data: data.to_owned(),
+        })
+    }
+
+    fn connect(&self, deadline: Instant) -> io::Result<crate::ipc::socket::Pipe> {
+        connect_pipe_patiently(
+            &self.data,
+            &self.name,
+            &self.owner_file,
+            &self.user,
+            deadline,
+        )
+    }
+}
+
 pub(super) fn forward_recording(
     socket: &Path,
     urls: &[String],
@@ -150,20 +197,8 @@ pub(super) fn forward_recording(
     wait: Duration,
     _: ardia_engine::LinkActivation,
 ) -> io::Result<()> {
-    use crate::ipc::socket::identity;
-
-    const MISSING_USER: &str = "this Windows user's identity can't be read";
-
-    let name =
-        crate::ipc::socket::own_pipe_name(socket).ok_or_else(|| io::Error::other(MISSING_USER))?;
-    let user = identity::current_user().ok_or_else(|| io::Error::other(MISSING_USER))?;
-    let data = socket
-        .parent()
-        .ok_or_else(|| io::Error::other("the control pipe has no data folder"))?;
-    let owner_file = pid_beside(&data.join(LOCK_FILE));
-    forward_pipe_links(urls, deliveries, wait, |deadline| {
-        connect_pipe_patiently(data, &name, &owner_file, &user, deadline)
-    })
+    let door = Door::of(socket)?;
+    forward_pipe_links(urls, deliveries, wait, |deadline| door.connect(deadline))
 }
 
 pub(crate) fn forward_pipe_links(

@@ -91,6 +91,10 @@ pub enum ShellEffect {
         ask: u64,
     },
     Confirm(crate::webkit::tabs::ConfirmRequest),
+    ChooseFilesToOpen {
+        window: Option<WindowId>,
+        private: bool,
+    },
     ChoosePath {
         id: u64,
         request: crate::path_picker::PathRequest,

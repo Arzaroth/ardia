@@ -2079,7 +2079,7 @@ pub(crate) fn file_save_dialog(
 
 fn load_icon() -> Result<HICON> {
     let module = unsafe { GetModuleHandleW(None).context("unable to get module handle")? };
-    let handle = unsafe {
+    let named = unsafe {
         LoadImageW(
             Some(module.into()),
             windows::core::PCWSTR(1 as _),
@@ -2088,9 +2088,28 @@ fn load_icon() -> Result<HICON> {
             0,
             LR_DEFAULTSIZE | LR_SHARED,
         )
-        .context("unable to load icon file")?
     };
-    Ok(HICON(handle.0))
+    match named {
+        Ok(handle) => Ok(HICON(handle.0)),
+        Err(_) => first_icon_in(&std::env::current_exe()?),
+    }
+}
+
+fn first_icon_in(program: &Path) -> Result<HICON> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut path = [0u16; 260];
+    let name: Vec<u16> = program.as_os_str().encode_wide().collect();
+    anyhow::ensure!(name.len() < path.len(), "the program's path is too long");
+    path[..name.len()].copy_from_slice(&name);
+    let mut icons = [HICON::default()];
+    let side = unsafe { GetSystemMetrics(SM_CXICON) };
+    let found = unsafe { PrivateExtractIconsW(&path, 0, side, side, Some(&mut icons), None, 0) };
+    anyhow::ensure!(
+        found == 1 && !icons[0].is_invalid(),
+        "the program has no icon"
+    );
+    Ok(icons[0])
 }
 
 #[inline]

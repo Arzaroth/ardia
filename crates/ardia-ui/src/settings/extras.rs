@@ -128,7 +128,10 @@ fn tagged(selector: String, element: impl IntoElement) -> AnyElement {
 
 pub fn setup_code_description(result: Option<&Result<Vec<String>, &'static str>>) -> String {
     match result {
-        Some(Ok(lines)) => format!("Applied: {}.", lines.join(", ")),
+        Some(Ok(lines)) => format!(
+            "Applied: {}.",
+            crate::settings::rows::shown_keys(&lines.join(", "))
+        ),
         Some(Err(problem)) => (*problem).to_owned(),
         None => SETUP_CODE_HINT.to_owned(),
     }

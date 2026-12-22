@@ -108,6 +108,28 @@ pub const fn no_browsers_to_import(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn appearance_follows(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Appearance follows your Mac",
+        Platform::Windows => "Appearance follows Windows",
+        Platform::Linux => "Appearance follows your system",
+    }
+}
+
+pub const fn report_leaves(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Exactly what leaves your Mac when you press Send. Only the title, description, kind and version go to the public GitHub issue."
+        }
+        Platform::Windows => {
+            "Exactly what leaves your PC when you press Send. Only the title, description, kind and version go to the public GitHub issue."
+        }
+        Platform::Linux => {
+            "Exactly what leaves your computer when you press Send. Only the title, description, kind and version go to the public GitHub issue."
+        }
+    }
+}
+
 pub const fn found_on_this_computer(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => "Found on this Mac",
@@ -263,8 +285,11 @@ pub const AUTO_UPDATE_TITLE: &str = auto_update_title(PLATFORM);
 pub const AUTO_UPDATE_EXPLAINS: &str = auto_update_explains(PLATFORM);
 pub const ALT_KEY_LABEL: &str = alt_key_label(PLATFORM);
 pub const OS_NAME: &str = os_name(PLATFORM);
+pub const APPEARANCE_FOLLOWS: &str = appearance_follows(PLATFORM);
+pub const REPORT_LEAVES: &str = report_leaves(PLATFORM);
 
-pub const MAC_ONLY_WORDS: [&str; 7] = [
+pub const MAC_ONLY_WORDS: [&str; 8] = [
+    "your Mac",
     "iCloud",
     "this Mac",
     "This Mac",
@@ -294,6 +319,8 @@ mod tests {
             let (unlock_lead, unlock_detail) =
                 copy.import_unlock_copy("Ardia", "Chrome Safe Storage", "Chrome", true);
             for text in [
+                appearance_follows(platform),
+                report_leaves(platform),
                 copy.computer,
                 copy.computer_title,
                 copy.secret_store,

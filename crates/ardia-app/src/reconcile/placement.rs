@@ -25,6 +25,7 @@ pub(crate) enum Placement<T> {
     #[default]
     Hidden,
     Placed(T),
+    Refresh,
     Pending {
         target: Option<T>,
         attempts: u32,

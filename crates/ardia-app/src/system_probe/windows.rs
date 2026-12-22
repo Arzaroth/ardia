@@ -9,9 +9,37 @@ use windows_sys::Win32::System::Registry::{
     RegQueryValueExW, RegSetValueExW,
 };
 
-pub use crate::platform::browser_settings::{
-    SETTINGS_CAN_CHANGE_SYSTEM, app_version, is_default_browser, make_default_browser,
-};
+pub use crate::platform::browser_settings::app_version;
+
+pub const SETTINGS_CAN_CHANGE_SYSTEM: bool = true;
+
+pub fn is_default_browser() -> bool {
+    use crate::system_setup::{PlatformSystem, SystemCalls};
+    PlatformSystem.is_default_browser()
+}
+
+pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
+    use crate::platform::setup_driver::confirmed_default;
+    use crate::system_setup::{PlatformSystem, SystemCalls};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    let started = crate::counted::thread_under(
+        "ardia-default-browser",
+        crate::counted::token(),
+        move || {
+            PlatformSystem.set_default_browser();
+            if !WAITING.swap(true, Ordering::AcqRel) {
+                confirmed_default(&PlatformSystem);
+                WAITING.store(false, Ordering::Release);
+                done();
+            }
+        },
+    );
+    if let Err(problem) = started {
+        log::warn!("the request to become the default browser didn't start: {problem}");
+    }
+}
 
 const WINDOWS_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const WINDOWS_STARTUP_APPROVED_KEY: &str =

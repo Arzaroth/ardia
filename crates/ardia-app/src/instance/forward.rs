@@ -1,11 +1,84 @@
 use crate::control_protocol::OPEN_WINDOW;
 use crate::ipc::wire::MAX_LINE;
 use serde_json::{Value, json};
-use std::io;
+use std::io::{self, BufRead, Read, Write};
 use std::time::Duration;
 
-use super::{LaunchConfig, Reply, RunningArdia};
+use super::{LaunchConfig, platform};
 use crate::launch_open::{LAUNCH_URLS, LaunchWindow};
+
+pub(super) struct RunningArdia {
+    reader: Box<dyn BufRead>,
+    writer: Box<dyn Write>,
+}
+
+pub(super) enum Reply {
+    Answered(Value),
+    Later,
+    Refused { code: String, message: String },
+}
+
+impl RunningArdia {
+    pub(super) fn over(reader: impl Read + 'static, writer: impl Write + 'static) -> Self {
+        Self {
+            reader: Box::new(io::BufReader::new(reader)),
+            writer: Box::new(writer),
+        }
+    }
+
+    pub(super) fn ask(&mut self, id: usize, method: &str, params: Value) -> io::Result<Reply> {
+        writeln!(
+            self.writer,
+            "{}",
+            json!({ "id": id, "method": method, "params": params })
+        )?;
+        let mut line = String::new();
+        let limit = MAX_LINE as u64;
+        if (&mut self.reader).take(limit).read_line(&mut line)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the running Ardia hung up",
+            ));
+        }
+        let mut reply: Value = serde_json::from_str(&line)
+            .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
+        let answers_this = reply.get("id") == Some(&json!(id));
+        let answers_the_connection = reply.get("id").is_none_or(Value::is_null);
+        if !answers_this && !(answers_the_connection && reply.get("error").is_some()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the running Ardia answered another request",
+            ));
+        }
+        let Some(error) = reply.get("error") else {
+            return if let Some(result) = reply.get_mut("result") {
+                Ok(Reply::Answered(result.take()))
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the running Ardia's answer has no result",
+                ))
+            };
+        };
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("the running Ardia refused")
+            .to_owned();
+        if !answers_this {
+            return Err(io::Error::other(message));
+        }
+        if message == crate::control_protocol::NO_ANSWER_IN_TIME {
+            return Ok(Reply::Later);
+        }
+        let code = error
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Reply::Refused { code, message })
+    }
+}
 
 pub(crate) fn window(
     config: &LaunchConfig,
@@ -15,10 +88,10 @@ pub(crate) fn window(
     who: &str,
 ) -> Result<i32, String> {
     let private = window == LaunchWindow::Private;
-    let mut app = match RunningArdia::connect(&config.socket_path(), wait) {
+    let mut app = match platform::connect_running(&config.socket_path(), wait) {
         Ok(app) => app,
         Err(problem) => {
-            if !private && let Some(code) = super::leave_for_later(config, queue, who) {
+            if !private && let Some(code) = platform::leave_for_later(config, queue, who) {
                 return Ok(code);
             }
             return Err(format!(
@@ -135,17 +208,6 @@ fn send(app: &mut RunningArdia, private: bool, urls: &[String]) -> Result<(), St
         ));
     }
     Ok(())
-}
-
-pub(super) fn confirmed(running: &mut RunningArdia, urls: &[String]) -> io::Result<usize> {
-    let mut confirmed = 0;
-    for (index, url) in urls.iter().enumerate() {
-        match running.ask(index + 1, "open_url", serde_json::json!({ "url": url }))? {
-            Reply::Answered(_) => confirmed += 1,
-            Reply::Later | Reply::Refused { .. } => break,
-        }
-    }
-    Ok(confirmed)
 }
 
 #[test]

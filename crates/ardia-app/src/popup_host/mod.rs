@@ -160,6 +160,10 @@ pub fn app_window_surface(
     ))
 }
 
+pub(crate) fn keeps_leaving_page(backend: EngineBackend) -> bool {
+    backend == EngineBackend::Windows
+}
+
 pub fn needs_page_holes(backend: EngineBackend) -> bool {
     let os = match backend {
         EngineBackend::Windows => OsKind::Windows,

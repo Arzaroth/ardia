@@ -3162,8 +3162,13 @@ fn appearance(k: Kit, t: &Tracker, opts: &SceneOpts, mode: Option<bool>) -> AnyE
     let s = k.g.s;
     let shown = |is_dark: bool| match mode {
         None => format!(
-            "Auto · {} like your Mac",
-            if is_dark { "Dark" } else { "Light" }
+            "Auto · {} like {}",
+            if is_dark { "Dark" } else { "Light" },
+            if crate::platform_copy::PLATFORM.is_mac() {
+                "your Mac"
+            } else {
+                "your desktop"
+            }
         ),
         Some(_) => (if is_dark { "Dark" } else { "Light" }).to_owned(),
     };
