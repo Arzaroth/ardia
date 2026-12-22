@@ -1,8 +1,9 @@
 use ardia_mobile_store::ids::new_id;
+use ardia_omnibox::engines::validate_custom_engine;
 use ardia_omnibox::safety::{LONGEST_QUERY, clamp_text};
 use ardia_omnibox::site_search::{
     CustomSiteSearch, POPULAR_SITE_SEARCHES, ScopeKind, ScopeSources, SearchScope, keyword_scope,
-    offered_site_search, scoped_search_url, validate_custom_engine, validate_site_search,
+    offered_site_search, scoped_search_url, validate_site_search,
 };
 
 use crate::browsing::web_page_url;

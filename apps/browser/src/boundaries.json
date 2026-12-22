@@ -681,7 +681,7 @@
       "checks": [
         "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
         "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed",
-        "crates/ardia-mobile/src/omnibox.rs#fn synced_engines"
+        "crates/ardia-mobile/src/omnibox/engines.rs#fn synced_engines"
       ],
       "findings": [
         "C2",
