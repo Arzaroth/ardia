@@ -323,3 +323,58 @@ fn only_a_deletion_newer_than_the_switch_being_on_takes_a_tab_off_the_list() {
     assert!(still_listed_after(Some((true, newer))), "on again later");
     assert!(!still_listed_after(Some((true, older))), "a real close");
 }
+
+#[test]
+fn a_clean_up_changes_nothing_that_is_shared() {
+    let mut pair = Pair::new();
+    pair.here.open_many(&pair.here.window(), "page", 6);
+    pair.settle();
+    pair.pass(13 * HOUR);
+    pair.settle();
+    let before = pair.folder.files.lock().clone();
+    let cleaned = pair.here.clean_by_hand();
+    assert_eq!(cleaned.len(), 6);
+    pair.settle();
+    let remembered = pair.here.doc.lock().extra.contains_key(LIST);
+    assert!(remembered, "only this computer remembers it");
+    assert_eq!(*pair.folder.files.lock(), before);
+}
+
+#[test]
+fn undo_counts_even_if_the_window_closes_before_the_next_sync() {
+    let mut pair = Pair::new();
+    let cleaned = pair.open_and_clean("page", 1);
+    pair.settle();
+    pair.here.undo_clean_up(&cleaned);
+    pair.here.assert_open_once(&cleaned, "right after Undo");
+    let window = pair.here.window();
+    pair.here.act(Action::CloseWindow { window });
+    pair.here.open_window();
+    pair.settle();
+    pair.here.assert_open_once(&cleaned, "in a new window");
+}
+
+#[test]
+fn a_late_deletion_never_closes_the_tab_on_the_other_computer() {
+    let mut pair = Pair::new();
+    let cleaned = pair.open_and_clean("page", 1);
+    pair.settle();
+    pair.drop_recently_cleaned();
+    let key = cleaned.first().unwrap();
+    let stamp = format_hlc(pair.here.now() + 1, 0, "late");
+    let late = serde_json::json!({
+        "v": 1, "kind": "log", "device": "late", "seq": 1, "at": pair.here.now(),
+        "ops": [{ "k": format!("{OPEN_TAB}{key}"), "h": stamp, "v": null }],
+    });
+    pair.folder.write("p:shared", &late.to_string()).unwrap();
+    pair.here.sync(&pair.folder);
+    let mut next = (*pair.there.state()).clone();
+    let id = TabId::new(key.as_str());
+    let tab = Arc::make_mut(&mut next.tabs).get_mut(&id).unwrap();
+    Arc::make_mut(tab).title = "Still in use".into();
+    pair.there.store.replace(next);
+    pair.settle();
+    pair.there.assert_open_once(&cleaned, "a late deletion");
+    let here = pair.here.keys().iter().filter(|k| *k == key).count();
+    assert!(here <= 1, "open {here} times here");
+}

@@ -27,6 +27,7 @@ use ardia_sync::adapters::pinned::open_tabs::{OPEN_TAB, OPEN_TABS_ON, closed_ope
 use ardia_sync::adapters::tabs::record_open_tab_closes;
 use ardia_sync::adapters::{AdapterMemory, CycleContext, CycleView, DeviceDetails};
 use ardia_sync::host::SyncHost;
+use ardia_sync::tab_lists;
 use parking_lot::Mutex;
 use serde_json::Value;
 
@@ -112,6 +113,7 @@ fn watch_closes(store: &BrowserStore, doc: &Arc<Mutex<SyncDoc>>) -> Subscription
         let prev = std::mem::replace(&mut *before.lock(), next);
         let closes = closed_open_tabs(&prev, &update.state, false);
         record_open_tab_closes(&mut doc.lock(), &closes);
+        tab_lists::note(&mut doc.lock(), &prev, &update.state);
     })
 }
 

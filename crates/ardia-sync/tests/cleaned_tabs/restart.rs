@@ -92,3 +92,24 @@ fn a_crash_before_the_save_leaves_the_tabs_open_and_not_listed_twice() {
     assert_eq!(still_open(&store, &tabs), tabs.len());
     assert_eq!(store.read(|s| s.closed.cleaned_tabs.len()), 0);
 }
+
+fn load(saved: &Value, now: i64) -> BrowserState {
+    let saved = saved.as_object().unwrap().clone();
+    BrowserState::from_session(session_from_doc(saved, restoring()).0, now)
+}
+
+#[test]
+fn entries_that_age_out_at_launch_leave_the_saved_session_as_it_was() {
+    let mut pair = Pair::new();
+    let cleaned = pair.open_and_clean("page", 6);
+    let mut saved: Value = serde_json::from_str(&pair.here.state().session_json()).unwrap();
+    let week_later = pair.here.now() + 8 * DAY;
+    let aged = load(&saved, week_later);
+    let keys: Keys = aged.closed.aged_out.iter().map(|k| k.1.clone()).collect();
+    assert_eq!(keys, cleaned);
+    assert!(aged.closed.cleaned_tabs.is_empty());
+    saved["cleanedTabs"] = serde_json::json!([]);
+    let without = load(&saved, week_later);
+    assert!(without.closed.aged_out.is_empty());
+    assert_eq!(aged.session_json(), without.session_json());
+}

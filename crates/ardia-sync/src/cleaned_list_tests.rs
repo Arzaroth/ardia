@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use crate::adapters::pinned::open_tabs::closed_open_tabs;
 use crate::rebase_tests::{create_profile, default_profile, del_profile};
 use crate::store::{RealFs, migrate};
+use crate::tab_lists;
 use crate::tests::{Mac, mac, open_engine, open_win, pstr, tmp};
 
 const LIST: &str = "tabsCleaned";
@@ -26,6 +27,7 @@ fn watch_closes(m: &Mac) -> Subscription {
         let prev = std::mem::replace(&mut *before.lock(), next);
         if let Some(engine) = engine.upgrade() {
             engine.record_open_tab_closes(&closed_open_tabs(&prev, &update.state, false));
+            engine.note_cleaned_tabs(&prev, &update.state);
         }
     })
 }
@@ -368,4 +370,20 @@ fn a_list_waiting_in_the_old_file_merges_with_another_writers() {
     let saved = migrate::waiting_legacy_doc(&RealFs, dir.path()).unwrap();
     let expected = json!({ "p:1": ["known", "theirs", "mine"] });
     assert_eq!(saved.extra.get(LIST), Some(&expected));
+}
+
+#[test]
+fn both_lists_survive_the_move_out_of_the_old_file() {
+    let lists = |closes: &[&str], cleaned: &[&str]| {
+        let mut doc = with_list(json!({ "default": cleaned }));
+        let closes = json!({ "p:1": closes });
+        doc.extra.insert(tab_lists::CLOSES.into(), closes);
+        doc
+    };
+    let baseline = lists(&["sent"], &["old", "restored"]);
+    let mut live = lists(&["mine"], &["old", "cleaned"]);
+    let saved = lists(&["sent", "theirs"], &["old", "restored", "theirs"]);
+    tab_lists::carry_deferred(&baseline, &mut live, &saved).unwrap();
+    let expected = lists(&["theirs", "mine"], &["old", "theirs", "cleaned"]);
+    assert_eq!(live, expected);
 }
