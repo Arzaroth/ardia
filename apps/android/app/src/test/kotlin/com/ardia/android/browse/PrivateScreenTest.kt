@@ -1,6 +1,12 @@
 package com.ardia.android.browse
 
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,6 +38,24 @@ class PrivateScreenTest {
     fun closingAnIncognitoSearchOverARegularTabBringsItsPictureBack() {
         assertTrue(Screen(Surface.Browsing, privateTab = false, incognito = true, searching = true, answersPrivately = false).hidden)
         assertFalse(Screen(Surface.Browsing, privateTab = false, incognito = true, searching = false, answersPrivately = false).hidden)
+    }
+
+    @Test
+    fun protectionStaysUntilWhatWasPrivateHasFadedOut() = runTest {
+        val shown = MutableStateFlow(true)
+        val seen = mutableListOf<Pair<Long, Boolean>>()
+        val follows = launch { with(PrivateScreen) { shown.untilClosed() }.collect { seen += currentTime to it } }
+        runCurrent()
+        shown.value = false
+        advanceTimeBy(PrivateScreen.CLOSING_MILLIS - 1)
+        shown.value = true
+        advanceTimeBy(1_000)
+        assertEquals(listOf(0L to true, PrivateScreen.CLOSING_MILLIS - 1 to true), seen)
+        val closed = currentTime
+        shown.value = false
+        advanceTimeBy(PrivateScreen.CLOSING_MILLIS + 1)
+        assertEquals(closed + PrivateScreen.CLOSING_MILLIS to false, seen.last())
+        follows.cancel()
     }
 
     @Test
