@@ -32,29 +32,7 @@
    switch (controller->GetPaymentsBubbleType()) {
      case PaymentsBubbleType::kLocalSave:
      case PaymentsBubbleType::kLocalCvcSave:
-@@ -169,6 +185,10 @@
-     content::WebContents* web_contents,
-     std::unique_ptr<SaveAddressBubbleController> controller,
-     bool is_user_gesture) {
-+  if (AutofillBubbleHandler* ardia = ArdiaAutofillBubbleHandler(web_contents)) {
-+    return ardia->ShowSaveAddressProfileBubble(
-+        web_contents, std::move(controller), is_user_gesture);
-+  }
-   return ShowAddressProfileBubble<SaveAddressProfileView>(
-       toolbar_button_provider_, is_user_gesture, std::move(controller),
-       web_contents);
-@@ -215,6 +235,10 @@
-     content::WebContents* web_contents,
-     std::unique_ptr<UpdateAddressBubbleController> controller,
-     bool is_user_gesture) {
-+  if (AutofillBubbleHandler* ardia = ArdiaAutofillBubbleHandler(web_contents)) {
-+    return ardia->ShowUpdateAddressProfileBubble(
-+        web_contents, std::move(controller), is_user_gesture);
-+  }
-   return ShowAddressProfileBubble<UpdateAddressProfileView>(
-       toolbar_button_provider_, is_user_gesture, std::move(controller),
-       web_contents);
-@@ -313,6 +337,10 @@
+@@ -313,6 +329,10 @@
  AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveCardConfirmationBubble(
      content::WebContents* web_contents,
      SaveCardBubbleController* controller) {

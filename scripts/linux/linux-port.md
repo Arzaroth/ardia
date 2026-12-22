@@ -1958,8 +1958,8 @@ longer reached from the GPUI app.
   shows. A WebContents no window shows keeps Chromium's own UI. `chromium-page-prompt-hooks.patch`, which every
   platform takes, adds the hooks (the permission prompt factory, the File System Access restore dialog, the
   external-protocol dialog, PermissionRequestManager's tab activation); `chromium-linux-page-prompts.patch` forwards
-  the `AutofillBubbleHandlerImpl::Show*Bubble` calls Ardia has a prompt for, for those tabs, leaves the rest (an IBAN,
-  verifying it's you) to Chromium, and tells Ardia when Chromium hides its password bubble. The engine side is `ac_linux_page_prompts*.cc`, a port of the Mac's `ac_permissions.mm`,
+  the `AutofillBubbleHandlerImpl::Show*Bubble` calls Ardia has a prompt for, for those tabs, leaves the rest (addresses,
+  which only its prompt can edit, an IBAN, verifying it's you) to Chromium, and tells Ardia when Chromium hides its password bubble. The engine side is `ac_linux_page_prompts*.cc`, a port of the Mac's `ac_permissions.mm`,
   `ac_password_prompt.mm` and `ac_external_apps.mm`. Its autofill prompts are the shared `ac_autofill_prompts.cc`.
 - **Delivery.** Permission requests go to the window that shows the tab as `permissions.requested` and
   `permissions.dismissed`, and an open one is delivered again when its tab is bound to a page (shell reload,

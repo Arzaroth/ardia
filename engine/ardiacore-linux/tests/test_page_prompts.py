@@ -71,7 +71,7 @@ class PagePromptPolicyTest(unittest.TestCase):
             subprocess.run([str(binary)], check=True)
 
 
-LEFT_TO_CHROMIUM = set()
+LEFT_TO_CHROMIUM = {'ShowSaveAddressProfileBubble', 'ShowUpdateAddressProfileBubble'}
 
 
 class PagePromptWiringTest(unittest.TestCase):
