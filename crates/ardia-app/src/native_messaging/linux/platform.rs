@@ -3,9 +3,6 @@ use crate::platform::linux_hosts::{linux_config_root, open_private_folder, sync_
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 pub(crate) struct TargetDirectory {
     pub(crate) path: PathBuf,
@@ -36,19 +33,14 @@ impl TargetDirectory {
 }
 
 pub struct LinuxHostWatch {
-    watcher: Option<Arc<crate::folder_watch::FolderWatcher>>,
-    active: Arc<AtomicBool>,
+    watcher: crate::folder_watch::FolderWatcher,
+    active: std::sync::Arc<Mutex<bool>>,
 }
 
 impl Drop for LinuxHostWatch {
     fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
-        if let Some(watcher) = self.watcher.take() {
-            let deadline = crate::shutdown_watchdog::deadline().unwrap_or_else(Instant::now);
-            if !watcher.stop_by(deadline) {
-                log::warn!("the native messaging hosts were still being written at quit");
-            }
-        }
+        *self.active.lock() = false;
+        self.watcher.stop();
     }
 }
 
@@ -58,28 +50,23 @@ pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
         .into_iter()
         .map(|browser| root.join(browser).join(HOSTS_DIR))
         .collect();
-    let active = Arc::new(AtomicBool::new(true));
-    let turn = Arc::new(Mutex::new(()));
-    let initial = turn.lock();
-    let watcher = Arc::new(crate::folder_watch::FolderWatcher::new(Box::new({
-        let running = Arc::clone(&active);
-        let turn = Arc::clone(&turn);
+    let active = std::sync::Arc::new(Mutex::new(true));
+    let initial = active.lock();
+    let watcher = crate::folder_watch::FolderWatcher::new(Box::new({
+        let running = active.clone();
         let config_root = root.clone();
         let data_dir = user_data_dir.to_path_buf();
         move |_| {
-            let _turn = turn.lock();
-            if !running.load(Ordering::Acquire) {
+            let running = running.lock();
+            if !*running {
                 return;
             }
             sync_linux_hosts(&data_dir, Some(&config_root));
             ardia_telemetry::counts::count("native_messaging_live_resyncs");
         }
-    })));
+    }));
     watcher.watch_paths(paths);
     *LAUNCH_PROBE.lock() = Some(sync_linux_hosts(user_data_dir, Some(&root)));
     drop(initial);
-    Some(LinuxHostWatch {
-        watcher: Some(watcher),
-        active,
-    })
+    Some(LinuxHostWatch { watcher, active })
 }
