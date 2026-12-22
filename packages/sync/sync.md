@@ -586,6 +586,9 @@ It covers profiles that share another's data (tabs are each profile's own).
     switch All Open Tabs off and on at the same moment. An older version that runs in between doesn't know the list and can
     open cleaned tabs again. Another computer's own tab on the same page has its own key, so it still arrives. A tab
     someone moves to another profile on another computer opens here in that profile, since moving it counts as wanting it.
+    A tab another computer closes and brings back can open here once, if this computer read the deletion but not yet the
+    undo when the deletion turned a day old: it slept in between, or the undo was sent late. The day counts from the
+    deletion, and the list is checked before anything new is read.
     A tab another computer deletes and brings back more than a day later stays away here while Recently Cleaned still has
     it. With a single computer the list only grows, as the live records behind it already did; nothing deletes either yet
     ([#14105](https://github.com/ardia-browser/ardia/issues/14105)).

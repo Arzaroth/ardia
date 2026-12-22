@@ -1,4 +1,5 @@
 use ardia_state::model::TabPage;
+use ardia_state::sync_engine::hlc_wall;
 
 use super::*;
 
@@ -49,9 +50,8 @@ struct Run {
     closed_there: Keys,
     undone: Option<String>,
     there_has: Keys,
-    may_open: Keys,
-    weeks: usize,
-    closed_in_week: usize,
+    brought_back: Keys,
+    saw_old_deletion: Keys,
 }
 
 fn on_page(device: &Device) -> Vec<(TabId, String)> {
@@ -74,10 +74,28 @@ impl Run {
             closed_there: Keys::new(),
             undone: None,
             there_has,
-            may_open: Keys::new(),
-            weeks: 0,
-            closed_in_week: 0,
+            brought_back: Keys::new(),
+            saw_old_deletion: Keys::new(),
         }
+    }
+
+    fn sync_here(&mut self) {
+        let here = &self.pair.here;
+        let now = here.now() + SYNC_EVERY;
+        let on = here.scope.records.get(OPEN_TABS_ON).map(|on| &on.h);
+        let old_deletion = |key: &&String| {
+            let record = here.scope.records.get(&format!("{OPEN_TAB}{key}"));
+            record.is_some_and(|r| {
+                r.v.is_null() && on.is_some_and(|on| r.h > *on) && now - hlc_wall(&r.h) >= DAY
+            })
+        };
+        let seen = self.cleaned.iter().filter(old_deletion).cloned();
+        self.saw_old_deletion.extend(seen);
+        self.pair.here.sync(&self.pair.folder);
+    }
+
+    fn may_open_once(&self, key: &String) -> bool {
+        self.saw_old_deletion.contains(key) && self.brought_back.contains(key)
     }
 
     fn take(&mut self, step: Step) -> bool {
@@ -90,7 +108,7 @@ impl Run {
                 self.pair.here.show_home();
                 let cleaned = self.pair.here.clean(tabs);
                 self.undone = self.undone.take().filter(|k| !cleaned.contains(k));
-                self.may_open.retain(|k| !cleaned.contains(k));
+                self.saw_old_deletion.retain(|k| !cleaned.contains(k));
                 self.cleaned.extend(cleaned);
             }
             Undo => {
@@ -106,7 +124,6 @@ impl Run {
                 let after = on_page(&self.pair.here);
                 let back = after.into_iter().find(|t| !before.contains(t)).unwrap().1;
                 self.cleaned.remove(&back);
-                self.may_open.remove(&back);
                 self.undone = Some(back).filter(|k| !self.closed_there.contains(k));
             }
             CloseElsewhere => {
@@ -118,7 +135,7 @@ impl Run {
                 let window = self.pair.there.window();
                 self.pair.there.act(Action::ClearUnpinned { window });
                 assert!(on_page(&self.pair.there).is_empty());
-                self.closed_in_week = self.weeks;
+                self.brought_back.retain(|k| !keys.contains(k));
                 self.undone = self.undone.take().filter(|k| !keys.contains(k));
                 self.there_has.retain(|k| !keys.contains(k));
                 self.closed_there.extend(keys);
@@ -148,9 +165,7 @@ impl Run {
                 let after = on_page(&self.pair.there);
                 for (_, key) in after.into_iter().filter(|t| !before.contains(t)) {
                     self.closed_there.remove(&key);
-                    if self.weeks > self.closed_in_week && self.cleaned.remove(&key) {
-                        self.may_open.insert(key.clone());
-                    }
+                    self.brought_back.insert(key.clone());
                     self.there_has.insert(key);
                 }
             }
@@ -170,10 +185,9 @@ impl Run {
                 tab.last_active_at = there.now();
                 there.store.replace(next);
             }
-            SyncHere => self.pair.here.sync(&self.pair.folder),
+            SyncHere => self.sync_here(),
             SyncThere => self.pair.there.sync(&self.pair.folder),
             WeekPasses => {
-                self.weeks += 1;
                 self.pair.pass(8 * DAY);
                 self.pair.here.relaunch();
             }
@@ -182,11 +196,12 @@ impl Run {
     }
 
     fn problem(&mut self) -> Option<String> {
-        for _ in 0..2 {
-            self.pair.settle();
+        for _ in 0..6 {
+            self.sync_here();
+            self.pair.there.sync(&self.pair.folder);
         }
         let back = self.pair.here.open_again(&self.cleaned);
-        if !back.is_empty() {
+        if back.iter().any(|k| !self.may_open_once(k)) {
             return Some("the cleaned tab came back by itself".into());
         }
         for device in [&self.pair.here, &self.pair.there] {
@@ -207,8 +222,7 @@ impl Run {
         if self.there_has.iter().any(|k| !holds(&self.pair.there, k)) {
             return Some("a tab closed on the other device, though nobody closed it there".into());
         }
-        let expected = self.there_has.iter().filter(|k| !self.cleaned.contains(*k));
-        let mut expected = expected.filter(|k| !self.may_open.contains(*k));
+        let mut expected = self.there_has.iter().filter(|k| !self.cleaned.contains(*k));
         if expected.any(|k| !holds(&self.pair.here, k)) {
             return Some("a tab open elsewhere never arrived here".into());
         }
@@ -295,4 +309,44 @@ fn every_order_of_clean_up_undo_close_reopen_edit_and_sync() {
 #[test]
 fn every_order_with_weeks_between() {
     walk_every_order(&OVER_WEEKS);
+}
+
+#[test]
+fn a_tab_brought_back_elsewhere_opens_here_once_after_an_old_deletion() {
+    let sent_late = [
+        CleanUp,
+        CloseElsewhere,
+        SyncThere,
+        BringBackElsewhere,
+        WeekPasses,
+    ];
+    let slept_here = [
+        CleanUp,
+        CloseElsewhere,
+        SyncThere,
+        SyncHere,
+        BringBackElsewhere,
+        SyncThere,
+        WeekPasses,
+    ];
+    for steps in [&sent_late[..], &slept_here[..]] {
+        for brought_back in [true, false] {
+            let mut run = Run::new();
+            for step in steps {
+                if brought_back || *step != BringBackElsewhere {
+                    assert!(run.take(*step), "{step:?}");
+                }
+            }
+            assert_eq!(run.problem(), None);
+            let opened = !on_page(&run.pair.here).is_empty();
+            assert_eq!(opened, brought_back, "{steps:?}");
+            if opened {
+                for step in [CleanUp, WeekPasses] {
+                    assert!(run.take(step));
+                }
+                assert_eq!(run.problem(), None);
+                assert!(on_page(&run.pair.here).is_empty(), "only once");
+            }
+        }
+    }
 }
