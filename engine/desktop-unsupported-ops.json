@@ -113,9 +113,8 @@
       "reason": "Media Router terminate cast route op is not wired in LinuxAppHost::DispatchEngineOp"
     },
     "engine.testChooserEvents": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Test chooser event log query is not wired in LinuxAppHost::DispatchEngineOp"
+      "status": "macOS-only",
+      "reason": "Test hook that returns an empty list on macOS too"
     },
     "engine.testExternalLaunches": {
       "status": "tracked",
@@ -375,9 +374,8 @@
       "reason": "Media Router terminate cast route op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.testChooserEvents": {
-      "status": "tracked",
-      "issue": 13139,
-      "reason": "Test chooser event log query is not wired in Windows Host::DispatchEngineOp"
+      "status": "macOS-only",
+      "reason": "Test hook that returns an empty list on macOS too"
     },
     "engine.testExternalLaunches": {
       "status": "tracked",
