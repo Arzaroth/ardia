@@ -238,11 +238,14 @@ function draftSuites(contexts) {
   return new Set(contexts.filter((context) => context && context.kind === "check" && context.app === ACTIONS_APP && context.suiteId && context.name.endsWith(DRAFT_RUN)).map((context) => context.suiteId));
 }
 
+function runKey(run) {
+  return `${run.workflow}\u0000${run.event}`;
+}
+
 function withoutReplacedDrafts(contexts) {
   const drafts = draftSuites(contexts);
-  const key = (context) => `${context.workflow}\u0000${context.event}`;
-  const ready = new Set(contexts.filter((context) => context && context.kind === "check" && context.workflow && !drafts.has(context.suiteId)).map(key));
-  return contexts.filter((context) => !context || context.kind !== "check" || !drafts.has(context.suiteId) || !ready.has(key(context)));
+  const ready = new Set(contexts.filter((context) => context && context.kind === "check" && context.workflow && !drafts.has(context.suiteId)).map(runKey));
+  return contexts.filter((context) => !context || context.kind !== "check" || !drafts.has(context.suiteId) || !ready.has(runKey(context)));
 }
 
 function latestContexts(contexts) {
@@ -951,8 +954,8 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     else if (!latest.some((context) => context.kind === "check" && context.suiteId === suite.id)) failed.add(`${workflow} (no jobs ran)`);
   }
   if (!isDraft) {
-    const started = new Set(actionSuites.map((suite) => suite.workflow));
-    const onlyDraft = new Set(latest.filter((context) => drafts.has(context.suiteId) && !started.has(context.workflow)).map((context) => context.workflow));
+    const started = new Set(actionSuites.map(runKey));
+    const onlyDraft = new Set(latest.filter((context) => drafts.has(context.suiteId) && !started.has(runKey(context))).map((context) => context.workflow));
     if (onlyDraft.size) waits.push(`Ran only as a draft: ${[...onlyDraft].sort().join(", ")} (push again if no new run starts)`);
   }
   const runningWorkflows = new Set(latest.filter((context) => context.kind === "check" && context.status !== "COMPLETED").map((context) => context.workflow));
