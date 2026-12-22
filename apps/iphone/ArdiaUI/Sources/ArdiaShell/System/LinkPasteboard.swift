@@ -20,5 +20,9 @@ public enum LinkPasteboard {
       pasteboard.url = url
     }
   }
+
+  public static func copy(markdown: String, isPrivate: Bool, to pasteboard: UIPasteboard = .general) {
+    pasteboard.setItems([[UTType.utf8PlainText.identifier: markdown]], options: options(isPrivate: isPrivate))
+  }
 }
 #endif

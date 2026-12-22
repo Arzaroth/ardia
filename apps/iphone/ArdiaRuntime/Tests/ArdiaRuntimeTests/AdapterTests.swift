@@ -1,5 +1,6 @@
 import ArdiaCoreKit
 import ArdiaDeck
+import ArdiaDesign
 import ArdiaLibrary
 import ArdiaSettings
 import ArdiaShell
@@ -391,6 +392,32 @@ struct AdapterTests {
   }
 }
 
+private final class UntitledPage: PageCommands {
+  let pageInfo: PageInfo?
+  let pageHasApp = false
+
+  init(_ tab: CoreTab) {
+    pageInfo = PageInfo(
+      tabID: tab.id, url: URL(string: "https://untitled.example/"), title: "", host: "untitled.example", isPrivate: tab.isPrivate,
+      isNotSecure: false, isLoading: false, hasFailed: false, canGoBack: false, canGoForward: false, canFind: true, shareableURL: nil,
+      isReaderAvailable: false, isReaderShown: false, zoomPercent: 100, canZoomIn: true, canZoomOut: true, isDesktopSite: false,
+      canPrint: true, canSummarize: false)
+  }
+
+  func find() {}
+  func reload() {}
+  func stop() {}
+  func goBack() {}
+  func goForward() {}
+  func share() {}
+  func toggleReader() {}
+  func zoom(_ change: PageZoomChange) {}
+  func setDesktopSite(_ enabled: Bool) {}
+  func print() {}
+  func summarize() {}
+  func openInApp() {}
+}
+
 @Suite("Adapter rules with fakes")
 struct AdapterRuleTests {
   private func deckTab(_ id: String, page: String, position: Double = 1, lastActiveMs: Int64 = 1) -> MobileTab {
@@ -607,7 +634,7 @@ struct AdapterRuleTests {
     #expect(scrollTo(compensated - 5 + 25) == .down)
   }
 
-  @Test("Copy Link from the page menu keeps a private page on this device and confirms only in the menu")
+  @Test("Copying from the page menu keeps a private page on this device and confirms only in the menu")
   func pageMenuCopyLink() async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
@@ -618,19 +645,37 @@ struct AdapterRuleTests {
     let model = AppModel(core: runtime)
     let sites = SiteStore(defaults: defaults)
     var copied: [(url: URL, isPrivate: Bool)] = []
+    var markdown: [String] = []
     let source = LivePageMenuSource(
       model: model, runtime: runtime, sync: SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone"),
       currentSpace: { nil }, web: WebSession(), sites: sites,
       nightShade: NightShadeController(sites: sites, globalMode: { .disabled }, webViews: { [] }),
       translation: TranslationPreferences(runtime: nil, defaults: defaults),
-      copyLink: { copied.append(($0, $1)) })
+      copyLink: { copied.append(($0, $1)) },
+      copyMarkdown: { markdown.append("\($0) \($1)") })
     for (url, isPrivate) in [("https://open.example/", false), ("https://private.example/", true)] {
       try runtime.apply(.open(url: url, isPrivate: isPrivate, fromAnotherApp: false), nowMs: Date().unixMilliseconds)
       model.refreshTabs()
       source.perform(.copyLink)
+      source.perform(.copyLinkAsMarkdown)
     }
+    let tab = try #require(model.selectedTab)
+    _ = try await runtime.commitNavigation(
+      CoreNavigationCommit(
+        tabId: tab.id, navigationId: 1, url: "https://untitled.example/", title: "Old", faviconUrl: nil, transition: .link,
+        canGoBack: false, canGoForward: false, committedMs: Date().unixMilliseconds))
+    model.refreshTabs()
+    #expect(model.selectedTab?.title == "Old")
+    let page = UntitledPage(tab)
+    model.pageCommands = page
+    source.perform(.copyLinkAsMarkdown)
     #expect(copied.map(\.url.absoluteString) == ["https://open.example/", "https://private.example/"])
     #expect(copied.map(\.isPrivate) == [false, true])
+    #expect(markdown == [
+      "[https://open.example/](https://open.example/) false",
+      "[https://private.example/](https://private.example/) true",
+      "[https://untitled.example/](https://untitled.example/) true",
+    ])
     #expect(model.toasts.current == nil)
     await runtime.close()
   }

@@ -20,6 +20,7 @@ public final class LivePageMenuSource: PageMenuSource {
   @ObservationIgnored private let translation: TranslationPreferences
   @ObservationIgnored private let canAddToHomeScreen: Bool
   @ObservationIgnored private let copyLink: (URL, Bool) -> Void
+  @ObservationIgnored private let copyMarkdown: (String, Bool) -> Void
   private var pinsOnTheirWay: Set<String> = []
   private var readingList = ReadingListMembership()
   @ObservationIgnored private var readingListTask: Task<Void, Never>?
@@ -27,7 +28,8 @@ public final class LivePageMenuSource: PageMenuSource {
   public init(
     model: AppModel, runtime: CoreRuntime, sync: SyncCoordinator, currentSpace: @escaping () -> String?, web: WebSession = .shared,
     sites: SiteStore, nightShade: NightShadeController, translation: TranslationPreferences, canAddToHomeScreen: Bool = false,
-    copyLink: @escaping (URL, Bool) -> Void = { LinkPasteboard.copy($0, isPrivate: $1) }
+    copyLink: @escaping (URL, Bool) -> Void = { LinkPasteboard.copy($0, isPrivate: $1) },
+    copyMarkdown: @escaping (String, Bool) -> Void = { LinkPasteboard.copy(markdown: $0, isPrivate: $1) }
   ) {
     self.model = model
     self.runtime = runtime
@@ -39,6 +41,7 @@ public final class LivePageMenuSource: PageMenuSource {
     self.translation = translation
     self.canAddToHomeScreen = canAddToHomeScreen
     self.copyLink = copyLink
+    self.copyMarkdown = copyMarkdown
   }
 
   private var exemptHosts: [String] {
@@ -157,6 +160,9 @@ public final class LivePageMenuSource: PageMenuSource {
     case .copyLink:
       guard let tab = model.selectedTab, let url = URL(string: tab.url) else { return }
       copyLink(url, tab.isPrivate)
+    case .copyLinkAsMarkdown:
+      guard let (tab, info, _, _) = model.pageMenuContext, !tab.url.isEmpty else { return }
+      copyMarkdown(mobileMarkdownLink(title: info?.title ?? tab.title, url: tab.url), tab.isPrivate)
     case .send(let deviceID):
       guard let tab = model.selectedTab, !tab.isPrivate else { return }
       let profile = currentSpace() ?? sync.view?.profiles.first(where: \.isDefault)?.syncId ?? ""

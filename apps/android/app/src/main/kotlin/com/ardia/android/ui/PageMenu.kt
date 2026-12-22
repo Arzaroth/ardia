@@ -80,6 +80,7 @@ import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
 import com.ardia.design.LocalReduceMotion
 import com.ardia.mobile.Tab
+import com.ardia.mobile.markdownLink
 import kotlinx.coroutines.launch
 
 fun copyLink(context: Context, url: String, isPrivate: Boolean = false) {
@@ -214,6 +215,12 @@ fun PageMenuSheet(browser: Browser, tab: Tab, page: Page?) {
                     }
                 }
                 MenuGroup {
+                    item {
+                        MenuRow(ArdiaSymbols.docOnDoc, PageMenuWords.COPY_MARKDOWN) {
+                            copyLink(context, markdownLink(state.title, url), tab.isPrivate)
+                            feedback = "Link Copied"
+                        }
+                    }
                     item { MenuRow(ArdiaSymbols.plus, if (tab.isPrivate) "New Incognito Tab" else "New Tab") { dismiss(browser::newTab) } }
                     if (!tab.isPrivate) item { MenuRow(ArdiaSymbols.eyes, "New Incognito Tab") { dismiss(browser::newIncognitoTab) } }
                     if (page != null && TranslationConsent.offered(url)) {
