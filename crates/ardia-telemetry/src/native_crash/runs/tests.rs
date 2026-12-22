@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg_attr(not(windows), path = "tests/links.rs")]
+#[cfg_attr(windows, path = "tests/windows.rs")]
+mod links;
+
 const PID: u32 = 700;
 const STARTED: i64 = 1_797_900_468_876;
 
@@ -119,7 +123,6 @@ fn a_run_remembers_what_it_was_and_anything_else_in_its_note_is_ignored() {
     assert_eq!(crashed(&Runs::of(dir.path())), Some(Ran::default()));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_note_that_is_a_link_is_never_read() {
     let dir = tempfile::tempdir().expect("dir");
@@ -127,7 +130,9 @@ fn a_note_that_is_a_link_is_never_read() {
     let (note, other) = (note_of(dir.path(), PID, STARTED), dir.path().join("other"));
     std::fs::write(&other, "0.3.0\n101\n").expect("other");
     std::fs::remove_file(&note).expect("note");
-    std::os::unix::fs::symlink(&other, &note).expect("link");
+    if !links::link(&other, &note) {
+        return;
+    }
     assert_eq!(Ran::from_note(&note), Ran::default());
     assert_eq!(Ran::from_note(&other).version.as_deref(), Some("0.3.0"));
 }
