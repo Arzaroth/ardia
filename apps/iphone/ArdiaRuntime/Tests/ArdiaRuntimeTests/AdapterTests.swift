@@ -392,13 +392,13 @@ struct AdapterTests {
   }
 }
 
-private final class UntitledPage: PageCommands {
+private final class ShownPage: PageCommands {
   let pageInfo: PageInfo?
   let pageHasApp = false
 
-  init(_ tab: CoreTab) {
+  init(_ tab: CoreTab, url: String, title: String) {
     pageInfo = PageInfo(
-      tabID: tab.id, url: URL(string: "https://untitled.example/"), title: "", host: "untitled.example", isPrivate: tab.isPrivate,
+      tabID: tab.id, url: URL(string: url), title: title, host: "", isPrivate: tab.isPrivate,
       isNotSecure: false, isLoading: false, hasFailed: false, canGoBack: false, canGoForward: false, canFind: true, shareableURL: nil,
       isReaderAvailable: false, isReaderShown: false, zoomPercent: 100, canZoomIn: true, canZoomOut: true, isDesktopSite: false,
       canPrint: true, canSummarize: false)
@@ -666,15 +666,18 @@ struct AdapterRuleTests {
         canGoBack: false, canGoForward: false, committedMs: Date().unixMilliseconds))
     model.refreshTabs()
     #expect(model.selectedTab?.title == "Old")
-    let page = UntitledPage(tab)
-    model.pageCommands = page
-    source.perform(.copyLinkAsMarkdown)
+    for (url, title) in [("https://untitled.example/", ""), ("https://failed.example/", "Old")] {
+      let page = ShownPage(tab, url: url, title: title)
+      model.pageCommands = page
+      source.perform(.copyLinkAsMarkdown)
+    }
     #expect(copied.map(\.url.absoluteString) == ["https://open.example/", "https://private.example/"])
     #expect(copied.map(\.isPrivate) == [false, true])
     #expect(markdown == [
       "[https://open.example/](https://open.example/) false",
       "[https://private.example/](https://private.example/) true",
       "[https://untitled.example/](https://untitled.example/) true",
+      "[https://failed.example/](https://failed.example/) true",
     ])
     #expect(model.toasts.current == nil)
     await runtime.close()
