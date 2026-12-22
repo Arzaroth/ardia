@@ -97,38 +97,42 @@ impl Walked {
         }
     }
 
-    fn tab_into_the_sidebar(&self, cx: &mut TestAppContext) -> Option<gpui::FocusHandle> {
+    fn put_address_bar_in(&self, cx: &mut TestAppContext, place: &str) {
+        self.browser.patch(
+            cx,
+            ardia_state::settings::SettingsPatch::new().set("addressBar", place),
+        );
+        frames(&self.browser, cx, 3);
+    }
+
+    fn toggle_sidebar_at_once(&self, cx: &mut TestAppContext) {
+        self.browser.toggle_sidebar(cx);
+        frames(&self.browser, cx, 1);
+        self.browser
+            .update(cx, |view, _, _| view.snap_dock(view.dock.target()));
+        frames(&self.browser, cx, 3);
+    }
+
+    fn hide_sidebar_from_its_menu_button(&self, cx: &mut TestAppContext) {
         let browser = &self.browser;
+        self.put_address_bar_in(cx, "sidebar");
         browser.update(cx, |view, window, cx| {
             let root = view.focus.clone();
             window.focus(&root, cx);
         });
-        let sidebar = browser.drawn(cx, "sidebar");
-        let mut rings = Vec::new();
-        for _ in 0..40 {
-            browser.keys(cx, "tab");
-            let ring = browser.bounds(cx, "focus-ring").map(|ring| ring.center());
-            if ring.is_some_and(|at| sidebar.contains(&at)) {
-                return browser.update(cx, |_, window, cx| window.focused(cx));
-            }
-            rings.push(ring);
-        }
-        self.reached(
-            &format!("Tab reaches no button inside {sidebar:?}: {rings:?}"),
-            false,
-        );
-        None
+        let tabbed = browser.tab_to_app_menu(cx, "tab");
+        self.reached("Tab reaches the menu button in the sidebar", tabbed);
+        let button = browser.update(cx, |_, window, cx| window.focused(cx));
+        self.toggle_sidebar_at_once(cx);
+        let gone = browser.update(cx, |_, window, _| {
+            button.is_some_and(|button| !button.is_rendered(window))
+        });
+        self.reached("hiding the sidebar takes its menu button away", gone);
     }
 
-    fn hide_sidebar_from_its_button(&self, cx: &mut TestAppContext) {
-        let button = self.tab_into_the_sidebar(cx);
-        self.browser.toggle_sidebar(cx);
-        crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
-        frames(&self.browser, cx, 3);
-        let gone = self.browser.update(cx, |_, window, _| {
-            button.is_none_or(|button| !button.is_rendered(window))
-        });
-        self.reached("hiding the sidebar takes its focused button away", gone);
+    fn every_step_was_reached(&self) {
+        let unreached = self.unreached.borrow();
+        assert!(unreached.is_empty(), "never got there: {unreached:#?}");
     }
 
     fn other_tab(&self) -> TabId {
@@ -155,7 +159,7 @@ impl Walked {
     fn happen(&self, cx: &mut TestAppContext, leaves: Leaves) {
         let browser = &self.browser;
         match leaves {
-            Leaves::TabbedButtonHides => self.hide_sidebar_from_its_button(cx),
+            Leaves::TabbedButtonHides => self.hide_sidebar_from_its_menu_button(cx),
             Leaves::RenamedTabCloses => {
                 let spare = browser.dispatch_new_tab("https://spare.example/");
                 frames(browser, cx, 1);
@@ -239,9 +243,8 @@ impl Walked {
 
     fn tidy(&self, cx: &mut TestAppContext, leaves: Leaves) {
         if leaves == Leaves::TabbedButtonHides {
-            self.browser.toggle_sidebar(cx);
-            crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(1));
-            frames(&self.browser, cx, 3);
+            self.toggle_sidebar_at_once(cx);
+            self.put_address_bar_in(cx, "toolbar");
         }
     }
 
@@ -343,6 +346,7 @@ fn a_new_tab_opens_after_every_way_to_lose_focus(cx: &mut TestAppContext) {
         Vec::<Leaves>::new(),
         "Ctrl+T does nothing after these"
     );
+    walked.every_step_was_reached();
 }
 
 #[gpui::test]
@@ -365,6 +369,7 @@ fn the_page_gets_the_keyboard_back_when_focus_is_left_on_nothing(cx: &mut TestAp
         walked.tidy(cx, leaves);
     }
     assert!(silent.is_empty(), "typing goes nowhere after {silent:?}");
+    walked.every_step_was_reached();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
