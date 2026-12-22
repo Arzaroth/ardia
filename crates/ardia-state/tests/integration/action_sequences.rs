@@ -651,9 +651,11 @@ proptest! {
                     prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                     if let Some(window) = restored_into
                         && !has_split_across_groups(&w.state, &window)
-                        && !has_multiple_splits_with_loose_and_grouped_panes(&w.state, &window)
                     {
-                        prop_assert!(!has_split_unpinned_group(&w.state, &window), "{} cut a group in two", shown);
+                        prop_assert!(
+                            !has_split_unpinned_group(&w.state, &window) || no_order_keeps_groups_whole(&w.state, &window),
+                            "{} cut a group in two", shown
+                        );
                     }
                 }
                 Err(_) => prop_assert_eq!(&w.state.session_json(), &before, "{} failed but changed the state", shown),
@@ -787,21 +789,62 @@ fn has_split_across_groups(state: &BrowserState, window: &WindowId) -> bool {
         })
 }
 
-fn has_multiple_splits_with_loose_and_grouped_panes(
-    state: &BrowserState,
-    window: &WindowId,
-) -> bool {
-    state
-        .splits
-        .values()
-        .filter(|s| s.window_id == *window)
-        .filter(|s| {
-            let panes = s.tab_ids();
-            let grouped = |id: &TabId| state.group_of(id.as_str()).is_some();
-            panes.iter().any(grouped) && !panes.iter().all(grouped)
+fn no_order_keeps_groups_whole(state: &BrowserState, window: &WindowId) -> bool {
+    fn any_order(order: &mut [TabId], start: usize, valid: &impl Fn(&[TabId]) -> bool) -> bool {
+        if start == order.len() {
+            return valid(order);
+        }
+        (start..order.len()).any(|i| {
+            order.swap(start, i);
+            let found = any_order(order, start + 1, valid);
+            order.swap(start, i);
+            found
         })
-        .nth(1)
-        .is_some()
+    }
+
+    let mut order: Vec<_> = state.windows[window]
+        .tab_ids
+        .iter()
+        .filter(|id| {
+            state.split_of(id.as_str()).is_some()
+                || state.group_of(id.as_str()).is_some_and(|g| !g.pinned)
+        })
+        .cloned()
+        .collect();
+    if order.len() > 8 {
+        return true;
+    }
+
+    let members = ardia_state::groups::pinned_group_members(&state.groups);
+    let rank = |id: &TabId| ardia_state::state::section_rank(&state.tabs[id], &members);
+    let mut blocks: Vec<_> = state
+        .groups
+        .values()
+        .filter(|g| g.window_id == *window && !g.pinned)
+        .map(|g| g.tab_ids.clone())
+        .collect();
+    for split in state.splits.values().filter(|s| s.window_id == *window) {
+        let panes = split.tab_ids();
+        for section in [1, 2] {
+            blocks.push(
+                panes
+                    .iter()
+                    .filter(|id| rank(id) == section)
+                    .cloned()
+                    .collect(),
+            );
+        }
+    }
+    !any_order(&mut order, 0, &|order| {
+        order.is_sorted_by_key(rank) && blocks.iter().all(|tabs| contiguous(order, tabs))
+    })
+}
+
+fn contiguous(order: &[TabId], tabs: &[TabId]) -> bool {
+    tabs.len() < 2
+        || order
+            .windows(tabs.len())
+            .any(|span| span.iter().all(|id| tabs.contains(id)))
 }
 
 fn has_split_unpinned_group(state: &BrowserState, window: &WindowId) -> bool {
@@ -810,18 +853,38 @@ fn has_split_unpinned_group(state: &BrowserState, window: &WindowId) -> bool {
         .groups
         .values()
         .filter(|g| g.window_id == *window && !g.pinned)
-        .any(|g| {
-            let mut spots: Vec<usize> = g
-                .tab_ids
-                .iter()
-                .filter_map(|t| order.iter().position(|o| o == t))
-                .collect();
-            spots.sort_unstable();
-            match (spots.first(), spots.last()) {
-                (Some(first), Some(last)) => last - first + 1 != spots.len(),
-                _ => false,
-            }
-        })
+        .any(|g| !contiguous(order, &g.tab_ids))
+}
+
+#[test]
+fn only_two_loose_panes_can_border_a_whole_group_in_separate_splits() {
+    let loose = (0, None, None, None, false);
+    let grouped = (0, Some(0), None, None, false);
+    let pair = |a, b| (false, vec![(a, None), (b, None)]);
+    let mut spec = Crafted {
+        tabs: vec![loose, loose, grouped, grouped, grouped, grouped],
+        groups: vec![(None, false, false)],
+        folders: 0,
+        splits: vec![pair(0, 2), pair(1, 3)],
+        active: None,
+        wild: false,
+    };
+    let impossible = |spec: &Crafted| {
+        let mut w = World::new();
+        let window = w.open();
+        w.act(Action::RestoreLayout {
+            window: window.clone(),
+            layout: Box::new(crafted_layout(spec, &[])),
+            close_others: true,
+        });
+        check_invariants(&w.state);
+        assert_eq!(w.state.splits.len(), spec.splits.len());
+        no_order_keeps_groups_whole(&w.state, &window)
+    };
+    assert!(!impossible(&spec));
+    spec.tabs.push(loose);
+    spec.splits.push(pair(6, 4));
+    assert!(impossible(&spec));
 }
 
 fn replay(ops: &[Op]) {
