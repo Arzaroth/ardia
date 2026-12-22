@@ -89,6 +89,8 @@ nonisolated public enum PageScripts {
   })();
   """#
 
+  static let elementPlays = "return Array.from(document.querySelectorAll('video, audio')).some((one) => !one.paused && !one.ended);"
+
   static let requestAutomaticPiP = #"""
   const video = window.__ardiaMediaReporter?.();
   if (!(video instanceof HTMLVideoElement) || !video.isConnected || video.paused || video.ended || video.disablePictureInPicture ||

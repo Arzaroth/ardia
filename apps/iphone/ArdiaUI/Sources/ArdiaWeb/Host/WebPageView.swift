@@ -65,11 +65,17 @@ public final class PageContainerView: UIView {
     if wasAtTop, scroll.contentOffset.y > top { scroll.contentOffset.y = top }
   }
 
+  override public func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil, window != nil { tab?.askForUnseenSound() }
+  }
+
   func host(_ webView: WKWebView?, tab: WebTab?) {
     let changed = hosted !== webView || self.tab !== tab
     if changed {
       if self.tab?.pageContainer === self { self.tab?.pageContainer = nil }
       if let hosted, hosted.superview === self, hosted.fullscreenState == .notInFullscreen {
+        self.tab?.askForUnseenSound()
         hosted.removeFromSuperview()
       }
       hosted = webView

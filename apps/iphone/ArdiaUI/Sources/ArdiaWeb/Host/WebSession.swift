@@ -247,6 +247,7 @@ public final class WebSession {
   private func appWillResignActive() {
     pictureInPictureReturn.resignedActive()
     cancelVideoDeparture()
+    liveTab?.askForUnseenSound()
     guard mediaPreferences.keepsPlaying else { return }
     if mediaTabs.contains(where: { $0.state.media?.state == .playing }) {
       if nowPlaying == nil { nowPlaying = NowPlayingBridge(session: self) }
@@ -375,6 +376,7 @@ public final class WebSession {
     _ = mediaRevision
     return Set(tabs.values.filter {
       $0.state.isFloatingVideo || $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true || $0.isCapturing
+        || $0.unseenSound.mayPlay
     }.map(\.id))
   }
 
