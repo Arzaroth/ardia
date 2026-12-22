@@ -5972,3 +5972,12 @@ test("finding an X11 screen never waits for the X server", () => {
   assert.doesNotMatch(functionBody(display, "new"), /\.reply(_unchecked)?\(|check_reply|get_reply/, "every draw in full screen and every new window looks a screen up");
   assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
 });
+
+test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {
+  const folder = "third_party/gpui/gpui_linux/src/linux/x11";
+  const client = read(`${folder}/client.rs`);
+  assert.doesNotMatch(client, /\.load_cursor\(|cursor::Handle::new/, "client.rs runs on the main thread");
+  assert.match(functionBody(read(`${folder}/pointer_icons.rs`), "load"), /thread::Builder::new\(\)[\s\S]*read\(&display\)/);
+  assert.match(functionBody(client, "get_cursor_icon"), /PointerIcons::Synchronous\(Some\(handle\)\)[\s\S]*icon_for/, "only a failed worker leaves the reading to the main thread");
+  assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
+});
