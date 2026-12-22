@@ -568,7 +568,7 @@ fn settings_stays_usable_while_a_plugin_is_removed_and_says_later_what_was_left(
     host.set_plugin_details(details());
     host.set_confirm_answer(true);
     let finish = host.hold_plugin_removal();
-    let handle = settings(cx, host.clone());
+    let handle = settings(cx, host);
     click(cx, handle.into(), "settings-pane:Plugins");
     click(cx, handle.into(), "official:cli");
     send(cx, handle, "settings:extras:remove:cli");
