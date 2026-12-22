@@ -2108,6 +2108,7 @@ fn save_sheet(
                         Some(id) => saved.get_or_insert_default().id = id.to_owned(),
                         None => *error = Some(crate::i18n::t(NOT_CONFIRMED).to_owned()),
                     }
+                    address_rows::show_the_focused_one(view, window, cx);
                     cx.notify();
                 });
             })

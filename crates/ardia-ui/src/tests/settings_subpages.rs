@@ -11,6 +11,7 @@ use super::support::{
 use crate::UiHost;
 use crate::mock::MockUiHost;
 use crate::msg::Msg;
+use crate::primitives::text_input::TextInput;
 use crate::settings::SettingsWindowView;
 use crate::settings::data::{SettingsCall, SettingsQuery};
 use crate::settings::rows::Pane;
@@ -676,6 +677,33 @@ fn open_address(
     })
 }
 
+fn focus_address_row(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    field: &gpui::Entity<TextInput>,
+) {
+    handle.with_view(cx, |_, window, cx| {
+        window.activate_window();
+        window.focus(&gpui::Focusable::focus_handle(field, cx), cx)
+    });
+    cx.run_until_parked();
+}
+
+fn assert_address_row_in_view(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    row: usize,
+) {
+    let rows = handle.read_view(cx, |view, _| view.sub.address_rows.clone());
+    let drawn = rows.bounds_for_item(row).expect("a row") + rows.offset();
+    let shown = rows.bounds();
+    let frame = gpui::px(crate::primitives::tokens::THICK_HAIRLINE);
+    assert!(
+        drawn.top() >= shown.top() && drawn.bottom() <= shown.bottom() + frame,
+        "row {row}: {drawn:?} in {shown:?}"
+    );
+}
+
 #[gpui::test]
 fn the_address_buttons_stay_in_the_dialog_and_the_focused_row_in_view(cx: &mut TestAppContext) {
     let sizes = [
@@ -703,20 +731,33 @@ fn the_address_buttons_stay_in_the_dialog_and_the_focused_row_in_view(cx: &mut T
         }
         let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
         for row in (0..fields.len()).chain((0..fields.len()).rev()) {
-            handle.with_view(cx, |_, window, cx| {
-                window.activate_window();
-                window.focus(&gpui::Focusable::focus_handle(&fields[row], cx), cx)
-            });
-            cx.run_until_parked();
-            let rows = handle.read_view(cx, |view, _| view.sub.address_rows.clone());
-            let drawn = rows.bounds_for_item(row).expect("a row") + rows.offset();
-            let shown = rows.bounds();
-            let frame = gpui::px(crate::primitives::tokens::THICK_HAIRLINE);
-            assert!(
-                drawn.top() >= shown.top() && drawn.bottom() <= shown.bottom() + frame,
-                "{height} row {row}: {drawn:?} in {shown:?}"
-            );
+            focus_address_row(cx, handle, &fields[row]);
+            assert_address_row_in_view(cx, handle, row);
         }
+    }
+}
+
+#[gpui::test]
+fn the_focused_address_row_stays_in_view_when_a_refused_save_shows_its_message(
+    cx: &mut TestAppContext,
+) {
+    let [width, height] = crate::settings::SETTINGS_MIN_SIZE;
+    for row in 0..crate::settings::data::ADDRESS_FIELDS.len() {
+        let (host, handle) = address_editor(cx);
+        let visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        type_a_name(cx, handle, "Ada");
+        let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
+        focus_address_row(cx, handle, &fields[row]);
+        assert_address_row_in_view(cx, handle, row);
+        host.refuse_settings("SaveAddress", "the change wasn't saved");
+        send(cx, handle, "settings:sub:sheetSave");
+        cx.run_until_parked();
+        assert_eq!(
+            open_address(cx, handle),
+            Some((false, true, "Ada".to_owned()))
+        );
+        assert_address_row_in_view(cx, handle, row);
     }
 }
 
