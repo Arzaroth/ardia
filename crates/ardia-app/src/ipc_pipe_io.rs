@@ -4,7 +4,8 @@ use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::null;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
@@ -17,11 +18,13 @@ use windows_sys::Win32::Foundation::{
     ERROR_OPERATION_ABORTED, ERROR_PIPE_NOT_CONNECTED, STATUS_SUCCESS, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OVERLAPPED, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    FILE_FLAG_OVERLAPPED, FlushFileBuffers, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::IO::{
     CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, IO_STATUS_BLOCK, OVERLAPPED,
 };
+use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent};
 
 thread_local! {
@@ -79,6 +82,42 @@ impl Drop for PooledEvent {
                 }
             });
         }
+    }
+}
+
+const READER_WAIT: Duration = Duration::from_secs(2);
+const READER_WAIT_AT_STOP: Duration = Duration::from_millis(500);
+const READ_CHECK: Duration = Duration::from_millis(5);
+const FLUSH_RELEASE: Duration = Duration::from_millis(250);
+
+pub(super) struct ReaderWait {
+    limits: Mutex<(Duration, Duration)>,
+    stop_by: OnceLock<Instant>,
+}
+
+impl Default for ReaderWait {
+    fn default() -> Self {
+        Self {
+            limits: Mutex::new((READER_WAIT, READER_WAIT_AT_STOP)),
+            stop_by: OnceLock::new(),
+        }
+    }
+}
+
+impl ReaderWait {
+    #[cfg(test)]
+    pub(super) fn set(&self, running: Duration, stopping: Duration) {
+        *self.limits.lock() = (running, stopping);
+    }
+
+    pub(super) fn stop(&self) {
+        self.stop_by
+            .get_or_init(|| Instant::now() + self.limits.lock().1);
+    }
+
+    pub(super) fn over(&self, ended: Instant) -> bool {
+        ended.elapsed() >= self.limits.lock().0
+            || self.stop_by.get().is_some_and(|by| Instant::now() >= *by)
     }
 }
 
@@ -167,9 +206,10 @@ impl Pipe {
 
     pub(crate) fn peer_left(&self) -> bool {
         let state = self.0.state.lock();
-        if state.closed {
-            return true;
-        }
+        state.closed || self.connected().is_none()
+    }
+
+    fn connected(&self) -> Option<FILE_PIPE_LOCAL_INFORMATION> {
         let mut info = FILE_PIPE_LOCAL_INFORMATION::default();
         let mut result = IO_STATUS_BLOCK::default();
         let status = unsafe {
@@ -181,7 +221,45 @@ impl Pipe {
                 FilePipeLocalInformation,
             )
         };
-        status != STATUS_SUCCESS || info.NamedPipeState != FILE_PIPE_CONNECTED_STATE
+        (status == STATUS_SUCCESS && info.NamedPipeState == FILE_PIPE_CONNECTED_STATE)
+            .then_some(info)
+    }
+
+    fn watch_reader(&self) -> Option<Arc<AtomicBool>> {
+        let info = self.connected()?;
+        if info.WriteQuotaAvailable >= info.OutboundQuota {
+            return None;
+        }
+        let read = Arc::new(AtomicBool::new(false));
+        let (file, done) = (self.0.file.clone(), read.clone());
+        let flush = move || {
+            unsafe { FlushFileBuffers(file.as_raw_handle()) };
+            drop(file);
+            done.store(true, Ordering::Release);
+        };
+        crate::counted::thread_under("ardia-control-pipe-read", crate::counted::token(), flush)
+            .ok()?;
+        Some(read)
+    }
+
+    pub(super) fn disconnect_once_read(&self, given_up: impl Fn() -> bool) -> bool {
+        let read = self.watch_reader();
+        let unread = || {
+            read.as_ref()
+                .is_some_and(|read| !read.load(Ordering::Acquire))
+        };
+        while unread() && !given_up() {
+            std::thread::sleep(READ_CHECK);
+        }
+        let disconnected = unsafe { DisconnectNamedPipe(self.as_raw_handle()) } != 0;
+        let released = Instant::now();
+        while unread() && released.elapsed() < FLUSH_RELEASE {
+            std::thread::sleep(READ_CHECK);
+        }
+        if unread() {
+            log::error!("a control pipe's flush outlived its connection");
+        }
+        disconnected
     }
 
     pub(super) fn run(
@@ -240,13 +318,6 @@ impl Pipe {
             event.discard();
         }
         finish_after_cancel(problem, completed.then_some(transferred))
-    }
-
-    pub(super) fn wait_for_refusal_reader(&self) {
-        let deadline = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < deadline && !self.peer_left() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
