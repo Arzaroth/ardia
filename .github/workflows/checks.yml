@@ -117,6 +117,7 @@ jobs:
       docs: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.docs == 'true' }}
       pin: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.pin == 'true' }}
       vault: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.vault == 'true' }}
+      relay: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.relay == 'true' }}
       translate: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.translate == 'true' }}
       repo_shards: ${{ steps.shard-plan.outcome == 'success' && ((steps.shard-plan.outputs.repo_shards == '[1]' && '[1]') || (steps.shard-plan.outputs.repo_shards == '[1,2]' && '[1, 2]') || (steps.shard-plan.outputs.repo_shards == '[1,2,3]' && '[1, 2, 3]') || '[1, 2, 3, 4]') || '[1, 2, 3, 4]' }}
     steps:
@@ -244,6 +245,12 @@ jobs:
                 "apps/vault/**",
                 "extras/plugins/cloud-vault/**",
                 "infra/vault/**",
+                ".github/workflows/checks.yml"
+              ],
+              "relay": [
+                "apps/sync-relay/**",
+                "scripts/ci/sync-relay-tests.sh",
+                "rust-toolchain.toml",
                 ".github/workflows/checks.yml"
               ],
               "translate": [
@@ -525,6 +532,56 @@ jobs:
         run: node --no-warnings --test --test-concurrency="$(nproc)" "test/*.test.ts"
       - name: Hexclave deploy config passes the service's config check
         run: node --test --test-concurrency="$(nproc)" infra/vault/test/*.test.mjs
+
+  relay:
+    name: Sync relay tests
+    needs: [gate, changes]
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && (needs.changes.result != 'success' || needs.changes.outputs.relay == 'true') }}
+    concurrency:
+      group: checks-relay-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            .github/actions/tune-runner
+            apps/sync-relay
+            scripts/ci
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: "true"
+      - id: relay-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            apps/sync-relay/target
+          key: checks-relay-cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'apps/sync-relay/Cargo.lock') }}
+          restore-keys: checks-relay-cargo-${{ runner.os }}-
+      - name: Rust toolchain
+        run: scripts/ci/rustup.sh toolchain install
+      - name: Format
+        run: cargo fmt --check --manifest-path apps/sync-relay/Cargo.toml
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --manifest-path apps/sync-relay/Cargo.toml -- -D warnings
+      - name: Tests in memory and on PostgreSQL
+        run: scripts/ci/sync-relay-tests.sh
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: ${{ github.event_name == 'push' && steps.relay-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            apps/sync-relay/target
+          key: checks-relay-cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'apps/sync-relay/Cargo.lock') }}
 
   translate:
     name: Page translator tests

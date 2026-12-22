@@ -218,6 +218,7 @@ jobs:
           --newest-only checks-turbo-
           --newest-only checks-root-nm-
           --newest-only checks-vault-nm-
+          --newest-only checks-relay-cargo-
           --newest-only deploy-hexclave-nm-
           --main-only node-cache-
           --newest-only node-cache-

@@ -37,7 +37,7 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   }
-  const all = ["code", "repo", "docs", "pin", "vault", "translate"];
+  const all = ["code", "repo", "docs", "pin", "vault", "relay", "translate"];
   function check(name, event, expected) {
     const env = {
       PATH: process.env.PATH, ...filter.env, GITHUB_EVENT_NAME: name,
@@ -70,8 +70,10 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: translate }, ["repo"]);
   const vault = commit("apps/vault/nested/日本語 file");
   check("push", { before: manifest }, ["repo", "vault"]);
-  commit("infra/vault/nested/日本語 file");
+  const nested = commit("infra/vault/nested/日本語 file");
   check("push", { before: vault }, ["vault"]);
+  commit("apps/sync-relay/src/hub.rs");
+  check("push", { before: nested }, ["repo", "relay"]);
 });
 
 test("full runs and unavailable file lists plan four shards", () => {
