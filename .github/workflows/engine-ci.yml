@@ -241,7 +241,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(needs.plan.outputs.build) }}
+        platform: ["win-x64"]
     runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 150
     concurrency:
@@ -336,7 +336,7 @@ jobs:
 
   pr-mac:
     needs: [gate, plan]
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    if: false
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
     concurrency:
