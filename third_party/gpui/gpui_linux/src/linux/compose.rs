@@ -171,15 +171,15 @@ fn includes_user_file(text: &[u8]) -> bool {
     text.split(|byte| *byte == b'\n').any(|line| {
         line.windows(b"include".len())
             .any(|word| word == b"include")
-            && !includes_system_file(line)
+            && !includes_only_the_language_file(line)
     })
 }
 
-fn includes_system_file(line: &[u8]) -> bool {
+fn includes_only_the_language_file(line: &[u8]) -> bool {
     line.trim_ascii_start()
         .strip_prefix(b"include")
         .map(<[u8]>::trim_ascii_start)
-        .is_some_and(|path| path.starts_with(b"\"%L\"") || path.starts_with(b"\"%S/"))
+        .is_some_and(|path| path.starts_with(b"\"%L\""))
 }
 
 #[cfg(test)]
@@ -353,7 +353,7 @@ mod tests {
         let file = |text: Option<&str>| {
             UserFile(text.map(|text| ("/a".into(), Some(text.as_bytes().to_vec()))))
         };
-        let plain = "include \"%L\"\n include  \"%S/fi/Compose\"\n<Multi_key> <a> : \"b\"\n";
+        let plain = "include \"%L\"\n include  \"%L\" # again\n<Multi_key> <a> : \"b\"\n";
         assert!(!file(None).may_differ_from(&file(None)));
         assert!(!file(Some(plain)).may_differ_from(&file(Some(plain))));
         assert!(file(Some(plain)).may_differ_from(&file(None)));
@@ -361,6 +361,7 @@ mod tests {
         assert!(file(Some("<Multi_key> <a> : \"c\"\n")).may_differ_from(&file(Some(plain))));
         for nested in [
             "include \"%H/.more\"\n",
+            "include \"%S/../../more\"\n",
             "include \"%H/.more\" # not \"%L\"\n",
             "\u{feff}include \"/more\"\n",
         ] {
