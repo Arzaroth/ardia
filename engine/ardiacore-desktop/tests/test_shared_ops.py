@@ -10,6 +10,11 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 
 STUB_HEADERS = {
+    'components/permissions/permission_prompt.h': r'''
+#pragma once
+#include <memory>
+namespace permissions { struct PermissionPrompt { struct Delegate {}; }; }
+''',
     'base/auto_reset.h': r'''
 #ifndef BASE_AUTO_RESET_H_
 #define BASE_AUTO_RESET_H_
@@ -3274,6 +3279,9 @@ std::vector<std::string> g_search_engine_requests;
 std::optional<std::string> g_search_engine_error;
 
 namespace ardia::desktop {
+bool blocks_notification_requests = false;
+void SetDesktopBlockNotificationRequests(bool enabled) { blocks_notification_requests = enabled; }
+
 std::optional<std::string> SetDesktopDefaultSearchEngine(std::string name, std::string keyword, std::string url) {
   g_search_engine_requests.push_back(name + "|" + keyword + "|" + url);
   return g_search_engine_error;
@@ -3353,6 +3361,14 @@ void TestNativeViewReplyShape() {
 }
 
 void TestSharedEngineOpsServeEveryDesktopHost() {
+  for (bool enabled : {true, false}) {
+    base::DictValue args;
+    args.Set("enabled", enabled);
+    auto res = DispatchDesktopEngineOp("setBlockNotificationRequests", args, DesktopEngineOpHooks());
+    assert(res && res->is_dict() && res->GetDict().FindBool("ok") == true);
+    assert(blocks_notification_requests == enabled);
+  }
+
   base::DictValue args;
   args.Set("name", "Example");
   args.Set("keyword", "ex");

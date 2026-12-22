@@ -280,6 +280,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         self.apply_link_keys(&state, &engine);
         self.apply_selection_search(&state, engine.as_ref());
+        self.apply_notification_block(&state, engine.as_ref());
         let requested = self.bridge.lock().gpui_requested.len();
         let primary_tabs_shown = self
             .first_window_tabs_shown

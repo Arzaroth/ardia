@@ -76,6 +76,8 @@ source_set("host") {
     "ac_desktop_host_core.h",
     "ac_desktop_link_to_copy.cc",
     "ac_desktop_link_to_copy.h",
+    "ac_desktop_notification_block.cc",
+    "ac_desktop_notification_block.h",
     "ac_desktop_pip.h",
     "ac_desktop_profile_ops.cc",
     "ac_desktop_profile_ops.h",
@@ -97,6 +99,7 @@ source_set("host") {
   public_deps = [
     ":policies",
     "//base",
+    "//components/permissions",
     "//mojo/public/cpp/bindings",
     "//services/media_session/public/cpp",
     "//services/media_session/public/mojom",

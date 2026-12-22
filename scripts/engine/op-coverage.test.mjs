@@ -15,6 +15,10 @@ const ALLOWED_SCHEMA_PLATFORM_STATUSES = new Set(["supported", "tracked", "macOS
 const ENVELOPE_KEYS = new Set(["op", "key"]);
 const DESKTOP_HOSTS_ONLY_OPS = new Map([
   [
+    "engine.setBlockNotificationRequests",
+    "denies notification requests inside the Linux and Windows engines; macOS denies them in the app through resolvePermission",
+  ],
+  [
     "engine.setDefaultSearchEngine",
     "syncs Chromium's own page context menu search, which the Linux and Windows hosts show; macOS builds its own menu",
   ],
