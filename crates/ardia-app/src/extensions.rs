@@ -1077,9 +1077,9 @@ impl AppCoordinator {
             bridge.mirror_escape_facts(window);
         }
         if self.hands_out_page_views()
-            && let (Some(side), Ok(view)) = (self.side(), engine.native_view_handle(opened))
+            && let Ok(view) = engine.native_view_handle(opened)
         {
-            side.borrow_mut().views.insert(opened, view);
+            self.keep_page_view(opened, view);
         }
         self.signal.emit(HostTopics::EXTENSIONS);
     }
@@ -1458,10 +1458,9 @@ impl AppCoordinator {
             ) {
                 Ok(Some(opened)) => {
                     if self.hands_out_page_views()
-                        && let (Some(side), Ok(view)) =
-                            (self.side(), engine.native_view_handle(opened))
+                        && let Ok(view) = engine.native_view_handle(opened)
                     {
-                        side.borrow_mut().views.insert(opened, view);
+                        self.keep_page_view(opened, view);
                     }
                     self.bridge.lock().popup_tabs.insert(opened, window.clone());
                     opened

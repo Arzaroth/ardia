@@ -34,7 +34,11 @@ pub(crate) fn stop_listening() {
 pub(crate) fn take(notice: NativeViewNotice) {
     if let NativeViewNotice::Gone(page) = notice {
         HELD.with_borrow_mut(|held| held.retain(|held| page_of(held) != page));
-        ardia_app::hosted_desktop::page_view_gone(NativeViewHandle(page as usize as *mut c_void));
+        guarded(|| {
+            ardia_app::hosted_desktop::page_view_gone(NativeViewHandle(
+                page as usize as *mut c_void,
+            ));
+        });
         tell(notice);
     } else if DRAWING.get() || HELD.with_borrow(|held| !held.is_empty()) {
         HELD.with_borrow_mut(|held| held.push_back(notice));
@@ -73,14 +77,18 @@ fn tell(notice: NativeViewNotice) {
         }
         return;
     };
-    if catch_unwind(AssertUnwindSafe(|| listener(notice))).is_err() {
-        log::error!("a GPUI native view notice panicked on the engine's loop");
-    }
+    guarded(|| listener(notice));
     LISTENER.with_borrow_mut(|slot| {
         if WATCHING.get() && slot.is_none() {
             *slot = Some(listener);
         }
     });
+}
+
+fn guarded(act: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(act)).is_err() {
+        log::error!("a GPUI native view notice panicked on the engine's loop");
+    }
 }
 
 fn page_of(notice: &NativeViewNotice) -> u64 {

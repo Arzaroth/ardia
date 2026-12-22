@@ -1,6 +1,6 @@
 use ardia_engine::{
     BrowserEngine, CastRoute, EngineBackend, EngineProfileId, EngineTabId, EngineWindowId,
-    NativeView, NativeWindow,
+    NativeView, NativeViewHandle, NativeWindow,
 };
 use ardia_state::actions::Action;
 use ardia_state::{ProfileId, TabId, WindowId};
@@ -283,33 +283,56 @@ impl AppCoordinator {
             })
     }
 
-    pub(crate) fn forget_gone_view(&self, gone: ardia_engine::NativeViewHandle) {
+    pub(crate) fn forget_gone_view(&self, gone: NativeViewHandle) {
+        self.gone_views.lock().push(gone.as_ptr() as usize);
         ardia_ui::window::native_views::page_retired(gone);
-        let Some(side) = self.side() else {
+        self.forget_gone_views();
+        if !self.gone_views.lock().is_empty() {
+            self.mark_dirty();
+        }
+    }
+
+    pub(crate) fn forget_gone_views(&self) {
+        let Some(mut side) = self.side().and_then(|side| side.try_borrow_mut().ok()) else {
             return;
         };
-        let held: Vec<NativeView> = {
-            let mut side = side.borrow_mut();
-            let side = &mut *side;
-            [&mut side.views, &mut side.devtools]
-                .into_iter()
-                .flat_map(|views| views.extract_if(|_, view| view.handle() == gone))
-                .map(|(_, view)| view)
-                .collect()
-        };
+        let gone = std::mem::take(&mut *self.gone_views.lock());
+        if gone.is_empty() {
+            return;
+        }
+        let views = &mut *side;
+        let held: Vec<NativeView> = [&mut views.views, &mut views.devtools]
+            .into_iter()
+            .flat_map(|views| {
+                views.extract_if(|_, view| gone.contains(&(view.handle().as_ptr() as usize)))
+            })
+            .map(|(_, view)| view)
+            .collect();
+        drop(side);
         if !held.is_empty() {
             ardia_telemetry::counts::count("page_views_forgotten_when_gone");
             self.mark_dirty();
         }
     }
 
-    pub(crate) fn held_page_view(
-        &self,
-        tab: EngineTabId,
-    ) -> Option<ardia_engine::NativeViewHandle> {
+    pub(crate) fn keep_page_view(&self, tab: EngineTabId, view: NativeView) {
+        self.forget_gone_views();
+        if let Some(side) = self.side() {
+            side.borrow_mut().views.insert(tab, view);
+        }
+    }
+
+    pub(crate) fn held_page_view(&self, tab: EngineTabId) -> Option<NativeViewHandle> {
         gpui_platform::settle_native_view_notices();
-        let side = self.side()?.borrow();
-        side.views.get(&tab).map(NativeView::handle)
+        self.forget_gone_views();
+        let held = self
+            .side()?
+            .borrow()
+            .views
+            .get(&tab)
+            .map(NativeView::handle)?;
+        let gone = self.gone_views.lock().contains(&(held.as_ptr() as usize));
+        (!gone).then_some(held)
     }
 
     pub fn tab_views(&self, tab: &TabId) -> Option<HostTabView> {
@@ -334,7 +357,7 @@ impl AppCoordinator {
             None => match engine.native_view_handle(engine_tab) {
                 Ok(view) => {
                     let handle = view.handle();
-                    side.borrow_mut().views.insert(engine_tab, view);
+                    self.keep_page_view(engine_tab, view);
                     log::debug!("{tab} shows its page");
                     Some(handle)
                 }
