@@ -61,6 +61,7 @@ pub(super) struct Pasting {
     readings: VecDeque<(u64, Reading)>,
     arrived: VecDeque<(u64, Option<String>)>,
     reading: bool,
+    called_off: u64,
     landing: bool,
 }
 
@@ -117,16 +118,20 @@ impl TextInput {
         }
     }
 
-    fn next_reading(&mut self, now: Instant) -> Option<(u64, Reading, Duration)> {
+    fn next_reading(&mut self, called_off: u64, now: Instant) -> Option<(u64, Reading, Duration)> {
+        if self.pasting.called_off != called_off {
+            return None;
+        }
         let next = self.pasting.readings.pop_front();
         self.pasting.reading = next.is_some();
         next.map(|(id, reading)| (id, reading, self.pasting.queue.time_left(id, now)))
     }
 
     fn read_waiting_pastes(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let called_off = self.pasting.called_off;
         cx.spawn_in(window, async move |input, cx| {
             while let Ok(Some((id, reading, left))) = input.update(cx, |input, cx| {
-                input.next_reading(cx.background_executor().now())
+                input.next_reading(called_off, cx.background_executor().now())
             }) {
                 let unanswered = Some(PasteRead::Failed(PasteProblem::NoAnswer));
                 let answer = if left.is_zero() {
@@ -139,8 +144,7 @@ impl TextInput {
                     }
                 };
                 let settled = input.update_in(cx, |input, window, cx| {
-                    let shown = window.is_action_available_in(&Paste, &input.focus, cx);
-                    input.paste_was_read(id, answer, shown, cx)
+                    input.paste_was_read(id, answer, window, cx)
                 });
                 if settled.is_err() {
                     let app: &mut AsyncApp = cx;
@@ -151,16 +155,20 @@ impl TextInput {
         .detach();
     }
 
-    fn paste_was_read(
+    pub(super) fn paste_was_read(
         &mut self,
         id: u64,
         answer: Option<PasteRead>,
-        shown: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         if !self.pasting.queue.has(id) {
             return;
         }
+        if !self.focus.is_focused(window) {
+            self.pasting.queue.drop_return();
+        }
+        let shown = window.is_action_available_in(&Paste, &self.focus, cx);
         let read = match Self::settled_read(answer, cx) {
             PasteRead::Text(_) if !shown => PasteRead::Failed(PasteProblem::FieldGone),
             read => read,
@@ -246,6 +254,8 @@ impl TextInput {
             tell(PasteProblem::FieldGone, cx);
         }
         self.pasting.queue.call_off();
+        self.pasting.called_off += 1;
+        self.pasting.reading = false;
         self.pasting.readings.clear();
         self.pasting.arrived.clear();
     }

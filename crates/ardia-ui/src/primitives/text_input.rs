@@ -5102,7 +5102,7 @@ mod tests {
             input.update(cx, |i, cx| i.reset_text("ab", cx));
             input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
             input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
-            input.update_in(cx, |i, window, cx| make(i, window, cx));
+            input.update_in(cx, make);
             board.answer(PasteRead::Text("cd".into()), cx);
             assert_eq!(text_of(&input, cx), "abcd", "{name}");
             assert!(
@@ -5144,6 +5144,47 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(board.told(), [PasteProblem::NoAnswer]);
         assert_eq!(text_of(&input, cx), "");
+        assert!(submitted.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_paste_after_a_reset_never_waits_for_the_read_that_was_called_off(cx: &mut TestAppContext) {
+        let board = Pasteboard::install(cx);
+        let (input, cx) = field(cx, false);
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.run_until_parked();
+        input.update(cx, |i, cx| i.reset_text("new ", cx));
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.run_until_parked();
+        let latest = board.reads.lock().unwrap().pop_back().unwrap();
+        latest.send(PasteRead::Text("now".into())).ok();
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "new now");
+        board.answer(PasteRead::Text("old".into()), cx);
+        assert_eq!(text_of(&input, cx), "new now");
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        cx.run_until_parked();
+        board.answer(PasteRead::Text("!".into()), cx);
+        assert_eq!(
+            text_of(&input, cx),
+            "new now!",
+            "reading goes on after both"
+        );
+    }
+
+    #[gpui::test]
+    fn a_return_is_not_replayed_when_focus_left_before_the_next_frame(cx: &mut TestAppContext) {
+        let _board = Pasteboard::install(cx);
+        let (input, cx) = field(cx, false);
+        let submitted = submissions(&input, cx);
+        input.update_in(cx, |i, window, cx| i.paste(&Paste, window, cx));
+        input.update_in(cx, |i, window, cx| i.submit(&Submit, window, cx));
+        input.update_in(cx, |i, window, cx| {
+            window.blur(cx);
+            i.paste_was_read(1, Some(PasteRead::Text("cd".into())), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(text_of(&input, cx), "cd", "the text still lands");
         assert!(submitted.borrow().is_empty());
     }
 
