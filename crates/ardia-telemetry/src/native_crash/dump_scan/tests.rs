@@ -287,25 +287,35 @@ fn a_crash_a_full_queue_refused_is_sent_by_the_next_scan_and_none_twice() {
 #[test]
 fn dumps_from_before_the_engine_kept_them_apart_are_never_read() {
     let dir = tempfile::tempdir().expect("dir");
-    let dump = |name: &str| {
-        let folder = dir.path().join("reports");
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    let dump = |database: &Path, name: &str| {
+        let folder = database.join("reports");
         std::fs::create_dir_all(&folder).expect("folder");
+        std::thread::sleep(Duration::from_millis(5));
         std::fs::write(folder.join(name), Crash::windows().bytes()).expect("dump");
         std::thread::sleep(Duration::from_millis(5));
     };
     crate::client::tests::with_a_stopped_worker(|client, _, _| {
         let consent = crate::consent_now();
-        let report = || report_new_dumps(client, dir.path(), consent.as_ref(), &|_| Map::new());
-        dump("older-engine.dmp");
-        trust_dumps_from_now_on(client, true);
-        assert_eq!(report(), 0);
-        std::thread::sleep(Duration::from_millis(5));
-        dump("own.dmp");
-        trust_dumps_from_now_on(client, true);
-        assert_eq!(report(), 1);
-        trust_dumps_from_now_on(client, false);
-        dump("older-engine-again.dmp");
-        trust_dumps_from_now_on(client, true);
-        assert_eq!(report(), 0);
+        let launch = |database: &Path| {
+            trust_dumps_from_now_on(client, Some(database));
+            report_new_dumps(client, database, consent.as_ref(), &|_| Map::new())
+        };
+        assert_eq!(
+            client.saved_number("crashCursor"),
+            None,
+            "sharing cuts nothing"
+        );
+        dump(&one, "before.dmp");
+        assert_eq!(launch(&one), 0);
+        dump(&one, "after.dmp");
+        dump(&two, "before.dmp");
+        assert_eq!(launch(&one), 1);
+        assert_eq!(launch(&two), 0, "each profile has its own moment");
+        trust_dumps_from_now_on(client, None);
+        dump(&one, "older engine again.dmp");
+        assert_eq!(launch(&one), 0);
+        dump(&one, "after that.dmp");
+        assert_eq!(launch(&one), 1);
     });
 }

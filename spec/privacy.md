@@ -98,13 +98,14 @@ never sends the everyday app's crashes, and the everyday app never sends that la
 - **Linux.** `ardia-launch` gives the crash handler `<profile>/Ardia Crash Reports` in the profile the app itself will
   use, whatever `--user-data-dir` or an inherited `BREAKPAD_DUMP_LOCATION` says. A launch that doesn't run the app, or
   that names two data folders or an empty one, leaves its crashes in `Crash Reports`, which the app never reads. A test
-  runs the launcher and the app's own rule against each other for every way to name a folder. Starting the browser
-  binary itself, without `ardia-launch`, isn't covered: it writes wherever the `BREAKPAD_DUMP_LOCATION` it inherits says
-  (#13403).
+  runs the launcher and the app's own rule against each other for every way to name a folder. No earlier release wrote
+  to `Ardia Crash Reports`, so nothing misplaced can be waiting there. Starting the browser binary itself, without
+  `ardia-launch`, isn't covered: it writes wherever the `BREAKPAD_DUMP_LOCATION` it inherits says (#13403).
 - **Windows.** The app reads `<profile>\Crashpad`, and only with an engine that says every launch's crashes stay in its
   own profile (`crashesStayInProfile`). With an older engine it reads nothing, because a launch given both
-  `ARDIA_DATA_DIR` and another profile's `--user-data-dir` left its crashes in that other profile (#13317). For the same
-  reason it never reads a crash from before it first ran with such an engine. It also reads nothing when
+  `ARDIA_DATA_DIR` and another profile's `--user-data-dir` left its crashes in that other profile (#13317). So for each
+  profile the app notes when it first ran with such an engine, and never reads a crash written before that, however long
+  sharing has been on. A launch with an older engine starts that over. It also reads nothing when
   `BREAKPAD_DUMP_LOCATION` sends dumps elsewhere.
 - **macOS** keeps every copy's crash reports in one folder for the user, so there a report is matched to the app by its
   path and version, which can't tell two running copies apart (#13316).

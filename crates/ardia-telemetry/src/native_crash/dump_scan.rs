@@ -287,13 +287,30 @@ const UNKNOWN_VERSION: &str = "unknown";
 
 const TRUSTED_FIELD: &str = "crashDumpsTrustedSince";
 
-pub fn trust_dumps_from_now_on(client: &Client, trusted: bool) {
-    let since = match (trusted, client.saved_number(TRUSTED_FIELD)) {
-        (true, None) => json!(super::now_ms()),
-        (false, Some(_)) => Value::Null,
-        _ => return,
-    };
-    client.save_fields(Map::from_iter([(TRUSTED_FIELD.to_owned(), since)]));
+fn trusted_folders(client: &Client) -> BTreeMap<String, i64> {
+    client
+        .saved_text(TRUSTED_FIELD)
+        .and_then(|saved| serde_json::from_str(&saved).ok())
+        .unwrap_or_default()
+}
+
+pub fn trust_dumps_from_now_on(client: &Client, database: Option<&Path>) {
+    let mut trusted = trusted_folders(client);
+    if let Some(database) = database {
+        let key = folder_key(database);
+        if trusted.contains_key(&key) {
+            return;
+        }
+        trusted.insert(key, super::now_ms());
+    } else if trusted.is_empty() {
+        return;
+    } else {
+        trusted.clear();
+    }
+    client.save_fields(Map::from_iter([(
+        TRUSTED_FIELD.to_owned(),
+        json!(json!(trusted).to_string()),
+    )]));
 }
 
 pub fn report_new_dumps(
@@ -302,8 +319,9 @@ pub fn report_new_dumps(
     consent: Option<&Consent>,
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
-    let since = |field: &str| client.saved_number(field).unwrap_or(0);
-    let cutoff = since("crashCursor").max(since(TRUSTED_FIELD));
+    let trusted_since = trusted_folders(client).get(&folder_key(database)).copied();
+    let sharing_since = client.saved_number("crashCursor").unwrap_or(0);
+    let cutoff = sharing_since.max(trusted_since.unwrap_or(0));
     let (before, tries) = progress_in(client, database);
     let scan = read_after(database, cutoff, &before, &tries, &DISK);
     let running = client.info().app_version;

@@ -80,7 +80,7 @@ pub fn report_native_crashes() {
     if !os.is_mac() {
         let database = own_database(os);
         if os.is_windows() {
-            native_crash::trust_dumps_from_now_on(&client, database.is_some());
+            native_crash::trust_dumps_from_now_on(&client, database.as_deref());
         }
         if let Some(database) = database {
             native_crash::report_new_dumps(&client, &database, consent.as_ref(), &crash_context);
