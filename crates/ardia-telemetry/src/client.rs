@@ -2482,6 +2482,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_clear_asked_for_behind_a_full_queue_runs_after_everything_before_it() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let h = harness(false);
+        while h.client.tx.try_send(Msg::Flush(None)).is_ok() {}
+        let client = h.client.clone();
+        let (done, finished) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let _ = done.send(client.enqueue_local_clear().is_some());
+        });
+        let returned = finished.recv_timeout(Duration::from_secs(60));
+        let mut ahead = 0;
+        let cleared = loop {
+            match h._messages.recv_timeout(Duration::from_secs(60)) {
+                Ok(Msg::ClearLocal(_)) => break true,
+                Ok(_) => ahead += 1,
+                Err(_) => break false,
+            }
+        };
+        let _ = caller.join();
+        assert_eq!(returned, Ok(true), "the caller waited for a full queue");
+        assert!(cleared, "the clear was lost");
+        assert!(ahead >= CHANNEL_CAPACITY);
+    }
+
+    #[test]
     fn stop_within_returns_when_the_command_channel_is_full() {
         let _serial = consent::TEST_PERIOD.lock();
         let mut h = harness(false);

@@ -1,4 +1,5 @@
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::mpsc::{self, TrySendError};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -36,7 +37,19 @@ impl Client {
     pub(super) fn enqueue_local_clear(&self) -> Option<mpsc::Receiver<()>> {
         let _pause = self.changing_history(false);
         let (ack, done) = mpsc::sync_channel(1);
-        self.tx.send(Msg::ClearLocal(ack)).ok()?;
+        match self.tx.try_send(Msg::ClearLocal(ack.clone())) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(_)) => return None,
+            Err(TrySendError::Full(clear)) => {
+                let tx = self.tx.clone();
+                let handed_over = std::thread::Builder::new()
+                    .name("ardia-telemetry-clear".into())
+                    .spawn(move || tx.send(clear));
+                if handed_over.is_err() {
+                    self.tx.send(Msg::ClearLocal(ack)).ok()?;
+                }
+            }
+        }
         Some(done)
     }
 
