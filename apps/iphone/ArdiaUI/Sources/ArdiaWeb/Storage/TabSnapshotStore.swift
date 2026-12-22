@@ -110,8 +110,7 @@ public final class TabSnapshotStore: TabSnapshotProviding {
     guard let directory else { return true }
     for write in Array(writes.values) { await write.value }
     await Self.prune(directory, keeping: [], limit: 0)
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
-    return !names.contains { $0.hasSuffix(".jpg") }
+    return TabFileName.noneLeft(extension: "jpg", in: directory)
   }
 
   public func trimMemory(keeping live: Set<String>) {
