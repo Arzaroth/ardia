@@ -1,5 +1,6 @@
 #include "chrome/browser/ardia/ac_device_choosers.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <utility>
@@ -11,6 +12,7 @@
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/permissions/chooser_controller.h"
@@ -66,13 +68,15 @@ class HostedDeviceChooser : public Controller::View {
     return weak_factory_.GetWeakPtr();
   }
 
-  void Select(int index) {
+  void Select(int option_id) {
     if (!open_) {
       return;
     }
+    MatchOptionIds();
     std::vector<size_t> indices;
-    if (index >= 0 && static_cast<size_t>(index) < controller_->NumOptions()) {
-      indices.push_back(static_cast<size_t>(index));
+    if (const auto found = std::ranges::find(option_ids_, option_id);
+        found != option_ids_.end()) {
+      indices.push_back(static_cast<size_t>(found - option_ids_.begin()));
     } else if (!controller_->BothButtonsAlwaysEnabled()) {
       return;
     }
@@ -109,9 +113,22 @@ class HostedDeviceChooser : public Controller::View {
     }
   }
 
-  void OnOptionsInitialized() override { Changed(); }
-  void OnOptionAdded(size_t index) override { Changed(); }
-  void OnOptionRemoved(size_t index) override { Changed(); }
+  void OnOptionsInitialized() override {
+    option_ids_.clear();
+    Changed();
+  }
+  void OnOptionAdded(size_t index) override {
+    if (index <= option_ids_.size()) {
+      option_ids_.insert(option_ids_.begin() + index, ++last_option_id_);
+    }
+    Changed();
+  }
+  void OnOptionRemoved(size_t index) override {
+    if (index < option_ids_.size()) {
+      option_ids_.erase(option_ids_.begin() + index);
+    }
+    Changed();
+  }
   void OnOptionUpdated(size_t index) override { Changed(); }
   void OnAdapterEnabledChanged(bool enabled) override {
     adapter_on_ = enabled;
@@ -132,7 +149,19 @@ class HostedDeviceChooser : public Controller::View {
     Changed();
   }
 
+  void MatchOptionIds() {
+    const size_t count = open_ ? controller_->NumOptions() : 0;
+    if (option_ids_.size() == count) {
+      return;
+    }
+    option_ids_.clear();
+    while (option_ids_.size() < count) {
+      option_ids_.push_back(++last_option_id_);
+    }
+  }
+
   void Changed() {
+    MatchOptionIds();
     if (announced_ && contents_ && Host().tell) {
       Host().tell.Run(contents_.get(), State());
     }
@@ -161,6 +190,7 @@ class HostedDeviceChooser : public Controller::View {
       state.Set("showSignal", signal);
       for (size_t i = 0; i < c->NumOptions(); ++i) {
         base::DictValue option;
+        option.Set("id", base::NumberToString(option_ids_[i]));
         option.Set("name", base::UTF16ToUTF8(c->GetOption(i)));
         option.Set("connected", c->IsConnected(i));
         option.Set("paired", c->IsPaired(i));
@@ -189,6 +219,8 @@ class HostedDeviceChooser : public Controller::View {
   const base::WeakPtr<content::WebContents> contents_;
   base::ScopedClosureRunner fullscreen_blocker_;
   int id_ = 0;
+  std::vector<int> option_ids_;
+  int last_option_id_ = 0;
   bool open_ = true;
   bool announced_ = false;
   bool refreshing_ = false;
@@ -231,9 +263,9 @@ void InstallDeviceChoosers(DeviceChooserHost host) {
   g_ardia_device_chooser = &HandleDeviceChooser;
 }
 
-void SelectDevice(int chooser_id, int index) {
+void SelectDevice(int chooser_id, int option_id) {
   if (HostedDeviceChooser* chooser = Find(chooser_id)) {
-    chooser->Select(index);
+    chooser->Select(option_id);
   }
 }
 

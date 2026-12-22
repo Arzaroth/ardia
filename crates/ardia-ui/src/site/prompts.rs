@@ -841,11 +841,13 @@ pub fn device_chooser(
     let p = c.p;
     let key = format!("device:{}", chooser.id);
     ui.note_visible(&key);
-    let selected = ui.device_selected(chooser.id);
+    let selected = ui
+        .device_selected(chooser.id)
+        .filter(|pick| chooser.options.iter().any(|option| option.pick == *pick));
     let scanning = chooser.both_buttons_enabled;
     let blocked = chooser.adapter_off || chooser.unauthorized;
-    let valid = scanning || selected.is_some_and(|i| i < chooser.options.len());
-    let choose = |index: Option<usize>| -> Vec<Msg> {
+    let valid = scanning || selected.is_some();
+    let choose = |pick: Option<i32>| -> Vec<Msg> {
         if scanning {
             return vec![answer(
                 tab,
@@ -855,17 +857,16 @@ pub fn device_chooser(
                 },
             )];
         }
-        index
-            .map(|index| {
-                vec![answer(
-                    tab,
-                    SiteAnswer::ChooseDevice {
-                        chooser: chooser.id,
-                        index: index as i32,
-                    },
-                )]
-            })
-            .unwrap_or_default()
+        pick.map(|index| {
+            vec![answer(
+                tab,
+                SiteAnswer::ChooseDevice {
+                    chooser: chooser.id,
+                    index,
+                },
+            )]
+        })
+        .unwrap_or_default()
     };
     let cancel = answer(tab, SiteAnswer::CancelDevice(chooser.id));
     let detail: Vec<AnyElement> = if chooser.unauthorized {
@@ -893,7 +894,7 @@ pub fn device_chooser(
             .iter()
             .enumerate()
             .map(|(index, option)| {
-                let is_selected = selected == Some(index);
+                let is_selected = selected == Some(option.pick);
                 let detail = if option.connected {
                     Some("Connected")
                 } else if option.paired {
@@ -907,10 +908,10 @@ pub fn device_chooser(
                         c,
                         vec![Msg::Site(SiteMsg::SelectDevice {
                             chooser: chooser.id,
-                            index,
+                            pick: option.pick,
                         })],
                     ))
-                    .on_double_click(guarded(c, &key, choose(Some(index))));
+                    .on_double_click(guarded(c, &key, choose(Some(option.pick))));
                 if chooser.show_signal {
                     row = row.leading(signal(c, option.signal));
                 }

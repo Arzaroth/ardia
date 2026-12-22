@@ -280,7 +280,9 @@ pub fn device_ask(chooser: &DeviceChooser) -> DeviceAsk {
         options: chooser
             .options
             .iter()
-            .map(|option| DeviceOptionView {
+            .zip(0..)
+            .map(|(option, row)| DeviceOptionView {
+                pick: option.id.parse().unwrap_or(row),
                 name: option.name.clone(),
                 connected: option.connected,
                 paired: option.paired,
@@ -1796,13 +1798,14 @@ mod tests {
     fn engine_prompts_map_to_site_page_asks() {
         let chooser: DeviceChooser = serde_json::from_value(json!({
             "id": 3, "open": true, "title": "Pick a device", "canRefresh": true,
-            "showSignal": 1, "options": [{"name": "Pen", "paired": true, "signal": 2}]
+            "showSignal": 1, "options": [{"name": "Pen", "paired": true, "signal": 2}, {"name": "Pad", "id": "9"}]
         }))
         .expect("chooser");
         let ask = device_ask(&chooser);
         assert_eq!(ask.title, "Pick a device");
         assert!(ask.can_refresh && ask.show_signal);
         assert_eq!(ask.options[0].signal, 2);
+        assert_eq!((ask.options[0].pick, ask.options[1].pick), (0, 9));
         assert!(external_app_ask(&json!({"id": "x", "title": "Open Zoom?"})).is_none());
         let external = external_app_ask(
             &json!({"id": "x", "app": "Zoom", "title": "Open Zoom?", "remember": "Always"}),
