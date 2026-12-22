@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BusyTargetError, CARGO_TARGET_MARKERS, agentFolderRoots, formatGiB, isCargoTarget, lastUsedMs, listFolders, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
-import { processAlive } from "./free-space.mjs";
+import { processAlive, writeWithoutFollowing } from "./free-space.mjs";
 
 export const MIN_IDLE_HOURS = 3;
 export const RECORD = ".ardia-reclaim.json";
@@ -30,7 +30,7 @@ export function setAsideWhenIdle({ from, to, usedBeforeMs }, { open = openPaths 
       if (!isCargoTarget(from)) throw new BusyTargetError("it isn't a cargo target");
       if (lastUsedMs(from) >= usedBeforeMs) throw new BusyTargetError("it was used after it was listed");
       const { dev, ino } = fs.lstatSync(from);
-      fs.writeFileSync(path.join(from, RECORD), JSON.stringify({ from, to, dev, ino }));
+      writeWithoutFollowing(path.join(from, RECORD), JSON.stringify({ from, to, dev, ino }));
       fs.renameSync(from, to);
     },
     { open },

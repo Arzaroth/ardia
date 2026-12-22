@@ -24,3 +24,8 @@ export function processAlive(pid) {
     return error.code === "EPERM";
   }
 }
+
+export function writeWithoutFollowing(file, text) {
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, text, { flag: "wx" });
+}

@@ -140,16 +140,61 @@ test("the idle limit is 6 h, never under 3, and 0 in the environment turns the s
   for (const hours of ["0", "1", "soon"]) assert.throws(() => idleHoursFrom({}, hours), RangeError);
 });
 
+function prepare(repo, { target = null, named = null } = {}) {
+  spawnSync("git", ["init", "-q", repo]);
+  write(path.join(repo, "Cargo.toml"));
+  const env = { ...process.env, ARDIA_WARM_ROOT: path.join(repo, "none"), ...(named && { CARGO_TARGET_DIR: named }) };
+  if (!named) delete env.CARGO_TARGET_DIR;
+  const result = spawnSync("bash", ["-c", '. "$1" && shift && ardia_warm_prepare "$@"', "bash", path.join(here, "..", "lib", "warm-seed.sh"), ...(target ? [target] : [])], { cwd: repo, env, encoding: "utf8" });
+  assert.deepEqual([result.status, result.stderr], [0, ""]);
+}
+const marker = (dir) => fs.lstatSync(path.join(dir, ".ardia-last-used"), { throwIfNoEntry: false });
+
 test("the last-used marker goes into a target with files, and an empty one stays empty so it can still be seeded", () => {
   const home = fresh();
   const [empty, used] = [path.join(home, "empty"), cargoTarget(path.join(home, "used"))];
   fs.mkdirSync(empty);
-  write(path.join(home, "repo", "Cargo.toml"));
-  spawnSync("git", ["init", "-q", path.join(home, "repo")]);
-  for (const target of [empty, used]) {
-    const result = spawnSync("bash", ["-c", '. "$1" && ardia_warm_prepare "$2"', "bash", path.join(here, "..", "lib", "warm-seed.sh"), target], { cwd: path.join(home, "repo"), env: { ...process.env, ARDIA_WARM_ROOT: path.join(home, "none") }, encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-  }
+  for (const target of [empty, used]) prepare(path.join(home, "repo"), { target });
   assert.deepEqual(fs.readdirSync(empty), []);
-  assert.equal(exists(path.join(used, ".ardia-last-used")), true);
+  assert.equal(marker(used).isFile(), true);
+});
+
+test("a tracked symlink in place of the marker or the record never reaches the file it points to", { skip }, () => {
+  const home = fresh();
+  const repo = path.join(home, "repo");
+  const victim = path.join(home, "victim");
+  for (const text of ["precious", null]) {
+    if (text) write(victim, text);
+    else fs.rmSync(victim);
+    const target = cargoTarget(path.join(repo, "target"));
+    fs.rmSync(path.join(target, ".ardia-last-used"), { force: true });
+    fs.symlinkSync("../../victim", path.join(target, ".ardia-last-used"));
+    prepare(repo);
+    assert.equal(exists(victim) ? fs.readFileSync(victim, "utf8") : null, text, "neither emptied nor created");
+    assert.equal(marker(target).isFile(), true, "the link itself is replaced");
+  }
+  write(victim, "precious");
+  const folder = cargoTarget(remote(home));
+  fs.symlinkSync(victim, path.join(folder, RECORD));
+  const aside = remote(home, ".reclaiming-999991-wt");
+  setAsideWhenIdle({ from: folder, to: aside, usedBeforeMs: later() }, { open: () => [] });
+  assert.equal(fs.readFileSync(victim, "utf8"), "precious");
+  assert.equal(movedByReclaim(aside), true);
+});
+
+test("a target/ that links out of the checkout gets no marker unless CARGO_TARGET_DIR names it; an odd marker is left alone", () => {
+  const home = fresh();
+  const repo = path.join(home, "repo");
+  const elsewhere = path.join(home, "elsewhere");
+  write(path.join(elsewhere, "plan.md"));
+  fs.mkdirSync(repo);
+  fs.symlinkSync(elsewhere, path.join(repo, "target"));
+  prepare(repo);
+  assert.deepEqual(fs.readdirSync(elsewhere), ["plan.md"]);
+  prepare(repo, { named: path.join(repo, "target") });
+  assert.equal(marker(elsewhere).isFile(), true);
+  const odd = path.join(home, "odd");
+  write(path.join(odd, ".ardia-last-used", "keep"));
+  prepare(repo, { target: odd });
+  assert.equal(exists(path.join(odd, ".ardia-last-used", "keep")), true);
 });

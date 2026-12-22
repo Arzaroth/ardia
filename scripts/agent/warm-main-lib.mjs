@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describePrune, pruneStaleObjects, usablePython } from "./build-folders-lib.mjs";
 import { LOW_DISK_STATUS } from "./disk-guard.mjs";
-import { freeBytesOn, nearestExisting, processAlive } from "./free-space.mjs";
+import { freeBytesOn, nearestExisting, processAlive, writeWithoutFollowing } from "./free-space.mjs";
 
 export { freeBytesOn, processAlive };
 
@@ -571,7 +571,7 @@ const temporaryRecord = (dir) => path.join(path.dirname(dir), TEMPORARY, `${path
 export function recordTemporary(dir, { moving = null } = {}) {
   const { dev, ino } = moving ? fs.lstatSync(moving) : {};
   fs.mkdirSync(path.join(path.dirname(dir), TEMPORARY), { recursive: true });
-  fs.writeFileSync(temporaryRecord(dir), JSON.stringify({ path: dir, dev, ino }));
+  writeWithoutFollowing(temporaryRecord(dir), JSON.stringify({ path: dir, dev, ino }));
 }
 
 export function madeBySync(dir) {

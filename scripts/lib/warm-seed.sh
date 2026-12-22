@@ -1,3 +1,13 @@
+ardia_mark_used() {
+  local target=$1 top=$2 named=$3 marker=$1/.ardia-last-used real
+  [[ -n "$(ls -A "$target" 2>/dev/null)" ]] || return 0
+  real=$(cd "$target" 2>/dev/null && pwd -P) || return 0
+  [[ -n "$named" || "$real" == "$(cd "$top" && pwd -P)"/* ]] || return 0
+  rm -f "$marker" 2>/dev/null
+  (set -C && : >"$marker") 2>/dev/null
+  return 0
+}
+
 ardia_warm_prepare() {
   local wrapper_forced=${RUSTC_WRAPPER+set} top target profile root lib
   [[ ${AC_LOCKED_WRAPPER_AUTO:-} == 1 ]] && wrapper_forced=""
@@ -15,7 +25,7 @@ ardia_warm_prepare() {
   if [[ -f "$root/$profile/.warm-main.json" ]] && [[ ! -e "$target" || -z "$(ls -A "$target" 2>/dev/null)" ]]; then
     node "$lib/../agent/warm-main" --seed "$target" --profile "$profile" --worktree "$top" --quiet || true
   fi
-  [[ -n "$(ls -A "$target" 2>/dev/null)" ]] && : >"$target/.ardia-last-used"
+  ardia_mark_used "$target" "$top" "${1:-${CARGO_TARGET_DIR:-}}"
   if [[ -z "$wrapper_forced" && -f "$target/.warm-main.json" ]]; then
     export RUSTC_WRAPPER=""
     unset AC_LOCKED_WRAPPER_AUTO
