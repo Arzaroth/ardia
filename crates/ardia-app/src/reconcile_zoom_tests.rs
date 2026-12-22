@@ -149,6 +149,7 @@ const ICON: &str = "https://a.example/new.svg";
 
 #[test]
 fn a_resync_after_dropped_engine_events_refreshes_the_icon_devtools_and_full_screen() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (world, tab, page) = hidden_page();
     let listed = |world: &World| world.app.store().snapshot().tabs[&tab].clone();
     world
@@ -176,6 +177,7 @@ fn a_resync_after_dropped_engine_events_refreshes_the_icon_devtools_and_full_scr
 
 #[test]
 fn a_resync_keeps_what_an_engine_does_not_report() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (world, tab, page) = hidden_page();
     let listed = |world: &World| world.app.store().snapshot().tabs[&tab].clone();
     world.engine.emit(EngineEvent::FaviconChanged {
@@ -205,6 +207,7 @@ fn a_resync_keeps_what_an_engine_does_not_report() {
 
 #[test]
 fn a_resync_before_a_new_site_commits_does_not_bring_the_old_icon_back() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let (world, tab, page) = hidden_page();
     world
         .engine
