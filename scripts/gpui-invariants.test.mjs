@@ -5119,6 +5119,14 @@ test("only a worker asks a folder watcher whether it is live, because the answer
   }
 });
 
+test("the folder watchers quit stops on the main thread are handed over with a deadline", () => {
+  for (const path of [`${app}/config_theme.rs`, `${app}/native_messaging/linux/platform.rs`]) {
+    const text = production(read(path));
+    assert.match(text, /\bwatcher\.stop_by\(/, `${path} stops its watcher with stop_by`);
+    assert.doesNotMatch(text, /\bwatcher\.(?:stop|flush)\(\)/, `${path}: stop() waits for the change being handled, so use FolderWatcher::stop_by with the quit's deadline`);
+  }
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
