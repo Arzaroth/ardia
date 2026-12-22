@@ -871,6 +871,8 @@ struct SaveOutcome {
     session_written: bool,
 }
 
+#[cfg(test)]
+mod crash_tests;
 mod download_progress;
 mod flush;
 mod noted_deletion;
