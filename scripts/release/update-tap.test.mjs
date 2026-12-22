@@ -106,7 +106,7 @@ printf '%s' "$STUB_RELEASE" | jq -r "$query"
 
 const hermeticGit = (work) => ({
   ...gitIdentity,
-  GIT_CONFIG_GLOBAL: join(work, "gitconfig"),
+  GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: `url.file://${join(work, "tap.git")}.insteadOf`,
