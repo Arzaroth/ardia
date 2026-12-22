@@ -817,10 +817,7 @@ four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and 
 the window restarted its frame source because it stayed dirty for several refreshes (at least 250 ms) while input kept
 arriving: GPUI checks after each input it dispatches, so an idle window adds no timer or wakeup, and a window restarts at
 most once per stall, at most every 2 s, and never while hidden, occluded or parked (macOS restarts the display link the way
-a tab switch does; other platforms don't restart and report 0). `stalled_with` is a comma-separated list of the fixed
-names of the presentation flags set at the last restart (`display_link_attached`, `display_link_paused`,
-`frame_demand_pending`, `gesture_mode`, `pending_material_motion`, `presents_with_transaction`, `uses_chrome_surfaces`,
-`chrome_surfaces_bound`, `observing_commit`, `deferred_presents_pending`), empty when it never restarted. Both ride on
+a tab switch does; other platforms don't restart and report 0). `stalled_with` is one number whose bits are the presentation flags set at the last restart, in fixed order: 1 `display_link_attached`, 2 `display_link_paused`, 4 `frame_demand_pending`, 8 `gesture_mode`, 16 `pending_material_motion`, 32 `presents_with_transaction`, 64 `uses_chrome_surfaces`, 128 `chrome_surfaces_bound`, 256 `observing_commit`, 512 `deferred_presents_pending`; 0 when it never restarted. A number, not a list of names, so telemetry's string limit can't cut it. Both ride on
 `app_stuck` too. On the Mac `renderer` says which presentation path the window's
 Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
 `cv_display_link` while a `CVDisplayLink` drives it instead of `CAMetalDisplayLink`: before macOS 15, while the frame tap

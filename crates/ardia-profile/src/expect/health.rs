@@ -33,38 +33,22 @@ pub const STALL_FLAG_NAMES: [&str; 10] = [
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StalledWith(pub [Option<&'static str>; 10]);
+pub struct StalledWith(pub u16);
 
 impl StalledWith {
-    pub fn from_names(names: impl IntoIterator<Item = &'static str>) -> Self {
-        let mut slots = [None; 10];
-        let known = names.into_iter().filter_map(|name| {
-            STALL_FLAG_NAMES
-                .iter()
-                .copied()
-                .find(|fixed| *fixed == name)
-        });
-        for (slot, name) in slots.iter_mut().zip(known) {
-            *slot = Some(name);
-        }
-        Self(slots)
+    pub const ALL: Self = Self((1 << STALL_FLAG_NAMES.len()) - 1);
+
+    pub fn from_bits(bits: u16) -> Self {
+        Self(bits & Self::ALL.0)
     }
 
-    fn joined(&self) -> String {
-        self.0
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .join(",")
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        STALL_FLAG_NAMES
+            .into_iter()
+            .enumerate()
+            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, name)| name)
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PresentPath {
-    pub gesture_mode: bool,
-    pub pending_material_motion: bool,
-    pub presents_with_transaction: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -296,10 +280,7 @@ fn describe(row: &Row, now_ns: u64) -> Map<String, Value> {
             "stall_recoveries".into(),
             presenting.stall_recoveries.into(),
         ),
-        (
-            "stalled_with".into(),
-            presenting.stalled_with.joined().into(),
-        ),
+        ("stalled_with".into(), presenting.stalled_with.0.into()),
         ("first_frame_drawn".into(), drawn.into()),
         ("frame_count".into(), row.frames.count.into()),
         ("last_frame_age_ms".into(), last_frame_age_ms.into()),

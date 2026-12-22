@@ -68,11 +68,6 @@ fn only_allowed_fields(fields: &Map<String, Value>) {
 }
 
 fn name_is_enum(name: &str, value: &Value) -> bool {
-    if name == "stalled_with" {
-        return value.as_str().is_some_and(|text| {
-            text.is_empty() || text.split(',').all(|flag| STALL_FLAG_NAMES.contains(&flag))
-        });
-    }
     let allowed: &[&str] = match name {
         "kind" => &["window_first_frame", "focus_follow", "submit_navigate"],
         "stage" => &["started", "queued", "provider"],
@@ -714,32 +709,42 @@ fn renderer_detail_reaches_debug_windows_but_never_the_app_stuck_event() {
 }
 
 #[test]
-fn a_stall_reports_only_fixed_flag_names_and_drops_anything_else() {
-    let stalled = StalledWith::from_names([
-        "display_link_paused",
-        "a typed title",
-        "frame_demand_pending",
-    ]);
+fn a_stall_reports_its_flags_as_a_number_that_every_flag_fits_in() {
     let mut watchdog = sharing();
     watchdog.window_opened(5, Category::Main, T0);
-    watchdog.health.update(5, |health| {
-        health.presenting.stall_recoveries = 2;
-        health.presenting.stalled_with = stalled;
-    });
-    let row = watchdog.health.snapshot(5, T0).unwrap();
-    assert_eq!(row["stall_recoveries"], 2);
+    for (bits, names) in [
+        (
+            0b10_0000_0110,
+            vec![
+                "display_link_paused",
+                "frame_demand_pending",
+                "deferred_presents_pending",
+            ],
+        ),
+        (StalledWith::ALL.0, STALL_FLAG_NAMES.to_vec()),
+        (0, vec![]),
+    ] {
+        watchdog.health.update(5, |health| {
+            health.presenting.stall_recoveries = 2;
+            health.presenting.stalled_with = StalledWith::from_bits(bits);
+        });
+        let row = watchdog.health.snapshot(5, T0).unwrap();
+        only_allowed_fields(&row);
+        assert_eq!(row["stall_recoveries"], 2);
+        assert_eq!(
+            row["stalled_with"], bits,
+            "the whole set survives as one number"
+        );
+        assert_eq!(
+            StalledWith::from_bits(bits).names().collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(watchdog.health.all(T0)[0]["stalled_with"], bits);
+    }
+    assert_eq!(StalledWith::ALL.0, 0b11_1111_1111);
     assert_eq!(
-        row["stalled_with"],
-        "display_link_paused,frame_demand_pending"
-    );
-    assert!(name_is_enum("stalled_with", &row["stalled_with"]));
-    assert!(!name_is_enum(
-        "stalled_with",
-        &Value::from("display_link_paused,title")
-    ));
-    let quiet = watchdog.health.all(T0);
-    assert_eq!(
-        quiet[0]["stalled_with"],
-        "display_link_paused,frame_demand_pending"
+        StalledWith::from_bits(u16::MAX),
+        StalledWith::ALL,
+        "unknown bits are dropped"
     );
 }

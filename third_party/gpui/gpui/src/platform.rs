@@ -1667,7 +1667,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw_first_frame(&self, _scene: &Scene) -> bool {
         false
     }
-    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) -> bool {
         crate::fast::composition::draw_uncomposed(self, scene)
     }
     fn enable_window_composition(&self) -> Result<()> {

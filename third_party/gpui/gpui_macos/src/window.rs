@@ -3807,7 +3807,7 @@ impl PlatformWindow for MacWindow {
         native_views::reveal(&self.0, id)
     }
 
-    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) -> bool {
         crate::fast::composition::draw_composed(self, scene)
     }
 

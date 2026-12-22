@@ -2690,7 +2690,7 @@ impl PlatformWindow for WaylandWindow {
         drew
     }
 
-    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) -> bool {
         crate::fast::composition::wayland::draw_composed(self, scene)
     }
 

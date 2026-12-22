@@ -62,12 +62,10 @@ pub fn refresh(window: &Window) {
             stall_recoveries: platform
                 .renderer
                 .map_or(0, |renderer| renderer.stall_recoveries),
-            stalled_with: StalledWith::from_names(
+            stalled_with: StalledWith::from_bits(
                 platform
                     .renderer
-                    .map(|renderer| renderer.stalled_with)
-                    .unwrap_or_default()
-                    .names(),
+                    .map_or(0, |renderer| renderer.stalled_with.0),
             ),
         };
         health.focus.gpui_active = active;
