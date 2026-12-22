@@ -27,10 +27,15 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/mount" "$work/app.d
 ditto "$work/mount/Ardia.app" "$work/before/Ardia.app"
 hdiutil detach -quiet "$work/mount"
 [ -n "$app" ] && ditto "$app" "$work/after/Ardia.app"
+clang -dynamiclib -Wall -o "$work/slow.dylib" tools/f6-slow-load.c
+export F6_SLOW_LIBRARY="$work/slow.dylib"
 for side in before after; do
-  [ -d "$work/$side/Ardia.app" ] && perl -e 'alarm 200; exec @ARGV' node tools/f6-film.mjs "$side" "$work/$side/Ardia.app" "$out"
+  [ -d "$work/$side/Ardia.app" ] && codesign --force --sign - --entitlements crates/ardia-app/resources/Ardia.entitlements "$work/$side/Ardia.app"
 done
-for name in downloads login; do
+for side in before after; do
+  [ -d "$work/$side/Ardia.app" ] && perl -e 'alarm 420; exec @ARGV' node tools/f6-film.mjs "$side" "$work/$side/Ardia.app" "$out"
+done
+for name in downloads-normal downloads-slow site-normal site-slow login; do
   [ -f "$out/before-$name.mov" ] && [ -f "$out/after-$name.mov" ] && ffmpeg -loglevel error -y -i "$out/before-$name.mov" -i "$out/after-$name.mov" \
     -filter_complex "[0:v]fps=60,scale=960:-2[a];[1:v]fps=60,scale=960:-2[b];[a][b]hstack" -an -pix_fmt yuv420p "$out/$name.mp4"
 done
@@ -44,5 +49,8 @@ cp "$work/kept.rs" "$ui"
 sed -i '' -e 's/state.built_in.is_none() && c.host/c.host/' -e 's/if host.prepare_native_popovers() || !host.native_popovers()/if false/' "$ui"
 git diff --stat -- "$ui"; echo "built-in panel swapped while open, nobody checks the load:"; tests
 cp "$work/kept.rs" "$ui"
+echo "::: the password prompt's Rust on a Mac"
+git apply tools/f6-password.patch && cargo test --locked -p ardia-app --lib webkit::logins > "$out/password.txt" 2>&1; echo "password exit=$?"
+grep -E "^error|^test |test result" "$out/password.txt" | cut -c1-240
 rm -rf "$work"
 exit 0
