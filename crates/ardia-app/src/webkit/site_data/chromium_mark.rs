@@ -1,16 +1,11 @@
-use std::collections::HashMap;
-
 use ardia_engine::{EngineResult, Services};
-use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::{StorageItems, clear_epoch, now_ms, save_soon, with_ledger};
+use super::{StorageItems, clear_epoch, enter_storage_write_lane, now_ms, save_soon, with_ledger};
 use crate::coordinator::AppCoordinator;
 
 pub(super) const MARK_ORIGIN: &str = "https://ardia-save.invalid";
 pub(super) const MARK_KEY: &str = "ardia-save";
-
-static SETTLED: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 #[cfg(test)]
 thread_local! {
@@ -50,25 +45,47 @@ pub(super) fn parse_items(value: &Value) -> Option<StorageItems> {
     )
 }
 
-fn mark_in(reply: EngineResult<Value>) -> Option<Option<String>> {
-    let items = reply.ok().as_ref().and_then(parse_items)?;
-    let mark = items.into_iter().find(|(key, _)| key == MARK_KEY);
-    Some(mark.map(|(_, value)| value))
+#[derive(PartialEq)]
+enum Mark {
+    Unreadable,
+    Missing,
+    Found(String),
 }
 
-fn settled(profile: &str) -> bool {
-    let epoch = clear_epoch(profile);
-    SETTLED
-        .lock()
-        .as_ref()
-        .is_some_and(|settled| settled.get(profile) == Some(&epoch))
+impl Mark {
+    fn read(reply: EngineResult<Value>) -> Self {
+        let Some(items) = reply.ok().as_ref().and_then(parse_items) else {
+            return Self::Unreadable;
+        };
+        items
+            .into_iter()
+            .find(|(key, _)| key == MARK_KEY)
+            .map_or(Self::Missing, |(_, value)| Self::Found(value))
+    }
 }
 
 impl AppCoordinator {
+    fn chromium_storage_checked(&self, profile: &str) -> bool {
+        let epoch = clear_epoch(profile);
+        let bridge = self.bridge.lock();
+        bridge.webkit.checked_chromium_storage.get(profile) == Some(&epoch)
+    }
+
+    fn note_chromium_storage_checked(&self, profile: &str, epoch: u64) {
+        let mut bridge = self.bridge.lock();
+        let checked = &mut bridge.webkit.checked_chromium_storage;
+        checked.insert(profile.to_owned(), epoch);
+    }
+
     pub(super) async fn settle_chromium_storage(&self, profile: &str) -> bool {
-        if assumed_intact() || settled(profile) {
+        if assumed_intact() || self.chromium_storage_checked(profile) {
             return true;
         }
+        let _turn = enter_storage_write_lane(profile, MARK_ORIGIN).await;
+        if self.chromium_storage_checked(profile) {
+            return true;
+        }
+        let epoch = clear_epoch(profile);
         let data_dir = self.config().data_dir.clone();
         let known = with_ledger(data_dir.as_deref(), |ledger| {
             ledger
@@ -82,18 +99,15 @@ impl AppCoordinator {
             .sites()
             .read_storage(MARK_ORIGIN)
             .await;
-        let Some(found) = mark_in(reply) else {
+        let found = Mark::read(reply);
+        if found == Mark::Unreadable || clear_epoch(profile) != epoch {
             return false;
-        };
-        if known.is_some() && known == found {
-            let epoch = clear_epoch(profile);
-            SETTLED
-                .lock()
-                .get_or_insert_default()
-                .insert(profile.to_owned(), epoch);
+        }
+        if known.clone().map(Mark::Found).as_ref() == Some(&found) {
+            self.note_chromium_storage_checked(profile, epoch);
             return true;
         }
-        if known.is_some() && found.is_none() {
+        if known.is_some() && found == Mark::Missing {
             log::warn!(
                 "Chromium's page storage was empty at the start, so nothing in it counts as removed"
             );
@@ -134,10 +148,7 @@ impl AppCoordinator {
         });
         save_soon();
         if written {
-            SETTLED
-                .lock()
-                .get_or_insert_default()
-                .insert(profile.to_owned(), epoch);
+            self.note_chromium_storage_checked(profile, epoch);
         }
         written
     }

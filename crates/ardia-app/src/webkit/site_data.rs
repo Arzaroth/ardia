@@ -593,6 +593,7 @@ struct CarryWrite {
     webkit_expiries: BTreeMap<String, i64>,
     cookies: Merged<PageCookie>,
     storage_merges: Vec<(String, Base, Merged<String>)>,
+    storage_settled: bool,
     conflicts: u64,
     moved_page_values: u64,
     skipped_drm: u64,
@@ -1632,6 +1633,7 @@ impl AppCoordinator {
             webkit_expiries,
             cookies,
             storage_merges,
+            storage_settled,
             conflicts,
             moved_page_values,
             skipped_drm,
@@ -1717,6 +1719,7 @@ impl AppCoordinator {
             webkit_expiries,
             cookies,
             storage_merges,
+            storage_settled,
             conflicts,
             moved_page_values,
             skipped_drm,
@@ -1814,8 +1817,10 @@ impl AppCoordinator {
                 },
             });
         }
-        let reconciled =
-            chromium_saved && cookies_landed && storage.keys().all(|o| landed.contains(o));
+        let reconciled = storage_settled
+            && chromium_saved
+            && cookies_landed
+            && storage.keys().all(|o| landed.contains(o));
         if reconciled
             && still.as_ref().is_none_or(|still| still())
             && let Some((revision, checked_origins)) = webkit_restore
@@ -2496,6 +2501,7 @@ mod tests {
                 webkit_expiries: BTreeMap::new(),
                 cookies,
                 storage_merges: vec![],
+                storage_settled: true,
                 conflicts: 0,
                 moved_page_values: 0,
                 skipped_drm: 0,
@@ -4824,7 +4830,105 @@ mod tests {
         h.mock_svc("ac_local_storage_read", json!({ "items": null }));
         assert!(removed_from_a_signed_in_webkit(&h, origin).is_empty());
         let login = storage_fingerprint("fake-storage");
-        h.ledger(|e| assert_eq!(e.storage[origin].get("login"), Some(&login)));
+        h.ledger(|e| {
+            assert_eq!(e.storage[origin].get("login"), Some(&login));
+            assert_eq!(e.sites["app.test"].carried.get(Webkit), None);
+        });
+        chromium_that_stores_pages(&h);
+        assert!(removed_from_a_signed_in_webkit(&h, origin).is_empty());
+        h.ledger(|e| assert!(e.sites["app.test"].carried.get(Webkit).is_some()));
+    }
+
+    #[test]
+    fn two_first_copies_settle_chromiums_page_storage_once() {
+        use chromium_mark::{MARK_ORIGIN, assume_storage_intact};
+        let h = Harness::new("storage-mark-single-flight");
+        assume_storage_intact(false);
+        chromium_that_stores_pages(&h);
+        h.mock.gate().hold_services(&["ac_local_storage_read"]);
+        let mut first = h.app.settle_chromium_storage(&h.profile).boxed_local();
+        let mut second = h.app.settle_chromium_storage(&h.profile).boxed_local();
+        assert!(pending(&mut first) && pending(&mut second));
+        assert_eq!(h.svc_calls("ac_local_storage_read"), 1);
+        h.mock.gate().release_all();
+        assert!(block_on(first));
+        h.seed_fp("https://first.test", "login", "fake-storage");
+        assert!(block_on(second));
+        assert_eq!(h.svc_calls("ac_local_storage_read"), 1);
+        h.ledger(|e| {
+            assert!(e.storage["https://first.test"].contains_key("login"));
+            assert!(!e.storage.contains_key(MARK_ORIGIN));
+        });
+    }
+
+    #[test]
+    fn clearing_one_site_is_not_taken_for_lost_page_storage() {
+        use chromium_mark::assume_storage_intact;
+        let (h, origin) = (Harness::new("storage-mark-one-site"), "https://app.test");
+        assume_storage_intact(false);
+        h.set_cookies(vec![]);
+        h.touch_webkit("app.test", Some(origin));
+        let stored = chromium_that_stores_pages(&h);
+        assert!(block_on(h.app.settle_chromium_storage(&h.profile)));
+        h.seed_fp(origin, "login", "fake-storage");
+        h.seed_fp("https://cleared.test", "login", "fake-storage");
+        stored.lock().insert("https://cleared.test".into(), vec![]);
+        h.mock_clear(1, true, Some("cleared.test"));
+        h.run_clear(&h.profile, "https://cleared.test");
+        h.ledger(|e| assert!(!e.storage.contains_key("https://cleared.test")));
+        assert_eq!(removed_from_a_signed_in_webkit(&h, origin), ["login"]);
+    }
+
+    #[test]
+    fn no_mark_is_left_for_private_tabs_or_with_bring_sign_ins_along_off() {
+        use chromium_mark::assume_storage_intact;
+        let (h, origin) = (Harness::new("storage-mark-not-wanted"), "https://app.test");
+        assume_storage_intact(false);
+        h.set_cookies(vec![]);
+        let stored = chromium_that_stores_pages(&h);
+        let private = Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: Some(h.pid()),
+            url: None,
+            frame: None,
+        };
+        let window = h.act(private).window.unwrap();
+        let tab = NewTab {
+            url: Some(origin.into()),
+            ..Default::default()
+        };
+        let tab = h.act(Action::NewTab { window, tab }).tab.unwrap();
+        let state = h.app.store().snapshot();
+        assert!(state.tab(tab.as_str()).unwrap().is_incognito());
+        block_on(h.carry_tab(&tab, origin, Webkit));
+        assert!(stored.lock().is_empty());
+        h.quiet(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("engineSwitchCarriesSiteData", false),
+            from_sync: false,
+        });
+        block_on(h.carry_tab(&h.tab, origin, Webkit));
+        assert!(stored.lock().is_empty());
+        h.ledger(|e| assert_eq!(e.chromium_storage_mark, None));
+    }
+
+    #[test]
+    fn a_sign_out_after_signing_in_again_reaches_webkit_even_after_chromium_lost_its_storage() {
+        use chromium_mark::assume_storage_intact;
+        let (h, origin) = (
+            Harness::new("storage-mark-signed-in-again"),
+            "https://app.test",
+        );
+        assume_storage_intact(false);
+        h.set_cookies(vec![]);
+        h.touch_webkit("app.test", Some(origin));
+        h.seed_fp(origin, "login", "fake-storage");
+        h.ledger(|e| e.chromium_storage_mark = Some("7".into()));
+        let stored = chromium_that_stores_pages(&h);
+        let login = vec![("login".to_owned(), "fake-storage".to_owned())];
+        stored.lock().insert(origin.into(), login);
+        assert!(removed_from_a_signed_in_webkit(&h, origin).is_empty());
+        stored.lock().remove(origin);
+        assert_eq!(removed_from_a_signed_in_webkit(&h, origin), ["login"]);
     }
 
     fn signed_out_webkit_copy() -> (PageCookie, PageCookie) {
