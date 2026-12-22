@@ -111,13 +111,20 @@ impl ReaderWait {
     }
 
     pub(super) fn stop(&self) {
-        self.stop_by
-            .get_or_init(|| Instant::now() + self.limits.lock().1);
+        self.stop_at(Instant::now());
+    }
+
+    fn stop_at(&self, now: Instant) {
+        self.stop_by.get_or_init(|| now + self.limits.lock().1);
     }
 
     pub(super) fn over(&self, ended: Instant) -> bool {
-        ended.elapsed() >= self.limits.lock().0
-            || self.stop_by.get().is_some_and(|by| Instant::now() >= *by)
+        self.over_at(ended, Instant::now())
+    }
+
+    fn over_at(&self, ended: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(ended) >= self.limits.lock().0
+            || self.stop_by.get().is_some_and(|by| now >= *by)
     }
 }
 
@@ -394,6 +401,54 @@ mod tests {
         let timer_rounding = Duration::from_millis(16) * 2;
         let longest = READER_WAIT_AT_STOP + FLUSH_RELEASE + timer_rounding;
         assert!(longest < Duration::from_millis(400), "{longest:?}");
+    }
+
+    const MOMENT: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn while_ardia_runs_a_slot_gives_up_exactly_at_its_own_limit() {
+        let wait = ReaderWait::default();
+        let start = Instant::now();
+        for ended in [start, start + Duration::from_secs(60)] {
+            assert!(!wait.over_at(ended, ended));
+            assert!(!wait.over_at(ended, ended + READER_WAIT - MOMENT));
+            assert!(wait.over_at(ended, ended + READER_WAIT));
+        }
+    }
+
+    #[test]
+    fn once_ardia_stops_every_slot_gives_up_at_one_shared_deadline() {
+        let wait = ReaderWait::default();
+        let start = Instant::now();
+        let stopped = start + READER_WAIT;
+        wait.stop_at(stopped);
+        let deadline = stopped + READER_WAIT_AT_STOP;
+        for ended in [
+            stopped - READER_WAIT / 2,
+            stopped,
+            stopped + READER_WAIT_AT_STOP / 2,
+            deadline - MOMENT,
+        ] {
+            assert!(!wait.over_at(ended, deadline - MOMENT));
+            assert!(wait.over_at(ended, deadline));
+        }
+        let nearly_done = start + READER_WAIT_AT_STOP / 2;
+        assert!(!wait.over_at(nearly_done, nearly_done + READER_WAIT - MOMENT));
+        assert!(
+            wait.over_at(nearly_done, nearly_done + READER_WAIT),
+            "stopping never gives a slot longer than its own limit"
+        );
+    }
+
+    #[test]
+    fn a_second_stop_does_not_move_the_deadline() {
+        let wait = ReaderWait::default();
+        let stopped = Instant::now();
+        wait.stop_at(stopped);
+        wait.stop_at(stopped + READER_WAIT_AT_STOP / 2);
+        let deadline = stopped + READER_WAIT_AT_STOP;
+        assert!(!wait.over_at(stopped, deadline - MOMENT));
+        assert!(wait.over_at(stopped, deadline));
     }
 
     #[test]
