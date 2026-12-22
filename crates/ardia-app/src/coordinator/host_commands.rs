@@ -426,9 +426,14 @@ impl AppCoordinator {
         self.with_engine_tab(&tab, "go back", |engine, id| engine.go_back(id));
     }
 
-    pub(crate) fn reload_accepted(&self, tab: &TabId) {
+    pub(crate) fn reload_accepted(&self, tab: &TabId, ignore_cache: bool) {
         {
             let mut bridge = self.bridge.lock();
+            bridge
+                .tab_icons
+                .entry(tab.clone())
+                .or_default()
+                .refresh_on_next_report = ignore_cache;
             bridge.cancel_reload(tab);
             bridge.pending_openings.remove(tab);
             bridge.new_tab_pages.cancel_waiter(tab);
@@ -442,7 +447,7 @@ impl AppCoordinator {
         }
         self.note_reload(&tab);
         if self.webkit_reload(&tab, ignore_cache) {
-            self.reload_accepted(&tab);
+            self.reload_accepted(&tab, ignore_cache);
             return;
         }
         let Some(engine_tab) = self.engine_tab(&tab) else {
@@ -461,7 +466,7 @@ impl AppCoordinator {
             engine.reload(engine_tab)
         };
         match result {
-            Ok(()) => self.reload_accepted(&tab),
+            Ok(()) => self.reload_accepted(&tab, ignore_cache),
             Err(ardia_engine::EngineError::Failed(message))
                 if message.contains("still opening") =>
             {

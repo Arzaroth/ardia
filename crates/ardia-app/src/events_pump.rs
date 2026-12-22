@@ -2869,12 +2869,15 @@ impl AppCoordinator {
         let Some(tab) = self.store.snapshot().tab(state_tab.as_str()).cloned() else {
             return;
         };
-        let previous_theme = {
+        let (previous_theme, refresh) = {
             let mut bridge = self.bridge.lock();
             let entry = bridge.tab_icons.entry(state_tab.clone()).or_default();
             entry.page = Some(tab.url.clone());
             entry.url = url.clone();
-            entry.theme
+            (
+                entry.theme,
+                std::mem::take(&mut entry.refresh_on_next_report),
+            )
         };
         self.dispatch_quietly(Action::UpdatePage {
             tab: state_tab.clone(),
@@ -2904,7 +2907,7 @@ impl AppCoordinator {
         if tab.live.icon_theme != cached || previous_theme != cached {
             self.set_icon_theme(&state_tab, cached);
         }
-        let request = if tab.favicon_reported() {
+        let request = if refresh || tab.favicon_reported() {
             self.refresh_icon(&tab.profile_id, &url)
         } else {
             self.request_icon(&tab.profile_id, &url)

@@ -103,6 +103,7 @@ pub struct TabIcon {
     pub url: Option<String>,
     pub page: Option<String>,
     pub theme: Option<IconTheme>,
+    pub refresh_on_next_report: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

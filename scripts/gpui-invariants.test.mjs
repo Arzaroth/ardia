@@ -2311,6 +2311,14 @@ test("a live favicon report can replace cached pixels even at the same URL", () 
     return fn.body;
   };
   const report = body(`${app}/events_pump.rs`, "favicon_for_tab");
+  const commands = `${app}/coordinator/host_commands.rs`;
+  const reload = body(commands, "reload");
+  assert.match(reload, /webkit_reload\([^)]*\)\s*\{\s*self\.reload_accepted\(&tab, ignore_cache\)/);
+  assert.match(reload, /Ok\(\(\)\) => self\.reload_accepted\(&tab, ignore_cache\)/);
+  assert.match(body(`${app}/reconcile.rs`, "flush_deferred_reload"), /reload_ignoring_cache\([^)]*\)\s*\{\s*Ok\(\(\)\) => self\.reload_accepted\(tab, true\)/);
+  assert.match(body(commands, "reload_accepted"), /\.refresh_on_next_report = ignore_cache/);
+  assert.match(report, /take\(&mut entry\.refresh_on_next_report\)/);
+  assert.match(report, /if refresh \|\| tab\.favicon_reported\(\)\s*\{\s*self\.refresh_icon\(/);
   assert.doesNotMatch(report, /if\s+already\s*\{\s*return|if\s+\w+\.url\.as_deref\(\)\s*==[^{}]*\{\s*return/, "URL equality does not imply equal pixels");
   const pending = report.indexOf("self.cached_icon_theme(");
   const apply = report.indexOf("self.set_icon_theme(", pending);

@@ -2741,12 +2741,12 @@ impl AppCoordinator {
                     .tab_info(engine_tab)
                     .is_ok_and(|info| info.tab_id > 0 && !info.closed)
             {
-                self.reload_accepted(tab);
+                self.reload_accepted(tab, false);
             }
             return;
         }
         match engine.reload_ignoring_cache(engine_tab) {
-            Ok(()) => self.reload_accepted(tab),
+            Ok(()) => self.reload_accepted(tab, true),
             Err(EngineError::Failed(message))
                 if defer_if_opening && message.contains("still opening") => {}
             Err(problem) if problem.is_gone() => {}
@@ -3048,7 +3048,7 @@ impl crate::coordinator::Bridge {
             None => {
                 if let Some(icon) = self.tab_icons.get_mut(tab) {
                     icon.theme = None;
-                    if icon.url.is_none() && icon.page.is_none() {
+                    if icon.url.is_none() && icon.page.is_none() && !icon.refresh_on_next_report {
                         self.tab_icons.remove(tab);
                     }
                 }
@@ -8818,6 +8818,7 @@ mod tests {
                 url: Some("https://example.com/favicon.ico".to_owned()),
                 page: Some("https://example.com/".to_owned()),
                 theme: Some(themed),
+                ..Default::default()
             },
         );
         assert_eq!(bridge.tab_icon_theme(&tab), Some(themed));
@@ -8961,6 +8962,7 @@ mod tests {
                     url: Some("https://example.com/icon.png".to_owned()),
                     page: Some("https://example.com/".to_owned()),
                     theme: Some(ardia_theme::IconTheme::Default),
+                    ..Default::default()
                 },
             );
             let runtime = bridge.runtime_mut(tab);

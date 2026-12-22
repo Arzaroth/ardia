@@ -801,6 +801,56 @@ fn open_in_app_sends_the_pwa_window_command() {
 }
 
 #[test]
+fn force_reload_refreshes_a_favicon_at_the_same_url() {
+    use ardia_ui::primitives::favicon::{
+        Favicon, resolve_tab_favicon, rgba_from_render_image, tab_favicon_of,
+    };
+
+    let h = Harness::new("pages");
+    let icon = "https://cdn.example/favicon.png";
+    let old = [220, 20, 20, 255];
+    let new = [20, 20, 220, 255];
+    h.engine.set_icon(icon, png(16, 16, old));
+    let tab = h.open_active("https://site.example/");
+    let report = |fetches, pixel| {
+        assert!(!h.state().tab(tab.as_str()).unwrap().favicon_reported());
+        h.engine.emit(EngineEvent::FaviconChanged {
+            tab: h.live(&tab),
+            url: Some(icon.into()),
+        });
+        h.pump();
+        assert_eq!(
+            h.engine
+                .icon_fetches()
+                .iter()
+                .filter(|(_, url)| url == icon)
+                .count(),
+            fetches
+        );
+        let state = h.state();
+        let listed = state.tab(tab.as_str()).unwrap();
+        let Favicon::Image(image) = resolve_tab_favicon(
+            tab_favicon_of(listed),
+            &listed.url,
+            listed.live.engine_tab_id.is_some(),
+            h.app.as_ref(),
+            &listed.profile_id,
+        ) else {
+            panic!("the tab should show its downloaded favicon");
+        };
+        assert_eq!(rgba_from_render_image(&image).unwrap()[(0, 0)].0, pixel);
+    };
+
+    report(1, old);
+    h.engine.set_icon(icon, png(16, 16, new));
+    for command in ["forceReload", "reload"] {
+        h.app.run_command(command, None).unwrap();
+        h.pump();
+        report(2, new);
+    }
+}
+
+#[test]
 fn remote_favicons_load_once_and_skip_private_windows() {
     let h = Harness::new("pages");
     let window = h.window();
