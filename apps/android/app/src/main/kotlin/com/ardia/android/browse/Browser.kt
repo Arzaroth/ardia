@@ -768,7 +768,7 @@ class Browser(
             if (cache) add(WebsiteDataKind.Cache)
         }
         val siteDataGone = kinds.isEmpty() || runCatching { engine.clearWebsiteData(kinds) }.isSuccess
-        val iconsGone = !cache || runCatching { com.ardia.android.ui.FaviconCache.clear() }.isSuccess
+        val iconsGone = !cache || com.ardia.android.ui.FaviconCache.clear()
         return historyGone && siteDataGone && iconsGone
     }
 
@@ -801,13 +801,14 @@ class Browser(
         val ids = (store.snapshot.value.open + store.snapshot.value.privates).map { it.id }
         val tabsGone = store.apply(TabAction.ForgetAll) != null
         ids.forEach { forgetPage(it); pictures.forget(it) }
-        val dataGone = clearBrowsingData(null, history = true, cookies = true, cache = true)
         surfaceState.value = Surface.Start
         searchState.value = null
         libraryState.value = null
         settingsState.value = false
         archiveState.value = false
-        return tabsGone && dataGone
+        val picturesGone = pictures.clear()
+        val dataGone = clearBrowsingData(null, history = true, cookies = true, cache = true)
+        return tabsGone && picturesGone && dataGone
     }
 
     fun persistShown() {

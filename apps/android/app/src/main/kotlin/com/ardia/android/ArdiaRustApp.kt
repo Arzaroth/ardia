@@ -62,6 +62,7 @@ class ArdiaRustApp : Application(), SyncOwner {
     override fun onCreate() {
         super.onCreate()
         com.ardia.logins.NativeLogins.install(this)
+        FaviconCache.install(this)
         warmUpWebViewEarly()
         open()
     }
@@ -125,7 +126,6 @@ class ArdiaRustApp : Application(), SyncOwner {
     private suspend fun settle(browser: Browser) {
         val store = browser.store
         NativeTelemetry.start(this, store, scope)
-        com.ardia.android.ui.FaviconCache.install(this)
         browser.blocking.startBackgroundWork()
         browser.reading.warmUp(this)
         if (store.expoUpgrade.expoDataLeftBehind) {
