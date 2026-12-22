@@ -6468,7 +6468,7 @@ test("a message in a sheet is announced to screen readers, never only drawn", ()
 });
 
 const synchronousOpens = (text) => {
-  const code = withoutComments(text).replace(/"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\.)'/g, (literal) => (/^"openURL:[\w:]*"$/.test(literal) ? `${literal.slice(1, -1)};` : '""'));
+  const code = withoutComments(text).replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\.)'/g, (literal) => (/^"openURL:[\w:]*"$/.test(literal) ? `${literal.slice(1, -1)};` : '""'));
   const answersLater = (from) => {
     let depth = 0;
     for (const [token] of code.slice(from).matchAll(/[[({\])};]|\bconfiguration\s*:/g)) {
@@ -6487,6 +6487,7 @@ test("a link or file reaches Launch Services only through an open that answers l
   assert.equal(synchronousOpens("let _: bool = msg_send![workspace, openURL: &*target];"), 1);
   assert.equal(synchronousOpens("NSWorkspace::sharedWorkspace().openURL(&url);"), 1);
   assert.equal(synchronousOpens("NSWorkspace::openURL(&NSWorkspace::sharedWorkspace(), &url);"), 1);
+  assert.equal(synchronousOpens('let example = r#"first " NSWorkspace::openURL(&workspace, &url) " last"#;'), 0);
   assert.equal(synchronousOpens('inst!(a, c"NSWorkspace", "openURL:", (Object) -> Bool);'), 1);
   assert.equal(synchronousOpens("msg_send![workspace, openURL: &*target, configuration: &*config, completionHandler: &*done]"), 0);
   assert.equal(synchronousOpens("[NSWorkspace.sharedWorkspace openURL:url\n  configuration:[NSWorkspaceOpenConfiguration configuration]\n  completionHandler:^{}];"), 0);
