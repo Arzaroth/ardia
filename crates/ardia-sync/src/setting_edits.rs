@@ -52,7 +52,6 @@ impl SyncEngine {
         }
         if let Err(problem) = self.spawn_setting_edits() {
             log::warn!("[sync] the sync setting waits for the next sync to be saved: {problem}");
-            ardia_telemetry::counts::count("sync_setting_edits_without_a_thread");
             self.setting_edits.lock().without_thread = true;
             self.schedule(Duration::ZERO);
         }
