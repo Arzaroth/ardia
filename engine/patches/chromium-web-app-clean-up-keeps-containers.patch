@@ -1,0 +1,26 @@
+--- a/content/browser/storage_partition_impl_map.cc
++++ b/content/browser/storage_partition_impl_map.cc
+@@ -241,6 +241,13 @@
+   }
+ 
+   active_paths->swap(normalized_active_paths);
++}
++
++bool IsArdiaContainerFolder(const std::string& name) {
++  static constexpr std::string_view kPrefix = "ardia-container-";
++  return name.starts_with(kPrefix) && name.size() == kPrefix.size() + 32 &&
++         name.find_first_not_of("0123456789ABCDEFabcdef", kPrefix.size()) ==
++             std::string::npos;
+ }
+ 
+ // Deletes all entries inside the |storage_root| that are not in the
+@@ -277,7 +284,8 @@
+   }
+   for (base::FilePath path = enumerator.Next(); !path.empty();
+        path = enumerator.Next()) {
+-    if (!active_paths.contains(path) && path != trash_directory) {
++    if (!active_paths.contains(path) && path != trash_directory &&
++        !IsArdiaContainerFolder(path.BaseName().MaybeAsASCII())) {
+       // Since |trash_directory| is unique for each run of this function there
+       // can be no colllisions on the move.
+       base::Move(path, trash_directory.Append(path.BaseName()));
