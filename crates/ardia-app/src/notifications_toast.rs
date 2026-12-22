@@ -39,6 +39,7 @@ use windows::core::{
 };
 
 use crate::counted;
+use crate::notifications::toast_wait::next_job;
 
 use super::has_pending_capacity;
 use super::{
@@ -442,7 +443,8 @@ fn worker(
                 let _ = withdraw(&oldest.id);
             }
         }
-        let job = match inbox.recv_timeout(Duration::from_secs(60)) {
+        let oldest = active.front().map(|item| item.posted.elapsed());
+        let job = match next_job(&inbox, oldest, ICON_LIFETIME) {
             Ok(job) => job,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,

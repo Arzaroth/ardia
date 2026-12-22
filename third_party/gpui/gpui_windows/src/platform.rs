@@ -83,6 +83,7 @@ pub struct WindowsPlatform {
     initial_windowing: RefCell<Option<WindowingRequest>>,
     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
     vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+    early_devices: RefCell<Option<crate::fast::early_devices::Early<DirectXDevices>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -245,7 +246,9 @@ impl WindowsPlatform {
                 "this thread already runs an attached GPUI platform"
             ));
         }
+        let early_devices = crate::fast::early_devices::Early::start(DirectXDevices::new);
         let platform = Self::new(false)?;
+        *platform.early_devices.borrow_mut() = early_devices;
         *platform.inner.host_quit.borrow_mut() = Some(Rc::new(request_host_quit));
         ATTACHED_PLATFORM.with(|attached| *attached.borrow_mut() = Rc::downgrade(&platform.inner));
         Ok(platform)
@@ -336,6 +339,7 @@ impl WindowsPlatform {
             raw_window_handles,
             initial_windowing: RefCell::new(None),
             vsync_stop: RefCell::new(None),
+            early_devices: RefCell::new(None),
             headless,
             icon,
             background_executor,
@@ -473,7 +477,9 @@ impl WindowsPlatform {
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
     fn attach_gpu(&self) -> Result<()> {
-        let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        let early_devices = self.early_devices.borrow_mut().take();
+        let devices = crate::fast::early_devices::take_or_make(early_devices, DirectXDevices::new)
+            .context("Creating DirectX devices")?;
         *self.inner.state.directx_devices.borrow_mut() = Some(devices);
         self.begin_vsync_thread();
         Ok(())
@@ -2332,6 +2338,15 @@ mod tests {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::{encode_restart_arguments, username_and_password};
+
+    #[test]
+    fn an_attached_platform_draws_with_the_device_it_started_early() {
+        let platform = super::WindowsPlatform::new_attached(|| {}).unwrap();
+        assert!(platform.early_devices.borrow().is_some());
+        platform.attach_gpu().unwrap();
+        assert!(platform.early_devices.borrow().is_none());
+        assert!(platform.is_windowed());
+    }
 
     #[test]
     fn vsync_dispatch_accepts_a_window_closed_after_taking_its_request() {
