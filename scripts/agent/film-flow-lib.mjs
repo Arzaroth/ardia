@@ -778,6 +778,31 @@ export const SCENARIOS = Object.freeze({
       { label: "loaded", atSec: 11.0 },
     ],
   },
+  "permission-prompt": {
+    name: "permission-prompt",
+    description: "Open a site that asks for notifications: Ardia's own prompt shows, and permissions.prompts lists it while it waits",
+    route: "ardia://newtab",
+    fixture: "notification-page",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar", blockNotificationRequests: false },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: "$fixture.url", background: false }, label: "open-site" },
+      { type: "wait", ms: 1200, label: "before-asking", capture: "opened" },
+      { type: "wait", ms: 2500, label: "after-asking", capture: "asked" },
+      { type: "rpc", method: "permissions.prompts", params: {}, label: "list-prompts" },
+      { type: "wait", ms: 1500, label: "still-waiting" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 2.6 },
+      { label: "asked", atSec: 5.1 },
+    ],
+  },
   "notification-block": {
     name: "notification-block",
     description: "With Block notification requests on, open a site that asks for notifications: the request is denied and no prompt shows",
