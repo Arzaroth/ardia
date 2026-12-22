@@ -15,11 +15,11 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "rustfmt.toml"
-      - "scripts/build-gpui-macos*"
-      - "scripts/release/gpui-*"
+      - "scripts/build-gpui-macos.sh"
+      - "scripts/release/gpui-premain-dylibs.mjs"
       - "scripts/ci/gpui-cache-times.py"
       - "scripts/ci/gpui-linux-*"
-      - "scripts/ci/linux-*"
+      - "scripts/ci/linux-node24.sh"
       - "scripts/linux/apt-install.sh"
       - "scripts/linux/install.sh"
       - "scripts/linux/package.py"
@@ -38,7 +38,6 @@ on:
       - "engine/chromium/**/resources/**"
       - "engine/patches/build/chromium-originals/**/resources/**"
       - "clippy.toml"
-      - ".github/workflows/agent-check.yml"
       - ".github/actions/rust-env/**"
       - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
@@ -59,7 +58,6 @@ on:
       - "scripts/ci/metal-toolchain.sh"
       - "scripts/ci/rustup.sh"
       - "scripts/ci/free-disk.sh"
-      - "scripts/ci/gpui-film-tools.sh"
       - "scripts/ci/gpui-rustdoc.rs"
       - "scripts/ci/gpui-tests.py"
       - "scripts/ci/gpui-tests.test.py"
@@ -1263,11 +1261,23 @@ jobs:
             echo "::warning::DMG creation failed on attempt $attempt, retrying"
             sleep $((attempt * 5))
           done
-          hdiutil verify -quiet "$DMG"
+          hdiutil verify -quiet "$DMG" &
+          verify_pid=$!
           mount=$(mktemp -d "$RUNNER_TEMP/mount.XXXXXX")
-          hdiutil attach -quiet -readonly -nobrowse -noverify -mountpoint "$mount" "$DMG"
-          cmp "$readme" "$mount/README.txt"
-          codesign --verify --deep --strict "$mount/Ardia.app"
+          attach_rc=0
+          if hdiutil attach -quiet -readonly -nobrowse -noverify -mountpoint "$mount" "$DMG"; then
+            if cmp "$readme" "$mount/README.txt"; then
+              codesign --verify --deep --strict "$mount/Ardia.app" || attach_rc=$?
+            else
+              attach_rc=$?
+            fi
+          else
+            attach_rc=$?
+          fi
+          verify_rc=0
+          wait "$verify_pid" || verify_rc=$?
+          if [ "$attach_rc" != 0 ]; then exit "$attach_rc"; fi
+          if [ "$verify_rc" != 0 ]; then exit "$verify_rc"; fi
           {
             echo "### macOS dmg: $ARTIFACT, $(du -h "$DMG" | awk '{ print $1 }')"
             echo
