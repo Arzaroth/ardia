@@ -190,11 +190,7 @@ fn listener(hub: &Arc<EventHub>, omnibox: &Arc<OmniboxState>) -> ardia_mobile_st
         if let StoreEvent::Problem { .. } = &event {
             log(LogLevel::Error, "store.problem", None);
         }
-        let unlists_icons = matches!(
-            &event,
-            StoreEvent::HistoryChanged { change }
-                if !matches!(change, HistoryChange::Added { .. } | HistoryChange::Amended { .. })
-        );
+        let unlists_icons = CoreEvent::unlists_icons(&event);
         if let Some(event) = CoreEvent::from_store(event) {
             hub.send(event);
         }

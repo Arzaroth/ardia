@@ -62,6 +62,14 @@ pub enum CoreEvent {
 }
 
 impl CoreEvent {
+    pub(crate) fn unlists_icons(event: &StoreEvent) -> bool {
+        matches!(
+            event,
+            StoreEvent::HistoryChanged { change }
+                if !matches!(change, HistoryChange::Added { .. } | HistoryChange::Amended { .. })
+        )
+    }
+
     pub(crate) fn from_store(event: StoreEvent) -> Option<Self> {
         Some(match event {
             StoreEvent::TabsChanged { revision, change } => Self::TabsChanged {
