@@ -6480,12 +6480,13 @@ const synchronousOpens = (text) => {
     return false;
   };
   const bare = [...code.matchAll(/\bopenURL\s*:/g)].filter((found) => !answersLater(found.index + found[0].length));
-  return bare.length + (code.match(/\.openURL\s*\(/g)?.length ?? 0);
+  return bare.length + (code.match(/(?:\.|::)\s*openURL\s*\(/g)?.length ?? 0);
 };
 
 test("a link or file reaches Launch Services only through an open that answers later, never a bare openURL: on the GPUI thread (#8850)", () => {
   assert.equal(synchronousOpens("let _: bool = msg_send![workspace, openURL: &*target];"), 1);
   assert.equal(synchronousOpens("NSWorkspace::sharedWorkspace().openURL(&url);"), 1);
+  assert.equal(synchronousOpens("NSWorkspace::openURL(&NSWorkspace::sharedWorkspace(), &url);"), 1);
   assert.equal(synchronousOpens('inst!(a, c"NSWorkspace", "openURL:", (Object) -> Bool);'), 1);
   assert.equal(synchronousOpens("msg_send![workspace, openURL: &*target, configuration: &*config, completionHandler: &*done]"), 0);
   assert.equal(synchronousOpens("[NSWorkspace.sharedWorkspace openURL:url\n  configuration:[NSWorkspaceOpenConfiguration configuration]\n  completionHandler:^{}];"), 0);
