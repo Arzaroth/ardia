@@ -171,6 +171,8 @@ def patched_functions(text):
     section = text.split(f'+++ b/{SOURCE}\n', 1)[1].split('\n--- a/', 1)[0]
     after = '\n'.join(line[1:] for line in section.split('\n') if line[:1] in ('+', ' ') and not line.startswith('+++'))
     found = re.search(r'^void AtkUtilAuraLinux::InitializeAsync\(\) \{.*?g_type_class_unref\([^\n]*', after, re.S | re.M)
+    if 'PlatformInitializeAsync' in after:
+        raise AssertionError('the patch starts the bridge somewhere this test never runs')
     return found.group(0) + '\n  PlatformInitializeAsync();\n}\n'
 
 
