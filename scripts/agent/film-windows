@@ -102,7 +102,7 @@ def pick(after, before):
     if not chosen:
         fail(f"no Windows run of {after[:10]} has {BINS}. windows.yml builds the app only when a packaging file changed; "
              f"for a branch whose last commit this is, start one: gh workflow run windows.yml -R {REPO} --ref BRANCH -f build=x64-app "
-             "(merge main into it first if GitHub doesn't know `build`)")
+             "(if GitHub doesn't know `build`, merge main into the branch and push first, then film that new commit)")
     if before:
         base = next(built(sha=before), None)
         if not base:

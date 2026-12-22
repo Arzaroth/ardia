@@ -44,6 +44,7 @@ test("a pull request, a push to main and a release call run every Windows job, w
   assert.deepEqual(runs({ event: "workflow_call", version: "1.2.3" }), [...BUILDS, "source"].sort());
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "everything" }), BUILDS);
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "" }), BUILDS);
+  assert.deepEqual(runs({ event: "workflow_dispatch", build: "everything", version: "1.2.3" }), [...BUILDS, "source"].sort());
 });
 
 test("each app choice runs only its own build", () => {
@@ -51,6 +52,8 @@ test("each app choice runs only its own build", () => {
   assert.deepEqual([options, byDefault], [["everything", "x64-app", "arm64-app"], "everything"]);
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "x64-app" }), ["gpui-x64-build", "identity"]);
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "arm64-app" }), ["gpui-arm64-build", "identity"]);
+  assert.deepEqual(runs({ event: "workflow_dispatch", build: "x64-app", version: "1.2.3" }), ["gpui-x64-build", "identity"]);
+  assert.deepEqual(runs({ event: "workflow_dispatch", build: "arm64-app", version: "1.2.3" }), ["gpui-arm64-build", "identity"]);
 });
 
 test("the app builds keep the artifact names the recorder downloads", () => {

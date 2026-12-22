@@ -258,7 +258,7 @@ jobs:
 
   source:
     needs: identity
-    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.version }}
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && inputs.build != 'arm64-app' && needs.identity.result == 'success' && inputs.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -290,7 +290,7 @@ jobs:
   gpui-x64-build:
     name: Windows GPUI (x64 build)
     needs: [gate, identity]
-    if: ${{ inputs.build != 'arm64-app' && !cancelled() && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
@@ -737,7 +737,7 @@ jobs:
   gpui-x64:
     name: Windows GPUI (x64)
     needs: [gate, identity, gpui-x64-build]
-    if: ${{ inputs.build != 'x64-app' && !cancelled() && needs.identity.result == 'success' && needs.gpui-x64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && needs.gpui-x64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'windows-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
@@ -1131,7 +1131,7 @@ jobs:
   gpui-x64-smoke:
     name: Windows GPUI smoke (x64)
     needs: [gate, identity, gpui-x64-build]
-    if: ${{ inputs.build != 'x64-app' && !cancelled() && needs.identity.result == 'success' && needs.gpui-x64-build.result == 'success' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.full == 'true' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && needs.gpui-x64-build.result == 'success' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.full == 'true' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -1234,7 +1234,7 @@ jobs:
   gpui-arm64-build:
     name: Windows GPUI (arm64 build)
     needs: [gate, identity]
-    if: ${{ inputs.build != 'x64-app' && !cancelled() && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.arm64_build == 'true' && 'blacksmith-8vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
@@ -1353,7 +1353,7 @@ jobs:
   gpui-arm64:
     name: Windows GPUI (arm64)
     needs: [gate, identity, gpui-arm64-build]
-    if: ${{ inputs.build != 'arm64-app' && !cancelled() && needs.identity.result == 'success' && needs.gpui-arm64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && needs.gpui-arm64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.arm64_build == 'true' && 'windows-11-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
