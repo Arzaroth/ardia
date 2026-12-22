@@ -53,13 +53,50 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/apps/
+            !/engine/
+            !/assets/
+            !/spec/
+            !/extras/
+            !/infra/
+      - id: node
+        run: bash scripts/ci/linux-node24.sh
+      - if: steps.node.outputs.ready != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
+      - id: verus-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.local/bin/pdd-kit
+            ~/.pdd-kit/app
+            ~/.pdd-kit/setup.json
+            ~/.pdd-kit/tools
+            ~/.rustup/toolchains/${{ env.VERUS_RUST_TOOLCHAIN }}-*
+          key: verus-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}
+      - id: verus-cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.pdd-kit/verus/targets
+            target
+          key: verus-cargo-v1-${{ runner.os }}-${{ env.VERUS_RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'crates/ardia-sync-merge/Cargo.toml') }}
+          restore-keys: |
+            verus-cargo-v1-${{ runner.os }}-${{ env.VERUS_RUST_TOOLCHAIN }}-
       - name: Install PDD Kit and its pinned Verus
+        if: steps.verus-tools-cache.outputs.cache-hit != 'true'
         run: |
           curl -fsSL --retry 3 "https://raw.githubusercontent.com/githubnext/pdd-kit/$PDD_KIT_VERSION/scripts/install.sh" | bash -s -- --version "$PDD_KIT_VERSION" --minimal
           "$HOME/.local/bin/pdd-kit" tool verus install
@@ -69,15 +106,40 @@ jobs:
           "$HOME/.local/bin/pdd-kit" tool verus trust-gate --check --dir .github/pdd-kit
       - name: Verify every Verus crate and require a justified trust account
         run: |
+          if [ -d "$HOME/.pdd-kit" ]; then chmod go-w "$HOME/.pdd-kit"; fi
+          if [ -d "$HOME/.pdd-kit/verus" ]; then chmod go-w "$HOME/.pdd-kit/verus"; fi
+          if [ -d "$HOME/.pdd-kit/verus/targets" ]; then
+            chmod 700 "$HOME/.pdd-kit/verus/targets"
+            find "$HOME/.pdd-kit/verus/targets" -mindepth 1 -maxdepth 1 -type d -exec chmod 700 {} +
+          fi
           env_lines="$("$HOME/.local/bin/pdd-kit" tool env)"
           [ -n "$env_lines" ]
           eval "$env_lines"
           found=0
           while IFS= read -r manifest; do
-            grep -q '^\[package\.metadata\.verus\]' "$manifest" || continue
+            if [ ! -f "$manifest" ] || ! grep -q '^\[package\.metadata\.verus\]' "$manifest"; then continue; fi
             found=1
             crate="$(dirname "$manifest")"
             echo "== $crate"
             (cd "$crate" && node "$GITHUB_WORKSPACE/.github/pdd-kit/trust-gate.mjs" verus --crate .)
           done < <(git ls-files 'Cargo.toml' '*/Cargo.toml')
           [ "$found" = 1 ]
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verus-tools-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.local/bin/pdd-kit
+            ~/.pdd-kit/app
+            ~/.pdd-kit/setup.json
+            ~/.pdd-kit/tools
+            ~/.rustup/toolchains/${{ env.VERUS_RUST_TOOLCHAIN }}-*
+          key: ${{ steps.verus-tools-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verus-cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.pdd-kit/verus/targets
+            target
+          key: ${{ steps.verus-cargo-cache.outputs.cache-primary-key }}

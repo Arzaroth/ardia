@@ -361,8 +361,7 @@ export function partitionFiles(files, totalShards, penalty = 0) {
   const ranked = [...files].sort((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b));
   for (const file of ranked) {
     let target = 0;
-    const eligibleShards = file === "scripts/lib/release-note.test.mjs" ? 1 : totalShards;
-    for (let index = 1; index < eligibleShards; index++) {
+    for (let index = 1; index < totalShards; index++) {
       if (buckets[index].weight < buckets[target].weight) target = index;
     }
     buckets[target].weight += fileWeight(file);

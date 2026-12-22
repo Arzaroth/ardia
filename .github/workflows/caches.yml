@@ -32,7 +32,21 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 60 \
             "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$REVISION/scripts/ci/prune-caches.mjs" -o prune-caches.mjs
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - id: node
+        run: |
+          if [[ $(node --version 2>/dev/null) == v24.* ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n ${RUNNER_TOOL_CACHE:-} ]]; then
+            for exe in "$RUNNER_TOOL_CACHE"/node/24.*/x64/bin/node; do
+              if [[ -x $exe && $("$exe" --version) == v24.* ]]; then
+                echo "${exe%/*}" >> "$GITHUB_PATH"
+                echo "ready=true" >> "$GITHUB_OUTPUT"
+                break
+              fi
+            done
+          fi
+      - if: steps.node.outputs.ready != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - env:
@@ -218,6 +232,10 @@ jobs:
           --newest-only checks-turbo-
           --newest-only checks-root-nm-
           --newest-only checks-vault-nm-
+          --main-only verus-tools-v1-
+          --newest-only verus-tools-v1-
+          --main-only verus-cargo-v1-
+          --newest-only verus-cargo-v1-
           --newest-only deploy-hexclave-nm-
           --main-only node-cache-
           --newest-only node-cache-

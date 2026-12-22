@@ -153,19 +153,31 @@ function listCaches(repo) {
     .map((cache) => ({ id: cache.id, ref: cache.ref, key: cache.key, size: cache.size_in_bytes, createdAt: cache.created_at, lastAccessedAt: cache.last_accessed_at }));
 }
 
-export function openCachedPulls(repo, caches, request = gh) {
-  const numbers = new Set(caches.map((cache) => pullNumberOf(cache.ref)).filter((number) => number !== null));
-  if (numbers.size > 20) return listOpenPulls(repo, request);
-  return [...numbers].filter((number) => {
-    const state = request(["api", `repos/${repo}/pulls/${number}`, "--jq", ".state"]).trim();
-    if (state !== "open" && state !== "closed") throw new Error(`unexpected state for pull request #${number}`);
-    return state === "open";
-  });
-}
+const PULLS_PER_QUERY = 100;
 
-function listOpenPulls(repo, request) {
-  const rows = request(["api", "--paginate", `repos/${repo}/pulls?state=open&per_page=100`, "--jq", ".[].number"]);
-  return rows.split("\n").filter(Boolean).map(Number);
+export function openCachedPulls(repo, caches, request = gh) {
+  const numbers = [...new Set(caches.map((cache) => pullNumberOf(cache.ref)).filter((number) => number !== null))];
+  if (!numbers.length) return [];
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new Error(`invalid repository ${repo}`);
+  const open = [];
+  for (let at = 0; at < numbers.length; at += PULLS_PER_QUERY) {
+    const batch = numbers.slice(at, at + PULLS_PER_QUERY);
+    const fields = batch.map((number, index) => `p${index}: pullRequest(number: ${number}) { state }`).join(" ");
+    const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
+    const raw = request(["api", "graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`]);
+    const repository = JSON.parse(raw)?.data?.repository;
+    if (!repository) throw new Error(`unexpected GraphQL response for pull requests in ${repo}`);
+    for (let index = 0; index < batch.length; index += 1) {
+      const number = batch[index];
+      const state = repository[`p${index}`]?.state;
+      if (state !== "OPEN" && state !== "CLOSED" && state !== "MERGED") {
+        throw new Error(`unexpected state for pull request #${number}`);
+      }
+      if (state === "OPEN") open.push(number);
+    }
+  }
+  return open;
 }
 
 const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;

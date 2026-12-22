@@ -76,6 +76,7 @@ test("tune-runner.sh enables nodiscard, sysctl writeback and cache tuning, paral
   assert.match(text, /checkout\.workers 0/);
   assert.match(text, /LD_PRELOAD=/);
   assert.match(text, /if \[ "\$eatmydata" != true \]/);
+  assert.match(text, /update -qq --allow-releaseinfo-change/);
 });
 
 test("tune-runner.sh exports CPU saturation env vars on macOS and never writes blocked NODE_OPTIONS", () => {
@@ -263,6 +264,12 @@ test("GPUI Linux jobs isolate eatmydata from tests, smoke, release, and ASan", (
     for (const val of eatmydataValues(job)) {
       assert.equal(val, "false", `linux-engine-fixtures.yml job ${id} must not preload eatmydata`);
     }
+  }
+
+  const checks = load("checks.yml");
+  assert.deepEqual(eatmydataValues(checks.jobs.check), ["true"]);
+  for (const id of ["repo", "vault", "translate"]) {
+    assert.deepEqual(eatmydataValues(checks.jobs[id]), ["false"], `checks.yml job ${id} must not install eatmydata`);
   }
 });
 

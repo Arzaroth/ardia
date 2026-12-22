@@ -1,8 +1,17 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const KEYS = new Set(["date", "headline", "video"]);
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+function trackedSparseFile(repoRoot, relativePath) {
+  const listed = spawnSync("git", ["-C", repoRoot, "ls-files", "-v", "-z", "--", relativePath], { encoding: "utf8" });
+  if (listed.status !== 0) return false;
+  return listed.stdout.split("\0").some((entry) => /^[Ss] /.test(entry) && entry.slice(2) === relativePath);
+}
 
 function scalar(raw, where) {
   const text = raw.trim();
@@ -20,7 +29,7 @@ function scalar(raw, where) {
   return text;
 }
 
-export function releaseNote(path) {
+export function releaseNote(path, { repoRoot = REPO_ROOT } = {}) {
   const text = readFileSync(path, "utf8");
   const block = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!block) throw new Error(`${path} has no --- frontmatter block`);
@@ -36,8 +45,11 @@ export function releaseNote(path) {
   if (!meta.headline) throw new Error(`${path} needs a headline`);
   if (meta.video !== undefined) {
     if (!/^[a-z0-9-]+$/.test(meta.video)) throw new Error(`${path}: video is a file name like fixes-0243n1`);
-    const film = new URL(`../../apps/site/public/release-videos/${meta.video}.mp4`, import.meta.url);
-    if (!existsSync(film)) throw new Error(`${path}: no apps/site/public/release-videos/${meta.video}.mp4`);
+    const relative = `apps/site/public/release-videos/${meta.video}.mp4`;
+    const film = resolve(repoRoot, relative);
+    if (!existsSync(film) && !trackedSparseFile(repoRoot, relative)) {
+      throw new Error(`${path}: no ${relative}`);
+    }
   }
   return { date: meta.date, headline: meta.headline, video: meta.video ?? "", body: text.slice(block[0].length).replace(/^\n+/, "") };
 }

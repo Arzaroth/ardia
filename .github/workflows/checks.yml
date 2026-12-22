@@ -114,6 +114,8 @@ jobs:
       repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
       docs: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.docs == 'true' }}
       pin: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.pin == 'true' }}
+      prerender_posts: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.prerender_posts == 'true' }}
+      github_tests: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.github_tests == 'true' }}
       vault: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.vault == 'true' }}
       translate: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.translate == 'true' }}
       repo_shards: ${{ steps.shard-plan.outcome == 'success' && ((steps.shard-plan.outputs.repo_shards == '[1]' && '[1]') || (steps.shard-plan.outputs.repo_shards == '[1,2]' && '[1, 2]') || (steps.shard-plan.outputs.repo_shards == '[1,2,3]' && '[1, 2, 3]') || '[1, 2, 3, 4]') || '[1, 2, 3, 4]' }}
@@ -234,6 +236,16 @@ jobs:
                 "scripts/release/official-plugins.py",
                 "scripts/linux/runtime_files.py",
                 ".github/workflows/checks.yml"
+              ],
+              "prerender_posts": [
+                "packages/ardiacore/tests/prerender-posts*",
+                "engine/ardiacore/src/ardia/core/ac_prerender_posts.h",
+                ".github/workflows/checks.yml"
+              ],
+              "github_tests": [
+                ".github/**",
+                "crates/ardia-ui/src/settings/whats_sent.json",
+                "apps/browser/src/boundaries.json"
               ],
               "vault": [
                 "apps/vault/**",
@@ -378,10 +390,8 @@ jobs:
             !/apps/videos/public/**/*.jpg
             !/apps/videos/public/**/*.png
             !/apps/iphone/store/screenshots/**/*.png
-            ${{ matrix.shard == 1 && '/apps/site/public/release-videos/*.mp4' || '!/apps/site/public/release-videos/*.mp4' }}
+            !/apps/site/public/release-videos/*.mp4
       - uses: ./.github/actions/tune-runner
-        with:
-          eatmydata: "true"
       - id: root-deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -389,7 +399,10 @@ jobs:
           key: checks-root-nm-${{ runner.os }}-node24-${{ hashFiles('pnpm-lock.yaml', 'package.json') }}
       - if: steps.root-deps.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - id: node
+        run: bash scripts/ci/linux-node24.sh
+      - if: steps.node.outputs.ready != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - if: steps.root-deps.outputs.cache-hit != 'true'
@@ -407,6 +420,8 @@ jobs:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           RUN_DOCS: ${{ needs.changes.result != 'success' || needs.changes.outputs.docs == 'true' }}
           RUN_PIN: ${{ needs.changes.result != 'success' || needs.changes.outputs.pin == 'true' }}
+          RUN_PRERENDER_POSTS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.prerender_posts == 'true' }}
+          RUN_GITHUB_TESTS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.github_tests == 'true' }}
         run: |
           set -euo pipefail
           if [ "$SHARD" != 1 ]; then
@@ -414,36 +429,46 @@ jobs:
           fi
           logs="$RUNNER_TEMP/repo-shard1"
           mkdir -p "$logs"
-          (
-            set -euo pipefail
-            c++ -std=c++20 -Wall -Werror packages/ardiacore/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/ardiacore-prerender-posts-test"
-            "$RUNNER_TEMP/ardiacore-prerender-posts-test"
-          ) >"$logs/prerender-posts.log" 2>&1 &
-          cpp_pid=$!
-          node --test --test-concurrency="$(nproc)" \
-            .github/vouch/vouch.test.cjs \
-            .github/vouch/engine.test.cjs \
-            .github/stale/stale.test.cjs \
-            .github/cla/cla.test.cjs \
-            .github/land/gate.test.cjs \
-            .github/land/ui-surface.test.cjs \
-            .github/land/json-merge.test.cjs \
-            .github/land/merge-main.test.cjs \
-            .github/land/shepherd.test.cjs \
-            .github/land/nudge.test.cjs >"$logs/vouch-stale.log" 2>&1 &
-          vouch_pid=$!
+          cpp_pid=""
+          if [ "$RUN_PRERENDER_POSTS" = true ]; then
+            (
+              set -euo pipefail
+              c++ -std=c++20 -Wall -Werror packages/ardiacore/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/ardiacore-prerender-posts-test"
+              "$RUNNER_TEMP/ardiacore-prerender-posts-test"
+            ) >"$logs/prerender-posts.log" 2>&1 &
+            cpp_pid=$!
+          fi
+          vouch_pid=""
+          if [ "$RUN_GITHUB_TESTS" = true ]; then
+            node --test --test-concurrency="$(nproc)" \
+              .github/vouch/vouch.test.cjs \
+              .github/vouch/engine.test.cjs \
+              .github/stale/stale.test.cjs \
+              .github/cla/cla.test.cjs \
+              .github/land/gate.test.cjs \
+              .github/land/ui-surface.test.cjs \
+              .github/land/json-merge.test.cjs \
+              .github/land/merge-main.test.cjs \
+              .github/land/shepherd.test.cjs \
+              .github/land/nudge.test.cjs >"$logs/vouch-stale.log" 2>&1 &
+            vouch_pid=$!
+          fi
           root_rc=0
           node scripts/ci/select-root-tests.mjs --run || root_rc=$?
           cpp_rc=0
-          wait "$cpp_pid" || cpp_rc=$?
+          if [ -n "$cpp_pid" ]; then
+            wait "$cpp_pid" || cpp_rc=$?
+            echo "::group::ArdiaCore prerender posts C++ test (exit $cpp_rc)"
+            cat "$logs/prerender-posts.log"
+            echo "::endgroup::"
+          fi
           vouch_rc=0
-          wait "$vouch_pid" || vouch_rc=$?
-          echo "::group::ArdiaCore prerender posts C++ test (exit $cpp_rc)"
-          cat "$logs/prerender-posts.log"
-          echo "::endgroup::"
-          echo "::group::Vouch and stale tests (exit $vouch_rc)"
-          cat "$logs/vouch-stale.log"
-          echo "::endgroup::"
+          if [ -n "$vouch_pid" ]; then
+            wait "$vouch_pid" || vouch_rc=$?
+            echo "::group::Vouch and stale tests (exit $vouch_rc)"
+            cat "$logs/vouch-stale.log"
+            echo "::endgroup::"
+          fi
           failed=0
           if [ "$root_rc" -ne 0 ]; then failed=1; fi
           if [ "$cpp_rc" -ne 0 ]; then
@@ -493,8 +518,6 @@ jobs:
             infra/vault
             scripts/ci
       - uses: ./.github/actions/tune-runner
-        with:
-          eatmydata: "true"
       - id: vault-deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -502,7 +525,10 @@ jobs:
           key: checks-vault-nm-${{ runner.os }}-node24-${{ hashFiles('apps/vault/pnpm-lock.yaml') }}
       - if: steps.vault-deps.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - id: node
+        run: bash scripts/ci/linux-node24.sh
+      - if: steps.node.outputs.ready != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - name: Plugin crypto, TOTP, matching, sync, autofill and controller
@@ -543,9 +569,10 @@ jobs:
             crates/ardia-app/src/translate
             scripts/ci
       - uses: ./.github/actions/tune-runner
-        with:
-          eatmydata: "true"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - id: node
+        run: bash scripts/ci/linux-node24.sh
+      - if: steps.node.outputs.ready != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - name: Page translator tests

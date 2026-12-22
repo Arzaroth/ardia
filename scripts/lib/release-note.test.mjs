@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -29,4 +30,25 @@ test("a value YAML would read differently, an unknown key or a missing film is r
   assert.throws(() => releaseNote(note("date: 2026-01-01\nheadline: Tabs: they nap now.")), /quote this value/);
   assert.throws(() => releaseNote(note("date: 2026-01-01\nheadline: x\nchannel: nightly")), /unknown key channel/);
   assert.throws(() => releaseNote(note("date: 2026-01-01\nheadline: x\nvideo: no-such-film")), /no apps\/site\/public\/release-videos/);
+});
+
+test("a sparse-excluded release video is accepted while a deleted or absent one is still refused", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "ac-note-sparse-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+  assert.equal(git("init", "-q").status, 0);
+  mkdirSync(join(repo, "apps/site/public/release-videos"), { recursive: true });
+  writeFileSync(join(repo, "apps/site/public/release-videos/kept.mp4"), "x");
+  writeFileSync(join(repo, "apps/site/public/release-videos/deleted.mp4"), "y");
+  assert.equal(git("add", "-A").status, 0);
+  assert.equal(git("commit", "-qm", "init").status, 0);
+  assert.equal(git("update-index", "--skip-worktree", "apps/site/public/release-videos/kept.mp4").status, 0);
+  rmSync(join(repo, "apps/site/public/release-videos/kept.mp4"));
+  rmSync(join(repo, "apps/site/public/release-videos/deleted.mp4"));
+  const kept = note("date: 2026-01-01\nheadline: x\nvideo: kept");
+  const deleted = note("date: 2026-01-01\nheadline: x\nvideo: deleted");
+  const missing = note("date: 2026-01-01\nheadline: x\nvideo: missing");
+  assert.equal(releaseNote(kept, { repoRoot: repo }).video, "kept");
+  assert.throws(() => releaseNote(deleted, { repoRoot: repo }), /no apps\/site\/public\/release-videos\/deleted\.mp4/);
+  assert.throws(() => releaseNote(missing, { repoRoot: repo }), /no apps\/site\/public\/release-videos\/missing\.mp4/);
 });

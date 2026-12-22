@@ -66,13 +66,20 @@ async function ask(fields, { repository, token, request = fetch }) {
   return answer.data.repository;
 }
 
-export async function issuesClosedBy(pullRequest, options) {
-  const answer = await ask(`pullRequest(number: ${pullRequest}) { closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } }`, options);
+function closingIssueNumbers(answer, pullRequest, repository) {
   if (!answer.pullRequest) throw new Error(`GitHub didn't find pull request #${pullRequest}`);
-  const here = options.repository.toLowerCase();
+  const here = repository.toLowerCase();
   return answer.pullRequest.closingIssuesReferences.nodes
     .filter((issue) => issue.repository.nameWithOwner.toLowerCase() === here)
     .map((issue) => issue.number);
+}
+
+const pullRequestField = (pullRequest) =>
+  `pullRequest(number: ${pullRequest}) { closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } }`;
+
+export async function issuesClosedBy(pullRequest, options) {
+  const answer = await ask(pullRequestField(pullRequest), options);
+  return closingIssueNumbers(answer, pullRequest, options.repository);
 }
 
 export function errorsAfterMerge(refs, states, closing, { tablesChanged }) {
@@ -94,6 +101,47 @@ export async function issueStates(numbers, options) {
   return states;
 }
 
+export async function checkTrackedIssues({ refs, pullRequest, tablesChanged, repository, token, request = fetch }) {
+  const options = { repository, token, request };
+  if (!tablesChanged) {
+    if (!pullRequest) return [];
+    const closing = await issuesClosedBy(pullRequest, options);
+    const intersecting = [...new Set(closing.filter((number) => refs.has(number)))];
+    if (intersecting.length === 0) return [];
+    const states = await issueStates(intersecting, options);
+    return errorsAfterMerge(refs, states, closing, { tablesChanged: false });
+  }
+  const numbers = [...refs.keys()];
+  const states = new Map();
+  let closing = [];
+  if (pullRequest && numbers.length > 0) {
+    const firstBatch = numbers.slice(0, ISSUES_PER_QUERY);
+    const fields = [
+      pullRequestField(pullRequest),
+      ...firstBatch.map((number) => `i${number}: issue(number: ${number}) { state }`),
+    ].join(" ");
+    const answer = await ask(fields, options);
+    closing = closingIssueNumbers(answer, pullRequest, repository);
+    for (const number of firstBatch) {
+      const issue = answer[`i${number}`];
+      if (issue) states.set(number, issue.state);
+    }
+    if (numbers.length > ISSUES_PER_QUERY) {
+      for (const [number, state] of await issueStates(numbers.slice(ISSUES_PER_QUERY), options)) {
+        states.set(number, state);
+      }
+    }
+  } else {
+    if (numbers.length > 0) {
+      for (const [number, state] of await issueStates(numbers, options)) {
+        states.set(number, state);
+      }
+    }
+    if (pullRequest) closing = await issuesClosedBy(pullRequest, options);
+  }
+  return errorsAfterMerge(refs, states, closing, { tablesChanged: true });
+}
+
 if (
   process.argv[1] &&
   existsSync(process.argv[1]) &&
@@ -107,11 +155,8 @@ if (
   const refs = trackedIssueRefs();
   const repository = process.env.GITHUB_REPOSITORY ?? "ardia-browser/ardia";
   const pullRequest = Number(process.env.PR_NUMBER) || null;
-  const [states, closing] = await Promise.all([
-    issueStates([...refs.keys()], { repository, token }),
-    pullRequest ? issuesClosedBy(pullRequest, { repository, token }) : [],
-  ]);
-  const errors = errorsAfterMerge(refs, states, closing, { tablesChanged: process.env.TABLES_CHANGED !== "false" });
+  const tablesChanged = process.env.TABLES_CHANGED !== "false";
+  const errors = await checkTrackedIssues({ refs, pullRequest, tablesChanged, repository, token });
   for (const error of errors) console.error(`parity-open-issues: ${error}`);
   if (errors.length > 0) process.exit(1);
   console.log(`parity-open-issues: ok (${refs.size} open issues)`);

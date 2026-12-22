@@ -145,7 +145,7 @@ if ! command -v eatmydata >/dev/null 2>&1; then
     if [ -r /etc/apt/sources.list.d/ubuntu.sources ]; then
       sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
     fi
-    ${sudo_cmd[@]+"${sudo_cmd[@]}"} apt-get "${apt_opts[@]}" ${sources[@]+"${sources[@]}"} update -qq >/dev/null 2>&1 || true
+    ${sudo_cmd[@]+"${sudo_cmd[@]}"} apt-get "${apt_opts[@]}" ${sources[@]+"${sources[@]}"} update -qq --allow-releaseinfo-change >/dev/null 2>&1 || true
     ${sudo_cmd[@]+"${sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq --no-install-recommends eatmydata >/dev/null 2>&1 || true
   fi
 fi

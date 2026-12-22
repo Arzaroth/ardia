@@ -37,7 +37,7 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   }
-  const all = ["code", "repo", "docs", "pin", "vault", "translate"];
+  const all = ["code", "repo", "docs", "pin", "prerender_posts", "github_tests", "vault", "translate"];
   function check(name, event, expected) {
     const env = {
       PATH: process.env.PATH, ...filter.env, GITHUB_EVENT_NAME: name,
@@ -70,8 +70,14 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: translate }, ["repo"]);
   const vault = commit("apps/vault/nested/日本語 file");
   check("push", { before: manifest }, ["repo", "vault"]);
-  commit("infra/vault/nested/日本語 file");
+  const infraVault = commit("infra/vault/nested/日本語 file");
   check("push", { before: vault }, ["vault"]);
+  const prerender = commit("engine/ardiacore/src/ardia/core/ac_prerender_posts.h");
+  check("push", { before: infraVault }, ["code", "repo", "prerender_posts"]);
+  const whatsSent = commit("crates/ardia-ui/src/settings/whats_sent.json");
+  check("push", { before: prerender }, ["repo", "github_tests"]);
+  commit(".github/land/gate.cjs");
+  check("push", { before: whatsSent }, ["repo", "github_tests"]);
 });
 
 test("full runs and unavailable file lists plan four shards", () => {
@@ -124,7 +130,6 @@ test("every root test lands exactly once with balanced work including shard one'
     assert.equal(buckets.length, 4);
     for (const size of fullShards) {
       const shards = partitionFiles(files, size, penalty);
-      assert.ok(shards[0].files.includes("scripts/lib/release-note.test.mjs"));
       assert.deepEqual(shards.flatMap((bucket) => bucket.files).sort(), files);
     }
     assert.deepEqual(buckets.flatMap((bucket) => bucket.files).sort(), files);

@@ -54,6 +54,7 @@ jobs:
         with:
           persist-credentials: false
           filter: blob:none
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
@@ -106,11 +107,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          git fetch --quiet --depth=1 --filter=blob:none origin "$BASE_SHA"
-          if git diff --quiet "$BASE_SHA" HEAD -- spec/feature-matrix.json spec/desktop-stubs engine/desktop-unsupported-ops.json; then
+          diff_base="HEAD^1"
+          if [ "$(git rev-parse --verify -q HEAD^2 || true)" != "$HEAD_SHA" ]; then
+            git fetch --quiet --depth=1 --filter=blob:none origin "$BASE_SHA"
+            diff_base="$BASE_SHA"
+          fi
+          if [ -z "$(GIT_NO_LAZY_FETCH=1 git diff --name-only "$diff_base" HEAD -- spec/feature-matrix.json spec/desktop-stubs engine/desktop-unsupported-ops.json)" ]; then
             export TABLES_CHANGED=false
           fi
           node scripts/parity-open-issues.mjs

@@ -33,28 +33,44 @@ test("a pull request ref names its number; a branch names none", () => {
   assert.equal(pullNumberOf("refs/pull/7/head"), null);
 });
 
-test("PR lookups skip branches, deduplicate merge refs and paginate only above 20 distinct pulls", () => {
+test("PR lookups skip branches, deduplicate merge refs, and batch up to 100 pulls per GraphQL query with zero REST calls", () => {
   const caches = [{ ref: MAIN }];
   assert.deepEqual(openCachedPulls("o/r", caches, assert.fail), []);
   const calls = [];
-  const lookup = (args) => {
-    assert.equal(args[1].startsWith("repos/o/r/pulls/"), true);
-    calls.push(args[1]);
-    return args[1].endsWith("/1") ? "open\n" : "closed\n";
+  const graphqlResponder = (openSet, mergedSet = new Set()) => (args) => {
+    assert.equal(args[0], "api");
+    assert.equal(args[1], "graphql");
+    assert.ok(!args.some((arg) => arg.includes("/pulls")), "never calls REST pulls endpoints");
+    const queryArg = args.find((arg) => arg.startsWith("query="));
+    assert.ok(queryArg);
+    const repository = {};
+    const queried = [];
+    for (const [, alias, num] of queryArg.matchAll(/(p\d+): pullRequest\(number: (\d+)\)/g)) {
+      const n = Number(num);
+      queried.push(n);
+      repository[alias] = { state: openSet.has(n) ? "OPEN" : mergedSet.has(n) ? "MERGED" : "CLOSED" };
+    }
+    calls.push(queried);
+    return JSON.stringify({ data: { repository } });
   };
   const pull = (number) => ({ ref: `refs/pull/${number}/merge` });
-  caches.push(pull(1), pull(1), pull(2));
-  assert.deepEqual(openCachedPulls("o/r", caches, lookup), [1]);
-  assert.deepEqual(calls, ["repos/o/r/pulls/1", "repos/o/r/pulls/2"]);
-  assert.throws(() => openCachedPulls("o/r", caches, () => ""), /unexpected state/);
+  caches.push(pull(1), pull(1), pull(2), pull(3));
+  assert.deepEqual(openCachedPulls("o/r", caches, graphqlResponder(new Set([1]), new Set([3]))), [1]);
+  assert.deepEqual(calls, [[1, 2, 3]]);
+  assert.throws(
+    () => openCachedPulls("o/r", caches, () => JSON.stringify({ data: { repository: { p0: { state: "UNKNOWN" }, p1: { state: "CLOSED" }, p2: { state: "MERGED" } } } })),
+    /unexpected state for pull request #1/,
+  );
+  assert.throws(
+    () => openCachedPulls("o/r", caches, () => JSON.stringify({ data: { repository: { p0: null, p1: { state: "CLOSED" }, p2: { state: "MERGED" } } } })),
+    /unexpected state for pull request #1/,
+  );
   calls.length = 0;
-  for (let number = 3; number <= 20; number++) caches.push(pull(number));
-  assert.deepEqual(openCachedPulls("o/r", caches, lookup), [1]);
-  assert.equal(calls.length, 20);
-  assert.deepEqual(openCachedPulls("o/r", [...caches, pull(21)], (args) => {
-    assert.deepEqual(args, ["api", "--paginate", "repos/o/r/pulls?state=open&per_page=100", "--jq", ".[].number"]);
-    return "1\n21\n";
-  }), [1, 21]);
+  const many = Array.from({ length: 105 }, (_, i) => pull(i + 1));
+  assert.deepEqual(openCachedPulls("o/r", many, graphqlResponder(new Set([1, 100, 105]))), [1, 100, 105]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].length, 100);
+  assert.equal(calls[1].length, 5);
 });
 
 test("each Rust target and nextest runner retains its own newest version on main", () => {
@@ -394,7 +410,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "core-rs-Linux-",
     "core-rs-macOS-",
     "core-rs-exports-v2-Linux-",
-    "checks-turbo-", "checks-root-nm-", "checks-vault-nm-", "deploy-hexclave-nm-",
+    "checks-turbo-", "checks-root-nm-", "checks-vault-nm-", "verus-tools-v1-", "verus-cargo-v1-", "deploy-hexclave-nm-",
     "gpui-ubo-v2-", "gpui-ubo-win-v2-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-", "series-base-",
     "gpui-smoke-zips-v1-", "sparkle-sdk-v1-", "ios-release-macos-v1-", "mobile-core-macos-v2-",
     "mobile-core-gradle-v3-", "mobile-core-spm-checkouts-v1-", "mobile-core-ardia-ui-v1-",
@@ -427,7 +443,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "linux-tools-v2-main-full-", "linux-tools-v2-arm64-main-full-",
     "engine-linux-x64-v3-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-",
     "linux-appimage-v1-", "apt-v2-ubuntu-24.04-", "windows-cargo-crates-v1-",
-    "update-helper-debs-v1-", "update-verify-Linux-", "core-rs-rustup-v1-macOS-", "node-cache-",
+    "update-helper-debs-v1-", "update-verify-Linux-", "core-rs-rustup-v1-macOS-", "verus-tools-v1-", "verus-cargo-v1-", "node-cache-",
   ];
   for (const prefix of mainOnlyPrefixes) {
     assert.ok(options.mainOnly.includes(prefix), `${prefix} is under --main-only`);

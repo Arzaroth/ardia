@@ -14,7 +14,7 @@ import {
   validateDesktopStubs,
 } from "./desktop-stubs.mjs";
 
-import { closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
+import { checkTrackedIssues, closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
 
 import {
   ALLOWED_DESKTOP_ONLY_REASONS,
@@ -221,6 +221,72 @@ test("an issue the pull request closes counts as closed, even when it leaves the
   const answering = (pullRequest) => ({ repository: "o/n", token: "t", request: async () => ({ status: 200, json: async () => ({ data: { repository: { pullRequest } } }) }) });
   assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1, repository: { nameWithOwner: "O/n" } }, { number: 4, repository: { nameWithOwner: "o/other" } }] } })), [1]);
   await assert.rejects(issuesClosedBy(7, answering(null)), /didn't find pull request #7/);
+});
+
+test("parity-open-issues skips issue-state queries on untouched tables when closed issues don't intersect, and batches when tables change", async () => {
+  const refs = new Map([[10, ["a.json x"]], [20, ["b.json y"]], [30, ["c.json z"]]]);
+  const queries = [];
+  const makeRequest = (closing, states) => async (_url, init) => {
+    const body = JSON.parse(init.body);
+    queries.push(body.query);
+    const repository = {};
+    if (body.query.includes("pullRequest(")) {
+      repository.pullRequest = {
+        closingIssuesReferences: { nodes: closing.map((number) => ({ number, repository: { nameWithOwner: "o/n" } })) },
+      };
+    }
+    for (const [, num] of body.query.matchAll(/i(\d+): issue\(number: \1\)/g)) {
+      const state = states.get(Number(num));
+      repository[`i${num}`] = state ? { state } : null;
+    }
+    return { status: 200, json: async () => ({ data: { repository } }) };
+  };
+
+  queries.length = 0;
+  const untouchedNonIntersecting = await checkTrackedIssues({
+    refs,
+    pullRequest: 99,
+    tablesChanged: false,
+    repository: "o/n",
+    token: "t",
+    request: makeRequest([999], new Map()),
+  });
+  assert.deepEqual(untouchedNonIntersecting, []);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /pullRequest\(number: 99\)/);
+  assert.doesNotMatch(queries[0], /issue\(number:/);
+
+  queries.length = 0;
+  const untouchedIntersecting = await checkTrackedIssues({
+    refs,
+    pullRequest: 99,
+    tablesChanged: false,
+    repository: "o/n",
+    token: "t",
+    request: makeRequest([20, 999], new Map([[20, "OPEN"]])),
+  });
+  assert.equal(untouchedIntersecting.length, 1);
+  assert.match(untouchedIntersecting[0], /^#20 is closed, or this pull request closes it/);
+  assert.equal(queries.length, 2);
+  assert.doesNotMatch(queries[0], /issue\(number:/);
+  assert.match(queries[1], /i20: issue\(number: 20\)/);
+  assert.doesNotMatch(queries[1], /i10:|i30:/);
+
+  queries.length = 0;
+  const changed = await checkTrackedIssues({
+    refs,
+    pullRequest: 99,
+    tablesChanged: true,
+    repository: "o/n",
+    token: "t",
+    request: makeRequest([10], new Map([[10, "OPEN"], [20, "CLOSED"], [30, "OPEN"]])),
+  });
+  assert.deepEqual(changed.map((e) => e.split(" ")[0]), ["#10", "#20"]);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /pullRequest\(number: 99\)/);
+  assert.match(queries[0], /i10: issue\(number: 10\)/);
+  assert.match(queries[0], /i20: issue\(number: 20\)/);
+  assert.match(queries[0], /i30: issue\(number: 30\)/);
 });
 
 test("extractors parse settings, commands, mobile actions, and Cargo.toml dependencies", () => {
