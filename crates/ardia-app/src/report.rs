@@ -1648,9 +1648,7 @@ mod tests {
         hub.recording_tick(1.0);
         assert!(backend.stops.lock().is_empty());
         store
-            .dispatch(Action::CloseWindow {
-                window: other.clone(),
-            })
+            .dispatch(Action::CloseWindow { window: other })
             .expect("close");
         hub.recording_tick(2.0);
         assert!(backend.stops.lock().is_empty(), "another window closed");
