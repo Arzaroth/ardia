@@ -410,13 +410,21 @@ mod tests {
         state: &ardia_state::BrowserState,
         event: &KeyEvent,
     ) -> Option<String> {
-        ardia_ui::keybindings::page_command_for_keys_on(
-            platform,
-            state,
-            &keystrokes(event),
-            false,
-            ardia_ui::keybindings::PageKeyReach::Unhandled,
-        )
+        use ardia_state::shortcuts::Platform;
+        use ardia_ui::keybindings::PageKeyReach;
+        let ask = |reach| {
+            ardia_ui::keybindings::page_command_for_keys_on(
+                platform,
+                state,
+                &keystrokes(event),
+                false,
+                reach,
+            )
+        };
+        let reserved = (platform == Platform::Linux)
+            .then(|| ask(PageKeyReach::Reserved))
+            .flatten();
+        reserved.or_else(|| ask(PageKeyReach::Unhandled))
     }
 
     #[test]

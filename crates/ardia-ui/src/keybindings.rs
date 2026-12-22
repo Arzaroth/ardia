@@ -793,6 +793,9 @@ pub fn page_command_for_keys_on(
     if keys.is_empty() {
         return None;
     }
+    let sources = default_sources(platform, &state.profile_order);
+    let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));
+    let keys = without_owned_latin_fallback(platform, &sources, &map, keys, little_ardia);
     if !little_ardia
         && keys
             .iter()
@@ -800,9 +803,33 @@ pub fn page_command_for_keys_on(
     {
         return Some(SAFE_MODE_COMMAND.to_owned());
     }
-    let sources = default_sources(platform, &state.profile_order);
-    let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));
     page_command_on(platform, &sources, &map, keys, little_ardia, reach)
+}
+
+fn without_owned_latin_fallback<'a>(
+    platform: Platform,
+    sources: &[ShortcutSource],
+    map: &ShortcutMap,
+    keys: &'a [String],
+    little_ardia: bool,
+) -> &'a [String] {
+    let Some((latin, typed)) = keys.split_last() else {
+        return keys;
+    };
+    if !latin.is_ascii() || typed.iter().all(|keys| keys.is_ascii()) {
+        return keys;
+    }
+    let pressed = with_shifted_symbols(typed, map.layer());
+    let owned = sources
+        .iter()
+        .filter(|source| bound_in_window(platform, &source.id, little_ardia))
+        .flat_map(|source| map.bindings(&source.id))
+        .any(|shortcut| {
+            keystrokes_on(platform, shortcut, map.layer())
+                .iter()
+                .any(|keys| pressed.contains(keys))
+        });
+    if owned { typed } else { keys }
 }
 
 fn bound_in_window(platform: Platform, id: &str, little_ardia: bool) -> bool {
@@ -1058,6 +1085,74 @@ mod tests {
                 command(keys, PageKeyReach::Unhandled),
                 None,
                 "{keys} stays with the platform"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_bound_as_typed_never_runs_its_latin_fallback() {
+        let mut state = BrowserState::default();
+        let command = |state: &BrowserState, platform, keys: &[&str], reach| {
+            let keys: Vec<String> = keys.iter().map(|keys| (*keys).to_owned()).collect();
+            page_command_for_keys_on(platform, state, &keys, false, reach)
+        };
+        let cyrillic_t = ["ctrl-е", "ctrl-t"];
+        let cyrillic_safe_mode = ["ctrl-alt-shift-к", "ctrl-alt-shift-r"];
+        for platform in [Platform::Linux, Platform::Windows] {
+            for reach in [PageKeyReach::Reserved, PageKeyReach::Unhandled] {
+                for (keys, id) in [
+                    (cyrillic_t, "newTab"),
+                    (cyrillic_safe_mode, SAFE_MODE_COMMAND),
+                ] {
+                    assert_eq!(
+                        command(&state, platform, &keys, reach).as_deref(),
+                        Some(id),
+                        "{keys:?} is unbound as typed on {platform:?} ({reach:?})"
+                    );
+                }
+            }
+        }
+        let shortcuts = &mut std::sync::Arc::make_mut(&mut state.settings).shortcuts;
+        for (id, stored) in [
+            ("downloads", vec!["е", "command"]),
+            ("showHistory", vec!["к", "command", "option", "shift"]),
+            ("closeTab", vec!["ц", "command", "shift"]),
+        ] {
+            shortcuts.insert(
+                id.to_owned(),
+                stored.into_iter().map(str::to_owned).collect(),
+            );
+        }
+        for platform in [Platform::Linux, Platform::Windows] {
+            for (keys, id) in [
+                (cyrillic_t, "downloads"),
+                (cyrillic_safe_mode, "showHistory"),
+            ] {
+                assert_eq!(
+                    command(&state, platform, &keys, PageKeyReach::Reserved),
+                    None,
+                    "the page gets {keys:?} first on {platform:?}"
+                );
+                assert_eq!(
+                    command(&state, platform, &keys, PageKeyReach::Unhandled).as_deref(),
+                    Some(id)
+                );
+            }
+            assert_eq!(
+                command(
+                    &state,
+                    platform,
+                    &["ctrl-shift-ц", "ctrl-shift-w"],
+                    PageKeyReach::Reserved
+                )
+                .as_deref(),
+                Some("closeTab"),
+                "a reserved command keeps its typed key on {platform:?}"
+            );
+            assert_eq!(
+                command(&state, platform, &["ctrl-t"], PageKeyReach::Reserved).as_deref(),
+                Some("newTab"),
+                "a Latin layout still reaches its own shortcut on {platform:?}"
             );
         }
     }
