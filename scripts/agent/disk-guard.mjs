@@ -78,8 +78,8 @@ export async function guardCommand({ command, volume, floorBytes = 0, cleanup = 
       if (parent() !== owner) reason ??= "orphaned";
       else if (low()) reason ??= "low-disk";
     }
-    if (ownGroup || !ended) await stop();
     if (reason === "low-disk" && ended?.status === 0) reason = null;
+    if (ownGroup || !ended) await stop();
     if (!reason) return { status: ended.status, reason: null, error: ended.error };
     if (reason !== "low-disk") removeFolders();
     return reason === "low-disk" ? { status: LOW_DISK_STATUS, reason, started: true } : { status: 143, reason };

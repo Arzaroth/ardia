@@ -553,18 +553,26 @@ test("cargo slots: a build below the disk floor isn't started, and the message s
   assert.equal(at("some").status, 64);
 });
 
-test("cargo slots: a guarded build dies with its caller, whether one process or the whole group is killed", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  for (const [how, kill] of [["the locked call", (pid) => process.kill(pid, "SIGTERM")], ["the whole group", (pid) => process.kill(-pid, "SIGKILL")]]) {
+test("cargo slots: a build ends with its caller, whether the public pid alone or the whole group is signalled", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const cases = [
+    ["TERM to the public pid", "1", (pid) => process.kill(pid, "SIGTERM"), 143],
+    ["INT to the public pid", "1", (pid) => process.kill(pid, "SIGINT"), 130],
+    ["TERM to the public pid with no disk floor", "0", (pid) => process.kill(pid, "SIGTERM"), 143],
+    ["KILL to the whole group", "1", (pid) => process.kill(-pid, "SIGKILL"), null],
+  ];
+  await Promise.all(cases.map(async ([how, floor, kill, status]) => {
     const { root, env } = lockRoot(t);
     const pidFile = join(root, "build.pid");
-    const caller = spawn(locked, ["cargo", "--", "bash", "-c", 'echo $$ >"$0"; while :; do sleep 0.2; done', pidFile], { env: { ...cargoEnv(env), AC_CARGO_FLOOR_GB: "1" }, stdio: "ignore", detached: true });
+    const caller = spawn(locked, ["cargo", "--", "bash", "-c", 'echo $$ >"$0"; while :; do sleep 0.2; done', pidFile], { env: { ...cargoEnv(env), AC_CARGO_FLOOR_GB: floor }, stdio: "ignore", detached: true });
+    const ended = new Promise((done) => caller.on("exit", (code) => done(code)));
     t.after(() => signalGroup(caller.pid, "SIGKILL"));
-    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim(), 10_000, "the build to start");
+    const holderFile = join(root, "ac-cargo-build-1.holder");
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() && existsSync(holderFile) && /^keeper/m.test(readFileSync(holderFile, "utf8")), 15_000, "the build to start");
     const build = readFileSync(pidFile, "utf8").trim();
-    const holder = readFileSync(join(root, "ac-cargo-build-1.holder"), "utf8");
-    assert.match(holder, /: bash -c echo/, "the holder names the build, not the guard");
-    const inner = Number(/^keeper \d+ (\d+)/m.exec(holder)[1]);
-    kill(how === "the whole group" ? caller.pid : inner);
-    await until(() => !/^[^Z]/.test(spawnSync("ps", ["-o", "stat=", "-p", build], { encoding: "utf8" }).stdout.trim()), 15_000, `the build to die with ${how}`);
-  }
+    assert.match(readFileSync(holderFile, "utf8"), /: bash -c echo/, "the holder names the build, not the guard");
+    kill(caller.pid);
+    assert.equal(await ended, status, how);
+    await until(() => !/^[^Z]/.test(spawnSync("ps", ["-o", "stat=", "-p", build], { encoding: "utf8" }).stdout.trim()), 15_000, `the build to end after ${how}`);
+    if (status !== null) assert.equal(existsSync(holderFile), false, `the slot is free when the call returns after ${how}`);
+  }));
 });

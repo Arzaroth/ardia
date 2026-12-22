@@ -142,3 +142,16 @@ test("a build without a group of its own leaves the servers it started running w
   assert.equal(process.kill(server, 0), true);
   process.kill(server, "SIGKILL");
 });
+
+test("a command that answers the stop with exit 0 still counts as stopped; only one already done keeps its 0", { skip }, async () => {
+  for (const ownGroup of [true, false]) {
+    const ready = join(root, `polite-${ownGroup}`);
+    const command = ["bash", "-c", 'trap "exit 0" TERM; : >"$0"; while :; do sleep 0.05; done', ready];
+    const stopped = await guardCommand({ ...base, command, floorBytes: 20, freeBytes: () => (existsSync(ready) ? 19 : 20), ownGroup });
+    assert.deepEqual(stopped, { status: LOW_DISK_STATUS, reason: "low-disk", started: true }, `ownGroup ${ownGroup}`);
+
+    let reads = 0;
+    const done = await guardCommand({ ...base, command: ["true"], floorBytes: 20, intervalMs: 5_000, freeBytes: () => (reads++ === 0 ? 20 : 19), ownGroup });
+    assert.deepEqual([done.status, done.reason, reads], [0, null, 2], "it had finished before the disk was read again");
+  }
+});
