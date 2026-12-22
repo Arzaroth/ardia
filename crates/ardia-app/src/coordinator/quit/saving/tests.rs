@@ -214,13 +214,21 @@ fn a_system_quit_never_waits_for_a_file_outside_its_own_folder() {
 fn a_system_quit_still_waits_for_a_file_in_its_own_folder() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, mock, let_it_save) = system_quit_while_a_file_is_refused(true);
-    let answered = answers(&mock);
+    let answered = answers_while_the_save_is_refused(&app, &mock);
     let_it_save();
     assert_eq!(
         answered, 0,
         "the quit was answered before its file was saved"
     );
     pump_until_answered(&app, &mock);
+}
+
+fn answers_while_the_save_is_refused(app: &AppCoordinator, mock: &MockBrowserEngine) -> usize {
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(1));
+        app.pump();
+    }
+    answers(mock)
 }
 
 fn pump_until_answered(app: &AppCoordinator, mock: &MockBrowserEngine) {
@@ -265,7 +273,7 @@ fn an_approval_still_waiting_to_be_saved_is_on_disk_before_a_system_quit_is_answ
     app.approve_rule(&key);
     mock.emit(terminate_requested(None));
     app.pump();
-    let answered = answers(&mock);
+    let answered = answers_while_the_save_is_refused(&app, &mock);
     drop(refused);
     assert!(ardia_fs::durable::flush_path(&approvals, GIVE_UP));
     assert_eq!(
