@@ -373,7 +373,7 @@ bool RunsDownload(content::WebContents* contents) {
 ardiacore::LinuxTabKeptAwake KeptAwake(content::WebContents* contents) {
   if (!contents || contents->WasDiscarded()) return {};
   const content::NavigationEntry* entry = contents->GetController().GetLastCommittedEntry();
-  return {.posted_document = entry && entry->GetHasPostData(), .before_unload = contents->NeedToFireBeforeUnload(), .download = RunsDownload(contents)};
+  return {.posted_document = entry && entry->GetHasPostData(), .before_unload = contents->NeedToFireBeforeUnload(), .download = RunsDownload(contents), .cli_session = ardia::HasOwnVisibleCapture(contents)};
 }
 
 constexpr size_t kDocumentLimit = desktop_policy::kDocumentLimit;
@@ -9142,10 +9142,10 @@ void StartLinuxHost() {
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
-  ardia::InstallCliNetworkRing();
-  if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
+  ardia::InstallCliNetworkRing();
+  if (ardiacore::StartLinuxAppHost()) return;
   ardia::desktop::Platform().InstallLocationProvider();
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {

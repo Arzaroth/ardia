@@ -131,8 +131,9 @@ void UnavailableWithoutChrome() {
 
 void HardKeepsRefuseEvenWhenChromeWouldSleep() {
   World w;
-  assert(Codes(SleepLinuxTabIfHidden(&w.contents, 60, {.posted_document = true, .before_unload = true, .download = true})) == (std::vector<int>{100, 101, 102}));
+  assert(Codes(SleepLinuxTabIfHidden(&w.contents, 60, {.posted_document = true, .before_unload = true, .download = true, .cli_session = true})) == (std::vector<int>{100, 101, 102, 103}));
   assert(Codes(SleepLinuxTabIfUnused(&w.contents, 60, {.download = true})) == (std::vector<int>{102}));
+  assert(Codes(SleepLinuxTabIfUnused(&w.contents, 60, {.cli_session = true})) == (std::vector<int>{103}));
   assert(w.discarding.discarded.empty());
 }
 

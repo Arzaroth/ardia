@@ -20,6 +20,9 @@ std::vector<int> LinuxKeptAwakeCodes(const LinuxTabKeptAwake& kept_awake) {
   if (kept_awake.download) {
     codes.push_back(kLinuxKeptByDownload);
   }
+  if (kept_awake.cli_session) {
+    codes.push_back(kLinuxKeptByCliSession);
+  }
   return codes;
 }
 

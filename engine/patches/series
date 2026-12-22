@@ -197,6 +197,7 @@ chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
 chromium chromium-regexp-interpreter-fallback.patch
+chromium chromium-viz-keep-undrawn-frames.patch
 
 layer engine/chromium
 layer engine/ardiacore mac
