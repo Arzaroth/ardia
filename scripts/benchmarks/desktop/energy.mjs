@@ -44,7 +44,7 @@ import { parseArgs } from "node:util";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
 import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
-import { onCancel, stopApps } from "./rival-stop.mjs";
+import { onCancel, runCancellable, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -385,6 +385,7 @@ class PrefsGuard {
 
 const live = new Set();
 let lockHeld = false;
+let lockTaking = false;
 
 class Instance {
   constructor(name, dir, mode) {
@@ -447,14 +448,19 @@ class Instance {
     if (this.b.guardPrefs) this.prefs = new PrefsGuard(this.info.id).save();
     const argv = ["-g", "-n", ...Object.entries(this.env()).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", this.app, "--args", ...this.args()];
     this.t0 = Date.now();
-    execFileSync("open", argv);
-    for (let i = 0; i < 400 && !this.pid; i++) {
-      const r = spawnSync("pgrep", ["-f", exeRe(this.info.exe)], { encoding: "utf8" });
-      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
-      else await sleep(25);
+    live.add(this);
+    this.launching = true;
+    try {
+      execFileSync("open", argv);
+      for (let i = 0; i < 400 && !this.pid; i++) {
+        const r = spawnSync("pgrep", ["-f", exeRe(this.info.exe)], { encoding: "utf8" });
+        if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
+        else await sleep(25);
+      }
+    } finally {
+      this.launching = false;
     }
     if (!this.pid) throw new Error(`${this.name} didn't start`);
-    live.add(this);
     for (const end = Date.now() + 60_000; Date.now() < end; await sleep(100)) {
       if (!this.alive()) throw new Error(`${this.name} died at launch`);
       if (await this.cdp.browser().catch(() => null)) return this;
@@ -465,7 +471,13 @@ class Instance {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(Math.min(2000, Math.max(0, end - Date.now())))) this.watched();
   }
   async quit() {
-    const pids = () => this.ownPids().map((p) => p.pid);
+    const pids = () => {
+      try {
+        return this.ownPids().map((p) => p.pid);
+      } catch {
+        return this.pid && this.alive() ? [this.pid] : [];
+      }
+    };
     let left = pids();
     if (left.length) {
       await this.cdp.call("Browser.close").catch(() => null);
@@ -792,14 +804,20 @@ function plan(names) {
   return items;
 }
 
-function takeLock() {
-  const r = spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--take", "energy", "--ttl", "30", "--wait", "590"], { encoding: "utf8" });
-  lockHeld = r.status === 0;
+const lockOwner = `energy-${process.pid}`;
+async function takeLock() {
+  lockTaking = true;
+  try {
+    const r = await runCancellable(join(repoRoot, "scripts/agent/locked"), ["perflab", "--take", lockOwner, "--ttl", "30", "--wait", "590"]);
+    lockHeld = r.status === 0;
+  } finally {
+    lockTaking = false;
+  }
   return lockHeld;
 }
 function releaseLock() {
   lockHeld = false;
-  spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--release", "energy"], { encoding: "utf8" });
+  spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--release", lockOwner, "--wait", "5"], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
 }
 
 async function run(names) {
@@ -828,7 +846,7 @@ async function run(names) {
         if (lockHeld) releaseLock();
         log(`yielding the lab to ${opt["yield-to"].join(", ")}`);
       }
-    while (!takeLock()) {
+    while (!(await takeLock())) {
       if (Date.now() + estimate[item.launch] > deadline) return 75;
       log("perflab is busy; waiting");
     }
@@ -913,7 +931,7 @@ onCancel(() => {
       app.prefs?.restore();
     } catch {}
   } finally {
-    if (lockHeld) releaseLock();
+    if (lockHeld || lockTaking) releaseLock();
   }
 });
 const command = positionals[0];

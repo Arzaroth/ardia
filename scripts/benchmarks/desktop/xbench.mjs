@@ -89,7 +89,7 @@ import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
 import { isGpuiApp } from "./gpui-driver.mjs";
 import { chromiumSwitches, gpuiSwitchArgs } from "./scroll-frames-arm.mjs";
-import { onCancel, stopApps } from "./rival-stop.mjs";
+import { onCancel, runCancellable, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -441,6 +441,7 @@ class Aborted extends Error {}
 class Fatal extends Error {}
 const live = new Set();
 let lockHeld = false;
+let lockTaking = false;
 
 class Instance {
   constructor(name, dir) {
@@ -537,15 +538,20 @@ class Instance {
     const argv = ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", this.app, ...(url ? [url] : []), "--args", ...this.args(env)];
     this.front = probe("state").front;
     this.t0 = Date.now();
-    execFileSync("open", argv);
     const main = `^${this.info.exe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`;
-    for (let i = 0; i < 1000 && !this.pid; i++) {
-      const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
-      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
-      else await sleep(5);
+    live.add(this);
+    this.launching = true;
+    try {
+      execFileSync("open", argv);
+      for (let i = 0; i < 1000 && !this.pid; i++) {
+        const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
+        if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
+        else await sleep(5);
+      }
+    } finally {
+      this.launching = false;
     }
     if (!this.pid) throw new Error(`${this.name} didn't start`);
-    live.add(this);
     this.window = new Promise((done) => {
       const p = spawn(acperfBin(), ["waitwindow", String(this.pid), "60"], { stdio: ["ignore", "pipe", "ignore"] });
       let said = "";
@@ -577,7 +583,13 @@ class Instance {
     return now !== this.front && this.ownPids().some((p) => p.pid === now) ? now : 0;
   }
   async quit() {
-    const pids = () => this.ownPids().map((p) => p.pid);
+    const pids = () => {
+      try {
+        return this.ownPids().map((p) => p.pid);
+      } catch {
+        return this.pid && this.alive() ? [this.pid] : [];
+      }
+    };
     let left = pids();
     if (left.length) {
       await this.cdp.call("Browser.close").catch(() => null);
@@ -947,14 +959,19 @@ function plan(names) {
 const ESTIMATE_MS = { link: 25_000, restore: 25_000, session: opt.fast ? 120_000 + +opt.idle * 1000 : 5 * 60_000 + 4 * +opt.idle * 1000 };
 
 const lockOwner = `xbench-${process.pid}`;
-function takeLock() {
-  const r = spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--take", lockOwner, "--ttl", "30", "--wait", "120"], { encoding: "utf8" });
-  lockHeld = r.status === 0;
+async function takeLock() {
+  lockTaking = true;
+  try {
+    const r = await runCancellable(join(repoRoot, "scripts/agent/locked"), ["perflab", "--take", lockOwner, "--ttl", "30", "--wait", "120"]);
+    lockHeld = r.status === 0;
+  } finally {
+    lockTaking = false;
+  }
   return lockHeld;
 }
 const releaseLock = () => {
   lockHeld = false;
-  return spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--release", lockOwner], { encoding: "utf8" });
+  return spawnSync(join(repoRoot, "scripts/agent/locked"), ["perflab", "--release", lockOwner, "--wait", "5"], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
 };
 
 async function run(names) {
@@ -989,7 +1006,7 @@ async function run(names) {
       let waited = true;
       for (;;) {
         if (!(waited = await gate.wait(deadline - ESTIMATE_MS[item.kind]))) break;
-        if (!(locked = takeLock())) {
+        if (!(locked = await takeLock())) {
           log("perflab is busy; waiting");
           await sleep(30_000);
           continue;
@@ -1324,7 +1341,7 @@ onCancel(() => {
     } catch {}
   } finally {
     gate.stop();
-    if (lockHeld) releaseLock();
+    if (lockHeld || lockTaking) releaseLock();
   }
 });
 if (command === "report") {
