@@ -15,15 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifdef __APPLE__
-#include <dispatch/dispatch.h>
-#include <mach/mach.h>
-#include <servers/bootstrap.h>
-#else
 #include <linux/futex.h>
 #include <semaphore.h>
 #include <sys/syscall.h>
-#endif
 
 #define NAMED __attribute__((noinline))
 
@@ -89,19 +83,6 @@ NAMED void wait_for_a_socket(void) {
   close(pair[1]);
 }
 
-#ifdef __APPLE__
-NAMED void wait_for_a_semaphore(void) {
-  dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-  dispatch_semaphore_signal(semaphore);
-  dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-  dispatch_release(semaphore);
-}
-
-NAMED void wait_for_a_message(void) {
-  mach_port_t port = MACH_PORT_NULL;
-  bootstrap_look_up(bootstrap_port, "dev.ardia.tripwire.nobody", &port);
-}
-#else
 NAMED void wait_for_a_lock(void) {
   uint32_t value = 0;
   struct timespec limit = {.tv_nsec = 1000};
@@ -114,7 +95,6 @@ NAMED void wait_for_a_semaphore(void) {
   sem_wait(&semaphore);
   sem_destroy(&semaphore);
 }
-#endif
 
 NAMED void wait_for_a_program(void) {
   pid_t child = fork();
@@ -158,11 +138,7 @@ int main(int count, char **arguments) {
   uint64_t after_worker = mark();
   wait_for_a_condition();
   wait_for_a_socket();
-#ifdef __APPLE__
-  wait_for_a_message();
-#else
   wait_for_a_lock();
-#endif
   wait_for_a_program();
   usleep(20000);
   wait_for_a_semaphore();

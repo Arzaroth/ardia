@@ -1,13 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const MAGIC = 0x3330455249575254n;
 const HEADER_BYTES = 312;
 const UNKNOWN_MODULE = 0xffff;
-export const RECORDER = process.platform === "darwin" ? "libtripwire.dylib" : "libtripwire.so";
+export const RECORDER = "libtripwire.so";
 
 export const KINDS = [
   "none",
@@ -199,18 +197,6 @@ export function nearestSymbols(listing, offsets) {
   return names;
 }
 
-function sharedCacheNames(path, offsets) {
-  const work = mkdtempSync(join(tmpdir(), "ardia-names-"));
-  try {
-    const tool = join(work, "names");
-    run("cc", ["-O1", "-o", tool, fileURLToPath(new URL("../tripwire/macos_names.c", import.meta.url))]);
-    const names = run(tool, [], offsets.map((offset) => `${offset.toString(16)} ${path}\n`).join("")).split("\n");
-    return new Map(offsets.map((offset, index) => [offset, names[index] ? `_${names[index]}` : ""]));
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-}
-
 export const plainName = (name) => name.replace(/::h[0-9a-f]{16}$/, "").replace(/\[[0-9a-f]{12,16}\]/g, "");
 
 const OURS = /\/(ardia|chrome|libardia_app[^/]*)$/;
@@ -221,7 +207,6 @@ export class Namer {
     this.tools = tools;
     this.known = new Map();
     this.withoutSymbols = new Map();
-    this.underscored = process.platform === "darwin";
   }
 
   learn(modules, entries) {
@@ -239,12 +224,11 @@ export class Namer {
       const known = this.known.get(key) ?? new Map();
       this.known.set(key, known);
       const missing = [...offsets].filter((offset) => !known.has(offset));
-      if (!missing.length || module.path === "/usr/lib/dyld") continue;
+      if (!missing.length) continue;
       const file = symbolFile(module, this.symbols);
-      const cached = !file && this.underscored && module.path.startsWith("/");
-      if (!file && !cached) continue;
-      let found = cached ? sharedCacheNames(module.path, missing) : nearestSymbols(run(this.tools.nm, ["-n", "--defined-only", file]), missing);
-      const stripped = file && [...found.values()].every((name) => !name);
+      if (!file) continue;
+      let found = nearestSymbols(run(this.tools.nm, ["-n", "--defined-only", file]), missing);
+      const stripped = [...found.values()].every((name) => !name);
       if (stripped && OURS.test(module.path)) {
         this.withoutSymbols.set(module.path.split("/").pop(), module.buildId);
         continue;
@@ -261,8 +245,7 @@ export class Namer {
     if (module === UNKNOWN_MODULE) return "?";
     const { path, buildId } = modules[module];
     const name = this.known.get(buildId || path)?.get(offset - 1);
-    if (name) return this.underscored ? name.replace(/^_/, "") : name;
-    return `${path.split("/").pop()}+0x${offset.toString(16)}`;
+    return name || `${path.split("/").pop()}+0x${offset.toString(16)}`;
   }
 }
 

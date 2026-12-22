@@ -134,8 +134,7 @@ test("the recorder goes before anything already preloaded", () => {
   assert.equal(env.ARDIA_TRIPWIRE_PROGRAM, "ardia");
   assert.equal(env.ARDIA_TRIPWIRE_THREADS, "all");
   assert.equal(recorderEnv("/r.so", "/out", {}, {}, "linux").LD_PRELOAD, "/r.so");
-  assert.equal(recorderEnv("/r.dylib", "/out", {}, {}, "darwin").DYLD_INSERT_LIBRARIES, "/r.dylib");
-  assert.throws(() => recorderEnv("/r", "/out", {}, {}, "win32"), /no recorder for win32/);
+  assert.throws(() => recorderEnv("/r", "/out", {}, {}, "darwin"), /no recorder for darwin/);
 });
 
 test("the selftest fails when nothing was seen", () => {
@@ -151,17 +150,11 @@ test("options are checked", () => {
 });
 
 test("each wait counts for exactly one service", () => {
-  const frame = (module, name = "") => ({ module, name });
   const cases = [
     [{ kind: "file", target: "/home/a/dbus/file" }, "disk"],
     [{ kind: "file", target: "/proc/self/maps" }, "kernel"],
     [{ kind: "poll", target: "socket:/run/user/1000/bus" }, "desktop bus"],
     [{ kind: "poll", target: "socket:@/tmp/.X11-unix/X99" }, "display server"],
-    [{ kind: "message", target: "message:29212", stack: [frame("libsystem_kernel.dylib"), frame("SkyLight")] }, "window server"],
-    [{ kind: "message", target: "message:1", stack: [frame("CoreFoundation", "_CFPasteboardCopyData"), frame("SkyLight")] }, "clipboard"],
-    [{ kind: "message", target: "message:CoreFoundation:receive", stack: [frame("CoreFoundation")] }, "other"],
-    [{ kind: "message", target: "message:libxpc.dylib:1", stack: [frame("libsystem_kernel.dylib"), frame("libxpc.dylib"), frame("LaunchServices")] }, "installed apps"],
-    [{ kind: "message", target: "message:HIToolbox:1", stack: [frame("libsystem_kernel.dylib"), frame("HIToolbox"), frame("SkyLight")] }, "other"],
     [{ kind: "join" }, "own thread"],
   ];
   for (const [wait, service] of cases) assert.equal(serviceOf(wait), service, JSON.stringify(wait));

@@ -40,7 +40,6 @@ export class UsageError extends Error {}
 
 const systems = {
   linux: { file: "linux.c", flags: ["-shared", "-Wno-nonnull-compare", "-static-libgcc"], libraries: ["-ldl"], preload: "LD_PRELOAD" },
-  darwin: { file: "macos.c", flags: ["-dynamiclib"], libraries: [], preload: "DYLD_INSERT_LIBRARIES" },
 };
 
 function thisSystem(platform = process.platform) {
@@ -66,7 +65,7 @@ export function recorderEnv(library, folder, { program, allThreads = false } = {
   return env;
 }
 
-export function selftestProblems(waits, [before, afterWorker, end], platform = process.platform) {
+export function selftestProblems(waits, [before, afterWorker, end]) {
   const problems = [];
   const expect = (kind, call, site, target = "") => {
     const found = waits.find((wait) => wait.kind === kind && wait.call === call && wait.target.includes(target) && wait.stack.some(({ name }) => name === site));
@@ -80,17 +79,14 @@ export function selftestProblems(waits, [before, afterWorker, end], platform = p
   expect("flush", "fsync", "wait_for_a_file", "probe");
   expect("condition", "pthread_cond_wait", "wait_for_a_condition");
   expect("join", "pthread_join", "wait_for_a_condition");
-  expect("socket", platform === "linux" ? "recv" : "recvfrom", "wait_for_a_socket", "socket:pair");
+  expect("socket", "recv", "wait_for_a_socket", "socket:pair");
   expect("poll", "poll", "wait_for_a_socket", "socket:pair");
-  if (platform === "linux") expect("condition", "futex", "wait_for_a_lock", "with a limit");
+  expect("condition", "futex", "wait_for_a_lock", "with a limit");
   expect("process", "fork", "wait_for_a_program");
   expect("process", "waitpid", "wait_for_a_program");
-  if (platform === "darwin" && !waits.some((wait) => wait.kind === "message" && /^message:libxpc.dylib:\d+$/.test(wait.target) && wait.stack.some(({ name }) => name === "wait_for_a_message"))) problems.push("missed the message in wait_for_a_message, or the library that sent it");
-  expect("semaphore", platform === "linux" ? "sem_wait" : "dispatch_semaphore_wait", "wait_for_a_semaphore");
+  expect("semaphore", "sem_wait", "wait_for_a_semaphore");
   expect("file", "stat", "main", "/no/such/file");
   expect("file", "stat", "look_inside_a_callback", "/no/such/callback");
-  if (platform === "darwin" && !waits.some((wait) => wait.target === "/no/such/callback" && wait.stack[1]?.name.includes("sort"))) problems.push("a system library's frame has no name");
-  if (platform === "darwin" && waits.some((wait) => wait.stack.some(({ module, name }) => module === "dyld" && !name.startsWith("dyld+")))) problems.push("a frame of the system loader has a guessed name");
   const pause = waits.find((wait) => wait.kind === "sleep");
   if (!(pause?.longest >= 20e6 && pause.nanos >= pause.longest)) problems.push("a pause of 20 ms was not timed");
   if (before < 3) problems.push(`three calls came before the first point, but it reads ${before}`);
@@ -99,12 +95,12 @@ export function selftestProblems(waits, [before, afterWorker, end], platform = p
   if (waits.some((wait) => wait.call.startsWith("send"))) problems.push("a send that can't block was recorded");
   const polls = waits.filter((wait) => wait.kind === "poll").reduce((sum, wait) => sum + wait.count, 0);
   if (polls !== 3) problems.push(`three polls can block, but ${polls} were recorded`);
-  if (platform === "linux" && !waits.some((wait) => wait.kind === "poll" && /^socket:pair .* \+more$/.test(wait.target))) problems.push("a socket at the end of a long poll was cut off, or the cut isn't marked");
+  if (!waits.some((wait) => wait.kind === "poll" && /^socket:pair .* \+more$/.test(wait.target))) problems.push("a socket at the end of a long poll was cut off, or the cut isn't marked");
   return problems;
 }
 
-export function orderProblems(table, waits, platform = process.platform) {
-  const sites = ["wait_for_a_file", "wait_for_a_condition", "wait_for_a_socket", platform === "linux" ? "wait_for_a_lock" : "wait_for_a_message", "wait_for_a_program", "wait_for_a_semaphore", "first_site", "second_site", "look_inside_a_callback"];
+export function orderProblems(table, waits) {
+  const sites = ["wait_for_a_file", "wait_for_a_condition", "wait_for_a_socket", "wait_for_a_lock", "wait_for_a_program", "wait_for_a_semaphore", "first_site", "second_site", "look_inside_a_callback"];
   const bySlot = new Map(waits.map((wait) => [wait.slot, wait.stack.map(({ name }) => name)]));
   const seen = table.steps(0, table.mark()).map(({ slot }) => sites.find((site) => bySlot.get(slot)?.includes(site))).filter(Boolean);
   const order = seen.filter((site, index) => site !== seen[index - 1]);
@@ -144,7 +140,7 @@ async function selftest() {
     const compiled = spawnSync("cc", ["-O1", "-g", "-o", program, "selftest.c", ...thisSystem().libraries], { cwd: source, stdio: ["ignore", "inherit", "inherit"] });
     if (compiled.status !== 0) throw new Error("compiling the selftest failed");
     const libraries = ["first_site", "second_site"].map((site) => {
-      const path = join(work, `${site}.${process.platform === "darwin" ? "dylib" : "so"}`);
+      const path = join(work, `${site}.so`);
       const made = spawnSync("cc", ["-O1", "-g", "-fPIC", "-shared", `-DSITE=${site}`, "-o", path, "selftest_library.c"], { cwd: source, stdio: ["ignore", "inherit", "inherit"] });
       if (made.status !== 0) throw new Error("compiling the selftest's library failed");
       return path;
