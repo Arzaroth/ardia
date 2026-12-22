@@ -1,17 +1,23 @@
 import Foundation
 
 nonisolated struct UnseenSound: Equatable {
+  static let answerLimit = Duration.seconds(1)
+
   private var question: UUID?
   private var pagePlays: Bool?
   private var elementPlays: Bool?
-  private(set) var mayPlay = false
+  private var isWaiting = false
+  private var lastAnswer = false
+
+  var mayPlay: Bool { isWaiting || lastAnswer }
 
   mutating func ask() -> UUID? {
-    guard question == nil else { return nil }
+    guard !isWaiting else { return nil }
     let id = UUID()
-    self = UnseenSound()
     question = id
-    mayPlay = true
+    pagePlays = nil
+    elementPlays = nil
+    isWaiting = true
     return id
   }
 
@@ -27,6 +33,12 @@ nonisolated struct UnseenSound: Equatable {
     return settle()
   }
 
+  mutating func stopWaiting(for id: UUID) -> Bool {
+    guard question == id, isWaiting else { return false }
+    isWaiting = false
+    return true
+  }
+
   mutating func forget() {
     self = UnseenSound()
   }
@@ -34,7 +46,7 @@ nonisolated struct UnseenSound: Equatable {
   private mutating func settle() -> Bool {
     guard let pagePlays, let elementPlays else { return false }
     self = UnseenSound()
-    mayPlay = pagePlays && !elementPlays
+    lastAnswer = pagePlays && !elementPlays
     return true
   }
 }

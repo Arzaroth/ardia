@@ -96,10 +96,14 @@ public final class WebTab: NSObject {
   public var isPrivate: Bool { state.isPrivate }
   var isCapturing: Bool { webView.map { $0.cameraCaptureState != .none || $0.microphoneCaptureState != .none } ?? false }
 
+  var use: TabUse {
+    if state.isFloatingVideo || state.media?.state == .playing || state.media?.inPictureInPicture == true || isCapturing { return .inUse }
+    return unseenSound.mayPlay ? .maySound : .idle
+  }
+
   public func makeLive() {
     lastShown = .now
     state.isLive = true
-    unseenSound.forget()
     guard let view = ensureWebView(), restoring == nil else { return }
     guard !startPending(in: view) else { return }
     if recovery.pageShown() == .reload { restartAfterProcessEnded(in: view) }
@@ -774,6 +778,11 @@ public final class WebTab: NSObject {
     }
     webView.requestMediaPlaybackState { [weak self] playback in
       guard let self, self.unseenSound.answer(question, pagePlays: playback == .playing) else { return }
+      session?.mediaChanged(self)
+    }
+    Task { [weak self] in
+      try? await Task.sleep(for: UnseenSound.answerLimit)
+      guard let self, self.unseenSound.stopWaiting(for: question) else { return }
       session?.mediaChanged(self)
     }
   }

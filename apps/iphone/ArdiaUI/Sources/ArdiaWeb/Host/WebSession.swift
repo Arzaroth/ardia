@@ -235,10 +235,7 @@ public final class WebSession {
   }
 
   public func didReceiveMemoryWarning() {
-    let kept = tabIDsInUse
-    for tab in tabs.values where tab.id != liveTabID && !kept.contains(tab.id) && tab.webView != nil {
-      tab.unload()
-    }
+    for id in TabUnloading.underMemoryPressure(oldestFirst: loadedTabs) { tabs[id]?.unload() }
     warming?.cancel()
     warmView = nil
     snapshots.trimMemory(keeping: Set([liveTabID].compactMap(\.self)))
@@ -374,18 +371,16 @@ public final class WebSession {
 
   public var tabIDsInUse: Set<String> {
     _ = mediaRevision
-    return Set(tabs.values.filter {
-      $0.state.isFloatingVideo || $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true || $0.isCapturing
-        || $0.unseenSound.mayPlay
-    }.map(\.id))
+    return Set(tabs.values.filter { $0.use != .idle }.map(\.id))
+  }
+
+  private var loadedTabs: [TabUnloading.Loaded] {
+    tabs.values.filter { $0.webView != nil }.sorted { $0.lastShown < $1.lastShown }
+      .map { ($0.id, $0.id == liveTabID ? .inUse : $0.use) }
   }
 
   private func enforceLoadedLimit() {
-    let kept = tabIDsInUse.union([liveTabID].compactMap(\.self))
-    let loaded = tabs.values.filter { $0.webView != nil && !kept.contains($0.id) }.sorted { $0.lastShown < $1.lastShown }
-    let excess = loaded.count - (Self.loadedLimit - kept.count)
-    guard excess > 0 else { return }
-    for tab in loaded.prefix(excess) { tab.unload() }
+    for id in TabUnloading.overLimit(Self.loadedLimit, oldestFirst: loadedTabs) { tabs[id]?.unload() }
   }
 
   func allowCertificate(_ site: UntrustedSite, isPrivate: Bool) {

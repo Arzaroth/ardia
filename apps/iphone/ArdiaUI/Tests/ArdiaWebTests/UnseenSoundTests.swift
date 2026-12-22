@@ -29,4 +29,34 @@ import Testing
     let current = [sound.answer(new, pagePlays: true), sound.answer(new, elementPlays: false)]
     #expect(current == [false, true] && sound.mayPlay)
   }
+
+  @Test func `a page that never answers keeps its last answer once the wait is over`() throws {
+    for played in [true, false] {
+      var sound = UnseenSound()
+      let asked = sound.ask()
+      let first = try #require(asked)
+      _ = sound.answer(first, pagePlays: played)
+      _ = sound.answer(first, elementPlays: false)
+      let askedAgain = sound.ask()
+      let hung = try #require(askedAgain)
+      #expect(sound.mayPlay)
+      let stopped = sound.stopWaiting(for: hung)
+      #expect(stopped && sound.mayPlay == played)
+      let next = sound.ask()
+      #expect(next != nil)
+    }
+  }
+
+  @Test func `an answer that comes after the wait still counts`() throws {
+    var sound = UnseenSound()
+    let asked = sound.ask()
+    let question = try #require(asked)
+    _ = sound.stopWaiting(for: question)
+    #expect(!sound.mayPlay)
+    _ = sound.answer(question, pagePlays: true)
+    let settled = sound.answer(question, elementPlays: false)
+    #expect(settled && sound.mayPlay)
+    let stoppedLate = sound.stopWaiting(for: question)
+    #expect(!stoppedLate && sound.mayPlay)
+  }
 }
