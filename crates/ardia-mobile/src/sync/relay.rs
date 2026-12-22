@@ -314,6 +314,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::events::CoreEvent;
     use crate::tests::{config, path_text};
     use crate::{CachedSyncView, SyncStart, sync_store_at};
 
@@ -375,6 +376,46 @@ mod tests {
         assert!(seal(material).await.is_err());
         assert!(seal(root).await.is_ok());
         started.session.retire().await.unwrap();
+        core.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_watched_session_tells_the_app_once_per_connection_until_it_stops_watching() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(config(dir.path(), None)).await.unwrap();
+        let store = sync_store_at(path_text(dir.path())).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (closed, gone) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let hello = r#"{"type":"hello"}"#;
+            socket
+                .send(tungstenite::Message::Text(hello.into()))
+                .unwrap();
+            while socket.read().is_ok() {}
+            listener.set_nonblocking(true).unwrap();
+            closed.send(listener.accept().is_err()).unwrap();
+        });
+        let start = SyncStart {
+            device_id: "relay_phone".into(),
+            secret: vec![42; KEY_BYTES],
+            folder_identity: format!("ardia-relay:{origin}"),
+            chain_seen: true,
+        };
+        let session = core
+            .start_relay_sync(start, origin, vec![9; KEY_BYTES], store)
+            .await
+            .unwrap()
+            .session;
+        let events = core.events();
+        session.watch_changes();
+        session.watch_changes();
+        assert_eq!(events.next().await, Some(CoreEvent::SyncChangesWaiting));
+        session.stop_watching();
+        assert!(gone.await.unwrap(), "a second watch opened a connection");
+        session.retire().await.unwrap();
         core.close().await.unwrap();
     }
 

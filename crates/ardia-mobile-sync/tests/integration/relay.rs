@@ -390,6 +390,10 @@ fn a_later_listing_asks_only_for_newer_changes_and_keeps_the_earlier_files() {
     assert_eq!(since, ["0", "7", "9", "0", "9"]);
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "tungstenite fixes the handshake callback's error type"
+)]
 fn live_relay(
     sessions: Vec<Vec<&'static str>>,
 ) -> (
