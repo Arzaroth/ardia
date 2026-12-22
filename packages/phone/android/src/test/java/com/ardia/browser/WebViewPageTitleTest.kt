@@ -26,6 +26,7 @@ class WebViewPageTitleTest {
         val context: Context = RuntimeEnvironment.getApplication()
         val article = "https://e.example/article"
         val untitled = "https://e.example/untitled"
+        val down = "https://down.example/"
         val page = WebViewPage("tab-1", false, DevelopmentWebViewEngine(context), PageSetup.fresh(article, VisitKind.Typed), null)
         val web = TitledWebView(context)
         WebViewPage::class.java.getDeclaredField("webView").apply { isAccessible = true }.set(page, web)
@@ -34,10 +35,10 @@ class WebViewPageTitleTest {
             run()
             seen += name to page.state.value.title
         }
-        fun commit(url: String, title: String) {
+        fun commit(url: String, title: String, isReload: Boolean = false) {
             web.shownUrl = url
             web.shownTitle = title
-            page.historyUpdated(web, url, false)
+            page.historyUpdated(web, url, isReload)
         }
         try {
             page.pageStarted(web, article)
@@ -60,8 +61,14 @@ class WebViewPageTitleTest {
                 page.titleReceived(web, untitled)
                 page.pageFinished(web, untitled)
             }
-            step("load fails") { page.failed(web, "https://down.example/", NetworkFailure.HostNotFound) }
-            step("error page starts") { page.pageStarted(web, "https://down.example/") }
+            step("load fails") { page.failed(web, down, NetworkFailure.HostNotFound) }
+            step("error page starts") { page.pageStarted(web, down) }
+            step("untitled page loads when tried again") {
+                page.startRendererNavigation(web, down, isRedirect = false, hasGesture = false)
+                page.pageStarted(web, down)
+                commit(down, "Webpage not available", isReload = true)
+                page.titleReceived(web, down)
+            }
         } finally {
             page.discard()
         }
@@ -77,6 +84,7 @@ class WebViewPageTitleTest {
             "untitled page finishes" to "",
             "load fails" to "down.example",
             "error page starts" to "down.example",
+            "untitled page loads when tried again" to "",
         )
         assertEquals(expected.joinToString("\n"), seen.joinToString("\n"))
     }

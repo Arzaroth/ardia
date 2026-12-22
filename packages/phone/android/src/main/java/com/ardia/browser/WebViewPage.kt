@@ -1207,7 +1207,7 @@ internal class WebViewPage(
         val now = SystemClock.elapsedRealtime()
         val sinceLastCommit = now - lastCommitAt
         lastCommitAt = now
-        titleReceived(web, web.title)
+        if (!isReload) titleReceived(web, web.title)
         update { it.copy(url = url, canGoBack = web.canGoBack(), canGoForward = web.canGoForward()) }
         if (ErrorPages.takesFromPage(failedUrl)) {
             val committed = url
