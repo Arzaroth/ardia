@@ -31,7 +31,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
-        super::new_tab::dispatch(self, action);
+        super::new_tab::dispatch_from_ui(self, action);
     }
 
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
