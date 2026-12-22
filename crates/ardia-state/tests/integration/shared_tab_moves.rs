@@ -808,11 +808,22 @@ fn moving_a_pane_of_a_pinned_split_brings_its_page() {
 }
 
 #[test]
-fn a_tab_opened_from_a_moved_split_pane_keeps_its_opener_in_its_own_window() {
+fn a_link_group_of_a_moved_split_pane_stays_with_the_pane_left_in_its_window() {
     let (mut w, ids) = pinned_split();
+    w.set_setting("cmdClickCreatesTabGroup", true);
     let page = tab_at(&w, &ids[0], PANES[0]);
     let child = w.open_child(&ids[0], &page, "child.com", true);
+    let group = w
+        .state
+        .group_of(child.as_str())
+        .expect("a group")
+        .id
+        .clone();
     assert_eq!(w.state.tabs[&child].opener_id.as_ref(), Some(&page));
+    assert_eq!(
+        w.state.groups[&group].pinned_opener_id.as_ref(),
+        Some(&page)
+    );
     w.act(Action::MoveTabs {
         tabs: vec![page.clone()],
         window: ids[1].clone(),
@@ -820,7 +831,16 @@ fn a_tab_opened_from_a_moved_split_pane_keeps_its_opener_in_its_own_window() {
     });
     assert_eq!(w.state.tabs[&page].window_id, ids[1]);
     let left = tab_at(&w, &ids[0], PANES[0]);
-    assert_eq!(w.state.tabs[&child].opener_id, Some(left));
+    assert_eq!(w.state.tabs[&child].opener_id.as_ref(), Some(&left));
+    assert_eq!(
+        w.state.groups[&group].pinned_opener_id.as_ref(),
+        Some(&left)
+    );
+    let joined = w.open_child(&ids[0], &left, "joined.com", true);
+    let apart = w.open_child(&ids[1], &page, "apart.com", true);
+    let group_of = |t: &TabId| w.state.group_of(t.as_str()).map(|g| g.id.clone());
+    assert_eq!(group_of(&joined), Some(group.clone()));
+    assert_ne!(group_of(&apart), Some(group));
     check_invariants(&w.state);
 }
 

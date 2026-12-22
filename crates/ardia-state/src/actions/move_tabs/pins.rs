@@ -42,6 +42,9 @@ impl Tx<'_> {
         (a, a_window): (&TabId, &WindowId),
         (b, b_window): (&TabId, &WindowId),
     ) {
+        if a_window == b_window {
+            return;
+        }
         let swapped = |window: &WindowId, id: &Option<TabId>| match id {
             Some(id) if id == a && window == a_window => Some(b.clone()),
             Some(id) if id == b && window == b_window => Some(a.clone()),
@@ -59,6 +62,17 @@ impl Tx<'_> {
             })
             .filter(|(_, opener, back)| opener.is_some() || back.is_some())
             .collect();
+        let gathered: Vec<_> = self
+            .s
+            .groups
+            .values()
+            .filter_map(|g| Some((g.id.clone(), swapped(&g.window_id, &g.pinned_opener_id)?)))
+            .collect();
+        for (id, opener) in gathered {
+            if let Some(g) = self.group_mut(&id) {
+                g.pinned_opener_id = Some(opener);
+            }
+        }
         for (id, opener, back) in children {
             let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
                 e.opener_id = opener.or(e.opener_id.take());
