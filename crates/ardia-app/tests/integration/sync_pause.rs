@@ -962,12 +962,18 @@ mod held_while_loading {
         let refused = answer_to(&app, deletion);
         assert!(matches!(refused, SyncAnswer::Failed(_)), "{refused:?}");
         for _ in 0..10 {
+            if tried(dir.path()) {
+                break;
+            }
             time.pass(&app, 60);
         }
         let held = hold_the_load_while(dir.path(), || {
             app.pump();
         });
+        app.pump();
         assert!(tried(dir.path()));
+        time.pass(&app, 120);
+        pump_until(&app, |_| !dir.path().join(COUNT).exists());
         drop(held);
         app.begin_shutdown();
     }
