@@ -182,6 +182,11 @@ test("every way input reaches a GPUI window runs the frame-stall recovery once i
   const platform = production(read(`${gpui}/platform.rs`));
   const handler = platform.slice(platform.indexOf("impl PlatformInputHandler {"));
   const methods = rustFns(handler.slice(0, handler.indexOf("\n}\n")));
+  const menu = production(read(`${gpui}/platform/app_menu.rs`));
+  assert.match(menu, /on_app_menu_action[\s\S]*?\.dispatch_menu_action\(/, "a menu command never reaches the window as input, so it dispatches through dispatch_menu_action");
+  assert.doesNotMatch(menu, /on_app_menu_action[\s\S]*?\.dispatch_action\(/, "a menu command that dispatches with dispatch_action skips recover_stalled_frames");
+  const app = rustFns(production(read(`${gpui}/app.rs`))).find((fn) => fn.name === "dispatch_menu_action")?.body ?? "";
+  assert.match(app, /\.dispatch_action\([\s\S]*\brecover_stalled_frames\s*\(/, "dispatch_menu_action checks every window for a stalled frame after the command");
   for (const name of ["replace_text_in_range", "replace_and_mark_text_in_range", "unmark_text", "paste"]) {
     const method = methods.find((fn) => fn.name === name);
     assert.ok(method, `PlatformInputHandler::${name}`);
@@ -239,11 +244,40 @@ test("a Windows draw that renders or presents no frame never reports it as shown
   assert.doesNotMatch(withoutComments(read(composition)), /\.map\(\|\(\)\| true\)/, `${composition}: a composed draw passes the base draw's result through`);
 });
 
+test("every app update asks again for a frame a window still owes, so scrolls and pinches wake a window whose request was lost (#12020)", () => {
+  const app = "third_party/gpui/gpui/src/app.rs";
+  const flush = rustFns(withoutComments(read(app))).find((fn) => fn.name === "flush_effects")?.body ?? "";
+  assert.match(
+    flush,
+    /if window\.invalidator\.is_dirty\(\)\s*\|\| window\.needs_present\.get\(\)\s*\|\| !window\.next_frame_callbacks\.borrow\(\)\.is_empty\(\)\s*\{\s*window\.platform_window\.schedule_frame\(\);/,
+    `${app}: flush_effects schedules a frame for every window that is dirty, holds an unshown frame or has next-frame callbacks`,
+  );
+});
+
 test("a Wayland frame sent to a lost device isn't shown, and a recovered device waits for no callback of the lost one (#13871)", () => {
   const window = "third_party/gpui/gpui_linux/src/linux/wayland/window.rs";
   const draw = withoutComments(read(window)).match(/fn draw\(&self, scene: &Scene\) -> bool \{[\s\S]*?\n    \}\n/)?.[0] ?? "";
-  assert.match(draw, /renderer\.recover\(&raw_window\) \{\s*Ok\(\(\)\) => \{\s*self\.0\.frame_callbacks\.borrow_mut\(\)\.forget\(\);/, `${window}: recovering the device forgets the callbacks its lost frames requested`);
+  assert.match(draw, /renderer\.recover\(&raw_window\) \{\s*DeviceRecovery::Recovered => \{\s*self\.0\.frame_callbacks\.borrow_mut\(\)\.forget\(\);/, `${window}: recovering the device forgets the callbacks its lost frames requested`);
   assert.match(draw, /let drew = present_frame\([\s\S]*?\n        \);\s*if renderer\.device_lost\(\) \{\s*state\.redraw_requested = true;\s*self\.0\.frame_loop\.set\(FrameLoop::RescheduleRequested\);\s*return false;\s*\}/, `${window}: a frame the device lost isn't presented, and its retry doesn't wait for the compositor`);
+});
+
+test("a window that gets its graphics device back keeps its own transparency, whatever blending the driver offers (#13872)", () => {
+  const path = "third_party/gpui/gpui_wgpu/src/wgpu_renderer.rs";
+  const fns = rustFns(withoutComments(read(path)));
+  const body = (name) => fns.find((fn) => fn.name === name)?.body ?? "";
+  assert.match(body("try_recover"), /transparent: self\.transparent,/, `${path}: recovery asks the window, not the old device's alpha mode`);
+  assert.match(body("update_transparency"), /self\.transparent = transparent;/, `${path}: update_transparency remembers the choice`);
+  assert.match(body("replace_surface"), /self\.transparent = config\.transparent;/, `${path}: replace_surface remembers the choice`);
+});
+
+test("getting a lost graphics device back never sleeps on the thread that draws (#14177)", () => {
+  for (const path of [...rust("third_party/gpui/gpui_wgpu/src"), ...rust("third_party/gpui/gpui_linux/src")]) {
+    const text = withoutComments(read(path));
+    for (const { name, body } of rustFns(production(text))) {
+      if (!/\b(?:recover|device_lost)\b/.test(name + body)) continue;
+      assert.doesNotMatch(body, /\bthread::sleep\s*\(/, `${path}::${name}: return DeviceRecovery::RetryIn and let a timer try again`);
+    }
+  }
 });
 
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
@@ -867,7 +901,8 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   }
   assert.doesNotMatch(body(metal, "draw"), /restore_queues|setContents/, "direct submits must never expose the previous queue");
   assert.doesNotMatch(body(metal, "set_purgeable_volatile"), /restore_queues/, "idle parking must retain the visible IOSurface");
-  assert.match(body(metal, "set_drawable_size"), /if clear_layers \{\s*self\.chrome_surfaces\.restore_queues\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
+  assert.match(body(metal, "set_drawable_size"), /if clear_layers \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
+  for (const name of ["set_drawable_size", "drop_spares"]) assert.doesNotMatch(body(metal, name), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
   assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
@@ -2755,6 +2790,25 @@ function chromeSymbols(path, code) {
   return names;
 }
 
+test("shared app code calls no engine function that Windows and Linux lack, unless its gap is tracked", () => {
+  const tracked = {
+    capture_frame: "tracked:#12460",
+    copy_capture: "tracked:#12460",
+    pick_native_display_source: "desktop-only:macos-content-sharing-picker",
+  };
+  const defaults = withoutComments(read("crates/ardia-engine/src/lib.rs")).split(/\n    (?=fn \w+)/).slice(1)
+    .filter((declaration) => /EngineError::Unsupported\(/.test(declaration.split(/\n    }\n/)[0]))
+    .map((declaration) => /^fn (\w+)/.exec(declaration)[1]);
+  assert.ok(defaults.length > 5, "cannot read the engine's unsupported defaults");
+  const desktop = files("crates/ardia-engine/src", (path) => path.endsWith(".rs") && !/\/(?:macos|mock)[/.]|\/lib\.rs$/.test(path))
+    .map((path) => withoutComments(read(path))).join("\n");
+  const missing = defaults.filter((name) => !new RegExp(`\\bfn ${name}\\b`).test(desktop));
+  const shared = files("crates/ardia-app/src", (path) => path.endsWith(".rs") && !/\/macos(?:\/|\.rs$)/.test(path))
+    .map((path) => withoutComments(read(path))).join("\n");
+  const called = missing.filter((name) => new RegExp(`\\bengine(?:\\(\\))?\\s*\\??\\s*\\.${name}\\(`).test(shared));
+  assert.deepEqual(called.sort(), Object.keys(tracked).sort());
+});
+
 test("chrome symbol scan distinguishes names from labels, menu keys and custom icons", () => {
   const code = production(`
     chip(host, "overflow", None, Some("chevron.right.2"), Some("label"));
@@ -4248,6 +4302,16 @@ test("the window classes match the packaged desktop entries and the Chromium hos
   assert.deepEqual([...host, "ardia"].sort(), classes, "GPUI and the Chromium host give the same windows the same class");
 });
 
+test("Ardia's Flatpak may read every Firefox and Zen folder that Import looks in", () => {
+  const granted = matches(block(read("scripts/linux/linux_formats.py"), /^FLATPAK_IMPORT_FOLDERS = \(([\s\S]*?)^\)/m, "FLATPAK_IMPORT_FOLDERS"), /'([^']+)'/g);
+  const folders = matches(read(`${app}/import/browsers.rs`), /"((?:\.|snap\/)[^"]*(?:firefox|zen))"/g);
+  assert.ok(folders.length >= 4, `Import looks in ${folders.join(", ")}`);
+  for (const folder of folders) {
+    const grant = folder.startsWith(".config/") ? folder.replace(".config/", "xdg-config/") : `~/${folder}`;
+    assert.ok(granted.includes(grant), `the Flatpak can't read ${folder}, so Import finds nothing there`);
+  }
+});
+
 test("the window app id rule rejects a hardcoded, missing or bundle app id", () => {
   const titled = (field) => `fn options() -> WindowOptions {\n    WindowOptions {\n        titlebar: Some(TitlebarOptions::default()),\n${field}        ..WindowOptions::default()\n    }\n}\n`;
   assert.deepEqual(unclassedWindows(titled('        app_id: Some("dev.ardia.browser".into()),\n')), ["WindowOptions {", 'app_id: Some("dev.ardia.browser"']);
@@ -5478,9 +5542,21 @@ function checkDesktopRestart(source) {
   assert.match(body(`${app}/boot.rs`, "hosted_coordinator"), /RelaunchTarget::current\(/);
   assert.match(body(`${app}/page_overlays.rs`, "page_overlay_of"), /\*can_restart\s*=\s*bridge\.relaunch\.is_some\(\)/);
   assert.match(body(`${ui}/window/page_overlays.rs`, "crashed_page"), /LaunchFailed\s*\{\s*can_restart:\s*true\s*\}[\s\S]*"Restart Ardia"/);
-  for (const [path, name] of [["boot/shutdown", "shut_down_or_exit"], ["hosted_desktop/mod", "let_go"]]) {
-    assert.match(body(`${app}/${path}.rs`, name), /relaunch::if_chosen\(/);
+  assert.match(body(`${app}/boot/shutdown.rs`, "shut_down_or_exit"), /shut_down_then\(coordinator, budget, crate::relaunch::chosen\)/);
+  const hosted = `${app}/hosted_desktop/mod.rs`;
+  assert.match(body(hosted, "next_start"), /relaunch::chosen\(/);
+  for (const [path, name] of [["relaunch/mod", "chosen"], ["windows_updates/blocks", "reopen_after_refused_install"]]) {
+    assert.match(body(`${app}/${path}.rs`, name), /\.start_at_quit\(\)/);
+    assert.doesNotMatch(body(`${app}/${path}.rs`, name), /\.start\(\)/, "a restart that hangs after everything is saved must not keep Ardia open (#14494)");
   }
+  assert.match(body(hosted, "let_go"), /let_go_then\(hosted, next_start\)/);
+  const order = "the restart and the update installer start only once everything is saved (#14494, #14518)";
+  for (const [path, name, saves] of [[hosted, "let_go_then", "save_profile_then_settings"], [`${app}/boot/shutdown.rs`, "shut_down_then", "drain_profile_writers_by"]]) {
+    const quit = body(path, name);
+    assert.match(quit, new RegExp(`NextStart::note\\([\\s\\S]*choose_next\\([\\s\\S]*${saves}\\([\\s\\S]*next\\.start_if_saved\\(drained\\)`), order);
+    assert.doesNotMatch(quit, /relaunch::|install_after_saving\(|start_at_quit\(/, order);
+  }
+  assert.match(body(`${app}/next_start.rs`, "start_if_saved"), /\.filter\(\|_\| saved\)/, order);
   for (const path of rust(app)) {
     const code = production(source(path));
     if (code.includes("RelaunchTarget")) {
@@ -5504,6 +5580,14 @@ test("desktop restart follows the shared target and has no private launchers", (
   assert.throws(() => checkDesktopRestart((path) => path === `${app}/boot.rs`
     ? `${read(path)}\nfn restart() { RelaunchTarget::new(program, dir, false, false, &Default::default()); }`
     : read(path)), /current restart target/);
+  for (const [file, saves] of [["hosted_desktop/mod", "let LastSaves {\n        drained,"], ["boot/shutdown", "let drained = drain_profile_writers_by("]]) {
+    for (const [from, to] of [
+      [saves, `if let Some(start) = crate::relaunch::chosen(&coordinator) { start(); }\n    ${saves}`],
+      ["next.start_if_saved(drained)", "next.start_if_saved(true)"],
+    ]) {
+      assert.throws(() => checkDesktopRestart((path) => path === `${app}/${file}.rs` ? read(path).replace(from, () => to) : read(path)), /only once everything is saved/, `${file}: ${to}`);
+    }
+  }
   const card = `${ui}/window/page_overlays.rs`;
   assert.throws(() => checkDesktopRestart((path) => path === card
     ? read(path).replace("if gone ==", 'if cfg!(target_os = "macos") && gone ==')
@@ -5705,6 +5789,22 @@ test("hosted windows give key presses to GPUI's focus and Ardia follows the key 
   assert.deepEqual(hostedKeyboardProblems(hostedKeyboardSources()), []);
 });
 
+test("a summoned Little Ardia asks which app is in front, never whether Ardia is active", () => {
+  const mac = production(read(`${app}/main_thread/macos.rs`));
+  const hotkey = production(read(`${app}/global_hotkey/macos.rs`));
+  const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
+  assert.match(functionBody(mac, "app_in_front"), /frontmostApplication[^]*?processIdentifier/);
+  assert.match(hotkey, /use crate::main_thread::mac::app_in_front;/);
+  assert.doesNotMatch(hotkey, /fn app_in_front/);
+  assert.match(summon, /app_in_front\(\)/);
+  assert.doesNotMatch(summon, /app_active\(\)/);
+});
+
+test("a summoned Little Ardia is brought to the Space being looked at before Ardia takes the front", () => {
+  const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
+  assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
+});
+
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
   const sources = hostedKeyboardSources();
   const broken = (key, from, to, nested) => {
@@ -5741,6 +5841,15 @@ test("every parking queue the watchdog ages holds an ardia_profile gate for each
   assert.deepEqual(named.sort(), holds.map(([, gate]) => gate).sort(), "every gate the watchdog reports is wired to the queue it names, and no queue is left unnamed");
   assert.match(read("crates/ardia-app/src/coordinator/bridge.rs"), /pub profile_waits: super::profile_waits::ProfileWaits,/, "the bridge keeps profile waits in the gate-holding map");
   assert.doesNotMatch(read("crates/ardia-webkit/src/content_rules/macos.rs"), /pub use mac::\{[^}]*\bwhen_ready\b/, "content rule waiters reach the engine only through the gated when_ready");
+});
+
+test("the freeze watcher counts awake time, never the raw clock", () => {
+  const raw = (text) => production(text).match(/(?<!turn_)\bnow_ns\(\)/g) ?? [];
+  for (const path of ["crates/ardia-profile/src/freeze/watch.rs", "crates/ardia-profile/src/freeze/watch/worker.rs"]) {
+    const text = read(path);
+    assert.deepEqual(raw(text), [], `${path} uses record::turn_now_ns, which leaves out time the machine slept`);
+    assert.equal(raw(text.replace("turn_now_ns()", "now_ns()")).length, 1);
+  }
 });
 
 test("private windows register dead-click watching, not only regular ones", () => {
@@ -5833,9 +5942,11 @@ test("a save dialog whose window closes asks again, and no popover covers a dial
   const panels = bridge.slice(bridge.indexOf("int gOwnPanels"), bridge.lastIndexOf("namespace guard {"));
   assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
   assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
-  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window names its session, and an unknown one stays unknown");
+  assert.match(panels, /Desk PanelDesk\(\)[\s\S]*in \[\[Windows\(\) liveObjects\] arrayByAddingObjectsFromArray:\[ABPopupWindow coreWindows\]\]\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window, page popups included, names its session, and an unknown one stays unknown");
   const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
   assert.match(kept, /if \(!MayAskAgain\(question\.session, desk\)\) return;/, "a private dialog never outlives its session or reopens outside it");
+  assert.equal(kept.match(/beginWithCompletionHandler:/g)?.length, 1, "a dialog stands alone only through StandAlone");
+  assert.match(kept, /void StandAlone\([\s\S]*if \(question\.session\.isPrivate\)\s*sessionWatch = [\s\S]*NSWindowWillCloseNotification[\s\S]*beginWithCompletionHandler:/, "a private dialog that stands alone leaves with its session");
   assert.match(kept, /Dismiss\(panel\);[\s\S]*AskAgain\(question, panel, parent, desk\)[\s\S]*watch\(NSWindowWillCloseNotification, recover\);[\s\S]*watch\(NSWindowDidEndSheetNotification[\s\S]*recover\(\)/);
   const popovers = withoutComments(read("crates/ardia-app/swift/popovers/Popovers.swift"));
   assert.match(popovers, /anchorWindow\.sheetParent == nil, anchorWindow\.attachedSheet == nil,[\s\S]*?else \{\s*Self\.send\("closed"/);
@@ -5896,7 +6007,7 @@ test("perf_memory's CPU share and perf_launch's marks come from one shared build
     ["crates/ardia-app/src/boot.rs", "launch", /launch_journey::mark_startup\(\)/],
     ["crates/ardia-app/src/hosted_desktop/mod.rs", "prepare_profile", /launch_journey::mark_startup\(\)/],
     ["crates/ardia-app/src/boot.rs", "run_standalone", /telemetry_events::mark_engine_started\(\)/],
-    ["crates/ardia-app/src/hosted_desktop/mod.rs", "start", /telemetry_events::mark_engine_started\(\)/],
+    ["crates/ardia-app/src/hosted_desktop/mod.rs", "boot", /telemetry_events::mark_engine_started\(\)/],
   ];
   for (const [path, name, mark] of entries) {
     const body = functionBody(production(read(path)), name) ?? "";
@@ -5906,7 +6017,7 @@ test("perf_memory's CPU share and perf_launch's marks come from one shared build
   const at = (call) => prepare.search(call);
   const marked = at(/launch_journey::mark_startup\(\)/);
   assert.ok(at(/other_app_holding\(/) >= 0 && at(/other_app_holding\(/) < marked, "the hosted startup mark follows the instance claim and the other-app check, as boot::launch's does");
-  for (const later of [/adopt::decide\(/, /take_adoption\(/, /import_for_start\(/]) {
+  for (const later of [/adopt::decide\(/, /take_adoption_or_ask\(/, /import_for_start\(/]) {
     assert.ok(at(later) > marked, `the hosted startup mark comes before ${later.source.replace(/\\/g, "")}, which macOS leaves out of startup_ms`);
   }
   const start = functionBody(production(read("crates/ardia-app-host/src/platform.rs")), "start") ?? "";
@@ -5919,11 +6030,11 @@ function checkProfiledLaunches(source) {
     assert.ok(code, `${path} needs ${name}`);
     return code;
   };
-  for (const [path, name] of [[`${app}/boot.rs`, "launch"], [`${app}/hosted_desktop/mod.rs`, "start"]]) {
+  for (const [path, name] of [[`${app}/boot.rs`, "launch"], [`${app}/hosted_desktop/mod.rs`, "boot"]]) {
     assert.match(body(path, name), /\bprofiling::start\s*\(/, `${path}::${name} must start profiling, or that launch never sends app_freeze or perf_gpui (#12391)`);
   }
-  const profileOwned = (code, claim) => code.search(claim) >= 0 && code.search(claim) < code.search(/\bprofiling::start\s*\(/);
-  assert.ok(profileOwned(body(`${app}/boot.rs`, "launch"), /instance::claim\(/) && profileOwned(body(`${app}/hosted_desktop/mod.rs`, "start"), /prepare_profile\(/)
+  const profileOwned = (code, claim, starts = /\bprofiling::start\s*\(/) => code.search(claim) >= 0 && code.search(claim) < code.search(starts);
+  assert.ok(profileOwned(body(`${app}/boot.rs`, "launch"), /instance::claim\(/) && profileOwned(body(`${app}/hosted_desktop/mod.rs`, "start"), /prepare_profile\(/, /\bboot\(/)
     && /instance::claim\(/.test(body(`${app}/hosted_desktop/mod.rs`, "prepare_profile")), "profiling must start after the instance lock is held, or a second instance sends and erases the running one's freeze note");
   const quit = body(`${app}/boot/shutdown.rs`, "persist_and_stop_by");
   assert.ok(quit.search(/profiling::stop\(/) >= 0 && quit.search(/profiling::stop\(/) < quit.lastIndexOf("done.send("), "a quit must stop profiling before it lets the process end, or a slow clean quit leaves a freeze note");
@@ -6352,4 +6463,33 @@ test("shipped code changes the browser state from the state it read, never over 
   for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
+});
+
+test("the app, its launcher and its installer agree on which Windows errors are app-control blocks", () => {
+  const codes = (path, pattern) => {
+    const list = pattern.exec(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"))?.[0];
+    assert.ok(list, `${path} lists its app-control errors`);
+    return [...new Set(list.match(/\b\d{3,4}(?=u?\b)/g))].sort();
+  };
+  const app = codes("crates/ardia-app/src/windows_updates/blocks.rs", /fn block_of\([\s\S]*?\n}/);
+  assert.ok(app.includes("4551"));
+  const launcher = readFileSync(new URL("../scripts/windows/engine/src/ardia/win/start_failure.h", import.meta.url), "utf8");
+  const blocked = /BlockedByPolicy\(uint32_t error\)[\s\S]*?\n}/.exec(launcher)?.[0].match(/(?<=case )\w+/g) ?? [];
+  assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
+  assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
+});
+
+test("a message in a sheet is announced to screen readers, never only drawn", () => {
+  const drawn = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.endsWith("primitives/sheets.rs"))
+    .filter((path) => /\bsheet_note\(\s*(?!p\.text_secondary\))/.test(read(path)));
+  assert.deepEqual(drawn, [], "use sheet_message");
+});
+
+test("the app renames the very file in which Windows' launch guard counts starts, and the guard reads a missing one as 0", () => {
+  const guard = read("scripts/windows/engine/src/ardia/win/launch_guard.cc");
+  const app = read("crates/ardia-state/src/launch_rescue/sign_out.rs");
+  const counted = guard.match(/kStartsFile\[\] = L"([^"]+)"/)?.[1];
+  assert.ok(counted, "launch_guard.cc names no file for its count");
+  assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
+  assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
 });

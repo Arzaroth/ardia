@@ -1315,7 +1315,7 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
       release page. An `unsupported` install gets the release page.
   - **Telemetry.** `linux_update_checks`, `linux_update_check_failures`, `linux_update_downloads`,
     `linux_update_download_failures`, `linux_update_installs`, `linux_update_install_failures`,
-    `linux_update_install_password_failures`, `linux_update_install_cancels`, `linux_update_relaunches`,
+    `linux_update_install_password_failures`, `linux_update_install_cancels`,
     `linux_update_offers_<pacman|rpm|flatpak|nix|package>` (counted once the alert with that install's steps has opened,
     under the consent its check began with), `linux_update_arch_instructions_opens`,
     `linux_update_nix_instructions_opens`, `linux_update_release_page_opens`
@@ -2378,8 +2378,11 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 - **Sources.** Chromium-family profiles under `$XDG_CONFIG_HOME`: Chrome, Chromium, Brave, Edge, Vivaldi, Opera and
   Helium, plus Flatpak and Snap variants. Also Firefox (native, Flatpak, Snap), LibreWolf and Zen (native and
   Flatpak). Firefox 147 and Zen follow the XDG layout: a new install lives in `$XDG_CONFIG_HOME/mozilla/firefox` or
-  `$XDG_CONFIG_HOME/zen`, and an older one stays in `~/.mozilla/firefox` or `~/.zen`. Import reads the older folder
-  when it holds a `profiles.ini`, which an install from before the change keeps using, and otherwise the XDG one; the Flatpaks have the
+  `$XDG_CONFIG_HOME/zen`, and an older one stays in `~/.mozilla/firefox` or `~/.zen`. The GPUI app reads the folder
+  whose profiles were written last (`crates/ardia-app/src/import/paths.rs`), chooses the same way for a Chromium
+  browser between `$XDG_CONFIG_HOME` and `~/.config`, and lists a profile reached through a
+  linked folder once. The engine's own importer reads the older folder when it holds a `profiles.ini`, which an
+  install from before the change keeps using, and otherwise the XDG one. It also reads the Flatpaks, which have the
   same pair under `~/.var/app/<app id>/` (`.mozilla/firefox` or `.zen`, then `config/…`).
 - **Kinds.** Bookmarks, history, passwords, cookies, addresses, cards, open tabs and favicons. Zen also brings its
   sidebar, as on the Mac and Windows (`ac_linux_import_zen.cc`): its spaces, Essentials, pinned tabs and folders, and

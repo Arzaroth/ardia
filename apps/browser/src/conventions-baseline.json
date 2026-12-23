@@ -33,5 +33,6 @@
   "mkdir-lock": {
     "scripts/agent/locked": 1
   },
+  "mktemp-cd": {},
   "expiring-skip": {}
 }

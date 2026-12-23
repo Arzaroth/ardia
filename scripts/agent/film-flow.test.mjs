@@ -78,6 +78,7 @@ const EXPECTED_SCENARIOS = [
   "close-last-tab-home",
   "settings-rule-drag",
   "cmd-t-pinned",
+  "close-second-window",
 ];
 
 process.env.ARDIA_FILM_PLATFORM = "darwin";
@@ -347,6 +348,7 @@ test("--dry-run --json resolves hidden launch env, ffmpeg side-by-side filter gr
       for (const side of [pass.before, pass.after]) {
         assert.equal(side.openCommand[0], "open");
         assert.equal(side.openCommand[1], "-g");
+        assert.deepEqual(side.openCommand.slice(-2), ["--args", "--disable-features=MediaRouter"]);
         assert.equal(side.openCommand[2], "-n");
         assert.equal(side.env.ARDIA_BACKGROUND, "1");
         assert.equal(side.env.ARDIA_TEST_INPUT, "1");

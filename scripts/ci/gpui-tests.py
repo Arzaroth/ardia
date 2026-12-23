@@ -134,7 +134,7 @@ MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ENGINE_PROBES = "ardia-engine/integration/macos::"
-MACOS_PIP_BUILDS = ("macos::pip_auto_reopen::", "macos::pip_document_window::")
+MACOS_PIP_BUILDS = ("macos::pip_auto_reopen::", "macos::pip_document_window::", "macos::kept_panels::")
 MACOS_ISOLATED_TESTS = (
     MACOS_ENGINE_PROBES,
     "ardia-app/ardia_app/platform::messaging::tests::macos::launch_sync_writes_manifests_synchronously_before_returning_and_hits_warm_stamp",
@@ -142,9 +142,13 @@ MACOS_ISOLATED_TESTS = (
     "ardia-app/integration/dev_hot_tokens::",
     "ardia-app/integration/platform::dev_hot_tokens::",
     "ardia-app/integration/profile_move_decline::",
+    "gpui_apple/gpui_apple/metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome",
     "gpui_macos/gpui_macos/metal_prewarm::tests::first_",
     "gpui_macos/gpui_macos/window::layout_writes::",
 )
+MACOS_APPLE_SINGLETON_WEIGHTS = {
+    "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome": 1200,
+}
 LIBTEST_CHUNK_TESTS = 4
 LIBTEST_MACOS_CHUNK_TESTS = 24
 MACOS_INTEGRATION_CHUNK_TESTS = 8
@@ -178,6 +182,10 @@ MACOS_LIBTEST_WEIGHTS = (
 LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
+WINDOWS_SINGLETON_WEIGHTS = {
+    "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
+    "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 120,
+}
 LIBTEST_SINGLETON_WEIGHTS = (
     ("stateright_adapters::model::pinned_peers", 2000),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 1550),
@@ -254,6 +262,12 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("extension_package::tests::missing_manifest_and_bad_locales_", 20),
     ("model_check::group_edits::nesting", 20),
 )
+LINUX_HARNESS_WEIGHTS = {
+    ("gpui_platform", "attached_linux"): 650,
+    ("ardia-app", "refusal_dialog_attached"): 650,
+    ("ardia-app-host", "fake_engine"): 650,
+    ("ardia-ui", "shots"): 1950,
+}
 WINDOWS_HARNESS_WEIGHTS = {
     ("gpui_platform", "attached_windows"): 720,
     ("ardia-app", "refusal_dialog_attached"): 120,
@@ -1521,7 +1535,7 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     label = f"harness {selector or exe.name}"
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
-        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24", *command]
+        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24 -noreset", *command]
     if not capture_output:
         print("+", *command, flush=True)
     returncode, output = run_logged(
@@ -1960,6 +1974,13 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             ("host_window::conformance", "native_bridge_conforms_for_absent_windows_and_current_capabilities"),
             ("popup_host::conformance", "native_host_matches_the_current_desktop"),
         })
+    if platform == "windows" and package == "ardia-app":
+        src_tests.update({
+            ("hosted_desktop::tests", "nothing_starts_after_a_quit_that_ran_out_of_time_to_save"),
+            ("hosted_desktop::tests", "what_starts_after_a_quit_starts_once_the_session_is_saved"),
+            ("windows_updates::at_quit::tests", "an_installer_start_that_never_answers_ends_the_wait_and_forbids_a_second_try"),
+            ("windows_updates::at_quit::tests", "an_installer_start_is_tried_a_second_way_only_after_a_real_refusal"),
+        })
     targets = {package.replace("-", "_"): (src_prefixes, src_tests)}
     tests_dir = crate_dir / "tests"
     if tests_dir.exists():
@@ -2368,6 +2389,8 @@ def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, can
     for job in jobs:
         if job.identity(job.names[0]).startswith(MACOS_ENGINE_PROBES):
             job.weight = 1200 if job.names[0].startswith(MACOS_PIP_BUILDS) else 55
+        elif job.package == "gpui_apple" and job.target == "gpui_apple" and len(job.names) == 1:
+            job.weight = MACOS_APPLE_SINGLETON_WEIGHTS.get(job.names[0], job.weight)
         elif job.package == "ardia-app":
             if job.target == "ardia_app" and len(job.names) == 1:
                 job.weight = MACOS_APP_SINGLETON_WEIGHTS.get(job.names[0], job.weight)
@@ -2466,14 +2489,20 @@ def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages
         expected |= {f"{pkg}/{target}/{name}" for name in names}
         race = [name for name in names if pkg == "ardia-app" and "lib" in kinds and name.startswith(WINDOWS_RACE_LAB_PREFIX)]
         racing = set(race)
-        singletons = [name for name in names if name not in racing and is_singleton_libtest(name)]
+        singletons = [
+            name for name in names
+            if name not in racing and (is_singleton_libtest(name) or name in WINDOWS_SINGLETON_WEIGHTS)
+        ]
         isolated = racing | set(singletons)
         rest = [name for name in names if name not in isolated]
         jobs += [
             LibtestJob(pkg, target, exe, manifest_dir, chunk, race=True, weight=WINDOWS_RACE_WEIGHTS.get(chunk[0]))
             for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
         ]
-        jobs += [LibtestJob(pkg, target, exe, manifest_dir, [name]) for name in singletons]
+        jobs += [
+            LibtestJob(pkg, target, exe, manifest_dir, [name], weight=WINDOWS_SINGLETON_WEIGHTS.get(name))
+            for name in singletons
+        ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
     if not expected and (not focused or "gpui_windows" in allowed):
         raise ValueError(
@@ -2750,6 +2779,15 @@ def load_linux_tests(directory, packages, harnesses, root=REPO):
     return executables, standard, (manifest["doctests"], manifest["ignored_doctests"])
 
 
+def linux_shard_initial_loads(harnesses, count):
+    if count <= 1:
+        return [0]
+    loads = [0] * count
+    if harnesses:
+        loads[-1] = max(LINUX_HARNESS_WEIGHTS[pair] for pair in harnesses)
+    return loads
+
+
 def run_linux(
     packages,
     output,
@@ -2768,7 +2806,8 @@ def run_linux(
     if archive is not None:
         executables, standard, counted = load_linux_tests(archive, packages, harnesses)
         every_job, every_test, ignored = linux_libtest_jobs(standard, packages)
-        jobs = shard_libtest_jobs(every_job, index, count)
+        initial_loads = linux_shard_initial_loads(harnesses, count)
+        jobs = shard_libtest_jobs(every_job, index, count, initial_loads=initial_loads)
         expected = {job.identity(name) for job in jobs for name in job.names}
         listed = every_test
         workers = os.cpu_count() or 4

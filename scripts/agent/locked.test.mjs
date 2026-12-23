@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { endGroup } from "../lib/end-group.mjs";
 import { groupAlive } from "../lib/pid.mjs";
 
 const locked = join(dirname(fileURLToPath(import.meta.url)), "locked");
@@ -163,7 +164,10 @@ async function holdCargoSlot({ root, env, cleanup }, name, args = []) {
     }
     return exited;
   };
-  cleanup(release);
+  cleanup(async () => {
+    await release();
+    await endGroup(holder);
+  });
   await until(() => existsSync(ready) && readFileSync(ready, "utf8").trim() !== "", 10_000, `${name} to take a cargo slot`);
   return { release, slot: readFileSync(ready, "utf8").trim() };
 }
@@ -359,14 +363,10 @@ test("cargo slots: a cap file that can't be understood stops the command instead
 });
 
 test("a hold whose command is gone is broken by the next caller, not waited out (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  const { root, env } = lockRoot(t);
+  const { root, env, cleanup } = lockRoot(t);
   const holderFile = join(root, "ac-perflab.holder");
   const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
-  t.after(() => {
-    try {
-      process.kill(-holder.pid, "SIGKILL");
-    } catch {}
-  });
+  cleanup(() => endGroup(holder));
   await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
   const recorded = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
   const inner = Number(spawnSync("ps", ["-o", "ppid=", "-p", String(recorded)], { encoding: "utf8" }).stdout.trim());
@@ -381,14 +381,10 @@ test("a hold whose command is gone is broken by the next caller, not waited out 
 });
 
 test("a busy lock whose command is alive is waited for, never broken", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  const { root, env } = lockRoot(t);
+  const { root, env, cleanup } = lockRoot(t);
   const holderFile = join(root, "ac-perflab.holder");
   const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
-  t.after(() => {
-    try {
-      process.kill(-holder.pid, "SIGKILL");
-    } catch {}
-  });
+  cleanup(() => endGroup(holder));
   await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
   const next = spawnSync(locked, ["perflab", "--wait", "3", "--", "echo", "GOT-IT"], { env: { ...env, AC_LOCKED_SLICE: "1" }, encoding: "utf8", timeout: 60_000 });
   assert.equal(next.status, 75, next.stderr);
@@ -404,15 +400,11 @@ test("a command's own exit 75 isn't mistaken for a busy lock and run again", { s
 });
 
 test("a cargo slot held for a command that is gone is broken by the next caller (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  const { root, env } = lockRoot(t);
+  const { root, env, cleanup } = lockRoot(t);
   const slotEnv = { ...cargoEnv(env), AC_CARGO_BUILD_SLOTS: "1" };
   const holderFile = join(root, "ac-cargo-build-1.holder");
   const holder = spawn(locked, ["cargo", "--wait", "10", "--", "sleep", "120"], { env: slotEnv, stdio: "ignore", detached: true });
-  t.after(() => {
-    try {
-      process.kill(-holder.pid, "SIGKILL");
-    } catch {}
-  });
+  cleanup(() => endGroup(holder));
   await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the slot holder to record its command");
   const recorded = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
   const inner = Number(spawnSync("ps", ["-o", "ppid=", "-p", String(recorded)], { encoding: "utf8" }).stdout.trim());
@@ -430,11 +422,7 @@ test("--take keeps waiting past one slice for a lock a live command holds", { sk
   const release = await holdLock(lock, "perflab");
   const take = spawn(locked, ["perflab", "--take", "waiter", "--wait", "40"], { env: { ...env, AC_LOCKED_SLICE: "1" }, stdio: ["ignore", "ignore", "pipe"], detached: true });
   const exited = new Promise((resolve) => take.once("exit", (code, signal) => resolve(code ?? signal)));
-  lock.cleanup(async () => {
-    signalGroup(take.pid, "SIGKILL");
-    await exited;
-    await until(() => !groupAlive(take.pid), 5_000, "the waiter's process group to exit");
-  });
+  lock.cleanup(() => endGroup(take));
   let stderr = "";
   take.stderr.on("data", (chunk) => (stderr += chunk));
   const attempts = new Set();
@@ -465,14 +453,10 @@ test("AC_LOCKED_SLICE is whole seconds from 1, written without leading zeros", {
 });
 
 test("recovery leaves alone a holder that took the lock after the dead one", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  const { root, env } = lockRoot(t);
+  const { root, env, cleanup } = lockRoot(t);
   const holderFile = join(root, "ac-perflab.holder");
   const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
-  t.after(() => {
-    try {
-      process.kill(-holder.pid, "SIGKILL");
-    } catch {}
-  });
+  cleanup(() => endGroup(holder));
   await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
   const live = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
   const result = spawnSync(
@@ -584,14 +568,14 @@ test("a live holder is never evicted, even when its lock dir is old and its hold
 });
 
 test("callers racing for a lock blocked by a stale empty lock dir take it one at a time", { skip: !canLock && "needs lockf or flock" }, async (t) => {
-  const { root, env } = lockRoot(t);
+  const { root, env, cleanup } = lockRoot(t);
   recordlessDir(root, "perflab", 120);
   const log = join(root, "log");
   const callers = Array.from({ length: 6 }, (_, i) => {
     const child = spawn(locked, ["perflab", "--wait", "60", "--", "bash", "-c", `echo "in ${i}" >> "${log}"; sleep 0.2; echo "out ${i}" >> "${log}"`], { env: { ...env, AC_LOCKED_SLICE: "1" }, stdio: ["ignore", "ignore", "pipe"], detached: true });
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    t.after(() => signalGroup(child.pid, "SIGKILL"));
+    cleanup(() => endGroup(child));
     return new Promise((resolve) => child.once("exit", (code) => resolve({ code, stderr: () => stderr })));
   });
   const results = await Promise.all(callers);
@@ -641,6 +625,28 @@ test("a holder's cleanup leaves alone the lock dir and record of a caller that t
   assert.equal(readFileSync(holderFile, "utf8"), successor, "the successor's record is kept");
 });
 
+test("cargo slots: this Mac's build gate is asked once per command, and a command it refuses never starts", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const gate = join(root, "build-gate");
+  const asked = join(root, "asked");
+  const answer = (code) => writeFileSync(gate, `#!/bin/sh\nheld=free\nfor _ in $(seq 100); do grep -q "^pid" "${root}/ac-$2.holder" 2>/dev/null && held=held && break; sleep 0.05; done\necho "$1 $2 $held $(ps -o pid= -p "$3" >/dev/null && echo alive) [$4][$5][$6]" >>"${asked}"\n[ ${code} = 0 ] || echo "two builds run" >&2\nexit ${code}\n`, { mode: 0o755 });
+  const build = (...command) => spawnSync(locked, ["cargo", "--wait", "5", "--", ...command], { env: { ...cargoEnv(env), AC_BUILD_GATE: gate }, encoding: "utf8", timeout: 20_000 });
+  answer(75);
+  const refused = build("sh", "-c", "echo RAN");
+  assert.equal(refused.status, 75);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /two builds run/);
+  assert.equal(readFileSync(asked, "utf8"), "enter cargo-build-1 held alive [sh][-c][echo RAN]\n");
+  rmSync(asked);
+  answer(0);
+  const nested = build("sh", "-c", `echo "$0 $1"; "${locked}" cargo -- echo inner; exit 7`, "two words", "$HOME");
+  assert.equal(nested.status, 7, nested.stderr);
+  assert.equal(nested.stdout, "two words $HOME\ninner\n");
+  assert.equal(readFileSync(asked, "utf8").match(/^enter/gm).length, 1);
+  rmSync(gate);
+  assert.equal(build("echo", "RAN").stdout, "RAN\n");
+});
+
 test("cargo slots: a build below the disk floor isn't started, and the message says how to get space back", { skip: !canLock && "needs lockf or flock" }, (t) => {
   const { env } = lockRoot(t);
   const at = (floor, extra = {}) => spawnSync(locked, ["cargo", "--", "bash", "-c", 'echo "RAN guarded=${ARDIA_DISK_GUARDED:-no}"; exit 7'], { env: { ...cargoEnv(env), AC_CARGO_FLOOR_GB: floor, ...extra }, encoding: "utf8", timeout: 20_000 });
@@ -664,11 +670,11 @@ test("cargo slots: a build ends with its caller, whether the public pid alone or
     ["KILL to the whole group", "1", (pid) => process.kill(-pid, "SIGKILL"), null],
   ];
   await Promise.all(cases.map(async ([how, floor, kill, status]) => {
-    const { root, env } = lockRoot(t);
+    const { root, env, cleanup } = lockRoot(t);
     const pidFile = join(root, "build.pid");
     const caller = spawn(locked, ["cargo", "--", "bash", "-c", 'echo $$ >"$0"; while [ $SECONDS -lt 30 ]; do sleep 0.2; done', pidFile], { env: { ...cargoEnv(env), AC_CARGO_FLOOR_GB: floor }, stdio: "ignore", detached: true });
     const ended = new Promise((done) => caller.on("exit", (code) => done(code)));
-    t.after(() => signalGroup(caller.pid, "SIGKILL"));
+    cleanup(() => endGroup(caller));
     const holderFile = join(root, "ac-cargo-build-1.holder");
     await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() && existsSync(holderFile) && /^keeper/m.test(readFileSync(holderFile, "utf8")), 15_000, "the build to start");
     const build = readFileSync(pidFile, "utf8").trim();

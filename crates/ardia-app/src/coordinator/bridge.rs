@@ -387,6 +387,7 @@ pub struct Bridge {
     pub engine_made_unshown: HashSet<WindowId>,
     pub engine_made: HashSet<WindowId>,
     pub engine_popups: HashSet<WindowId>,
+    pub opening_extension_popups: HashSet<WindowId>,
     pub(crate) page_first: crate::page_first::PageFirstWindows,
     pub side_panels: HashMap<WindowId, crate::extensions::SidePanelEntry>,
     pub pin_dialogs: HashSet<WindowId>,
@@ -403,6 +404,7 @@ pub struct Bridge {
     #[cfg(test)]
     pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub import_asked: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub import_browser_scans: u64,
     pub sync_status: SyncStatus,

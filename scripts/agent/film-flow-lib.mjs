@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { INJECTION_ENTITLEMENTS, markAppCopyForgotten, prepareApp } from "../lib/app-copy.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
+import { testCopyArgs } from "../lib/launchEnv.mjs";
 import { installedCopy } from "../lib/launchservices.mjs";
 import { appStatus, resolveSha } from "./warm-main-lib.mjs";
 
@@ -21,13 +22,14 @@ export const CONTROL_PROTOCOL = 4;
 export const SOCKET_NAME = "ArdiaControl.sock";
 export const MAX_DATA_DIR_BYTES = 82;
 export const DEFAULT_FRAME = [80, 80, 1280, 800];
+export const SIDE_BY_SIDE_FRAMES = [[80, 80, 636, 800], [724, 80, 636, 800]];
 export const MODES = ["dark", "light", "both"];
 export const LAUNCHSERVICES_HELPER = fileURLToPath(new URL("../lib/launchservices.sh", import.meta.url));
 
 const filmPlatform = () => process.env.ARDIA_FILM_PLATFORM || process.platform;
 const PLATFORMS = Object.freeze({
   darwin: { takes: "a .app bundle path", isPackage: (path) => path.endsWith(".app"), deps: () => ({}) },
-  linux: { takes: "a Linux package, as .tar.xz or its extracted folder", isPackage: isLinuxPackage, deps: linuxDeps },
+  linux: { takes: "a Linux package, as .tar.xz or its extracted folder", isPackage: isLinuxPackage, deps: linuxDeps, filmsTheWholeScreen: true },
   win32: { takes: "a Windows package, as its -setup.exe or the installed folder's copy", isPackage: isWindowsPackage, deps: windowsDeps },
 });
 const platformOf = (name) => PLATFORMS[name] ?? PLATFORMS.darwin;
@@ -68,6 +70,7 @@ const scrollTabList = (label) => [
   { type: "rpc", method: "input", params: { actions: [listStep("ended", 0)] }, label: `${label}-lift` },
 ];
 
+const whatsSentAt = filmPlatform() === "win32" ? { x: 260, y: 730 } : { x: 279, y: 723 };
 const inSettings = (actions) => ({ window: "settings", actions });
 const lastRowAt = { x: 100, y: 133 };
 const lastRowCloseAt = { x: 168, y: 133 };
@@ -339,9 +342,9 @@ export const SCENARIOS = Object.freeze({
     },
     actions: [
       { type: "wait", ms: 1500, label: "settle-new-tab" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 279, y: 723 }, { type: "down", x: 279, y: 723 }] }, label: "press-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", ...whatsSentAt }, { type: "down", ...whatsSentAt }] }, label: "press-whats-sent" },
       { type: "wait", ms: 90, label: "hold-whats-sent" },
-      { type: "rpc", method: "input", params: { actions: [{ type: "up", x: 279, y: 723 }] }, label: "release-whats-sent" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "up", ...whatsSentAt }] }, label: "release-whats-sent" },
       { type: "wait", ms: 4000, label: "settle-settings" },
     ],
     keyframes: [
@@ -740,7 +743,7 @@ export const SCENARIOS = Object.freeze({
     },
     actions: [
       { type: "wait", ms: 1200, label: "settle-start" },
-      ...Array.from({ length: 16 }, (_, n) => ({
+      ...Array.from({ length: 40 }, (_, n) => ({
         type: "rpc",
         method: "new_tab",
         params: { url: "ardia://newtab", background: true },
@@ -892,6 +895,29 @@ export const SCENARIOS = Object.freeze({
       { label: "after-return", atSec: 6.8 },
     ],
   },
+  "close-second-window": {
+    name: "close-second-window",
+    description: "Start with two windows side by side and close the right one: it goes, and the left one stays as it is (Linux only)",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      sideBySide: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "windows.close", params: { window: "w2" }, label: "close-right-window" },
+      { type: "wait", ms: 1000, label: "settle-closed" },
+      { type: "wait", ms: 1500, label: "hold-closed", capture: "one-window" },
+    ],
+    keyframes: [
+      { label: "two-windows", atSec: 1.0 },
+      { label: "one-window", atSec: 3.6 },
+    ],
+  },
   "settings-rule-drag": {
     name: "settings-rule-drag",
     description: "Seed three link-routing rules, open Settings > Automations and drag the first rule below the others, holding mid-drag so the dragged rule's chip and its shadow show",
@@ -1011,6 +1037,12 @@ export function getScenario(name) {
     throw new UsageError(`unknown scenario "${name}"; choose one of: ${Object.keys(SCENARIOS).join(", ")}`);
   }
   return SCENARIOS[name];
+}
+
+export function checkScenarioFits(scenario, platform = filmPlatform()) {
+  if (scenario.seed?.sideBySide && !platformOf(platform).filmsTheWholeScreen) {
+    throw new UsageError(`scenario "${scenario.name}" shows two windows side by side, which only the Linux recorder films: the others film one window`);
+  }
 }
 
 export function realizePath(targetPath) {
@@ -1327,17 +1359,19 @@ export function buildLaunchEnv({ dataDir, frameTapDir, extraEnv = {} }) {
   };
 }
 
+const openWith = (args) => (args.length ? ["--args", ...args] : []);
+
 export function buildOpenArgs({ appCopy, env, logPath }) {
   const restEnv = Object.entries(env)
     .filter(([key, value]) => key !== "ARDIA_BACKGROUND" && value !== undefined && value !== null)
     .flatMap(([key, value]) => ["--env", `${key}=${value}`]);
-  return ["-g", "-n", "--env", "ARDIA_BACKGROUND=1", ...restEnv, "--stdout", logPath, "--stderr", logPath, appCopy];
+  return ["-g", "-n", "--env", "ARDIA_BACKGROUND=1", ...restEnv, "--stdout", logPath, "--stderr", logPath, appCopy, ...openWith(testCopyArgs([], { env }))];
 }
 
 export function buildSessionSeed({ scenario, mode }) {
   const now = 1;
-  const tabId = "tab-ff-1";
-  const windowId = "w1";
+  const frames = scenario.seed?.sideBySide ? SIDE_BY_SIDE_FRAMES : [DEFAULT_FRAME];
+  const seeded = frames.map((frame, at) => ({ frame, tabId: `tab-ff-${at + 1}`, windowId: `w${at + 1}` }));
   return {
     version: 2,
     profiles: {
@@ -1351,39 +1385,35 @@ export function buildSessionSeed({ scenario, mode }) {
       },
     },
     profileOrder: ["default"],
-    windows: [
-      {
-        id: windowId,
-        profileId: "default",
-        incognito: false,
-        sidebarOpen: scenario.seed?.sidebarOpen ?? true,
-        frame: [...DEFAULT_FRAME],
-        createdAt: now,
-        tabIds: [tabId],
-        activeTabIds: { default: tabId },
-      },
-    ],
-    windowOrder: [windowId],
-    focusedWindowId: windowId,
-    tabs: [
-      {
-        id: tabId,
-        windowId,
-        profileId: "default",
-        url: scenario.route.startsWith("ardia://settings") ? "" : scenario.route,
-        title: "New Tab",
-        favicon: null,
-        pinned: false,
-        muted: false,
-        zoom: 1,
-        customTitle: null,
-        customIcon: null,
-        pinnedUrl: null,
-        openerId: null,
-        createdAt: now,
-        lastActiveAt: now,
-      },
-    ],
+    windows: seeded.map(({ frame, tabId, windowId }) => ({
+      id: windowId,
+      profileId: "default",
+      incognito: false,
+      sidebarOpen: scenario.seed?.sidebarOpen ?? true,
+      frame: [...frame],
+      createdAt: now,
+      tabIds: [tabId],
+      activeTabIds: { default: tabId },
+    })),
+    windowOrder: seeded.map(({ windowId }) => windowId),
+    focusedWindowId: seeded[0].windowId,
+    tabs: seeded.map(({ tabId, windowId }) => ({
+      id: tabId,
+      windowId,
+      profileId: "default",
+      url: scenario.route.startsWith("ardia://settings") ? "" : scenario.route,
+      title: "New Tab",
+      favicon: null,
+      pinned: false,
+      muted: false,
+      zoom: 1,
+      customTitle: null,
+      customIcon: null,
+      pinnedUrl: null,
+      openerId: null,
+      createdAt: now,
+      lastActiveAt: now,
+    })),
     groups: [],
     splits: [],
     closedTabs: [],
@@ -1526,6 +1556,7 @@ function collectPlanOutputPaths(plan) {
 
 export function buildPlan(options, { runId = randomBytes(3).toString("hex"), home = homedir(), helperPath = LAUNCHSERVICES_HELPER } = {}) {
   const scenario = getScenario(options.scenario);
+  checkScenarioFits(scenario);
   const modes = resolveModes(options.mode);
   const realHome = realizePath(home);
   const { scratchParent, scratchPrefix, runScratch } = pickScratchSpec({ scratchRoot: options.scratchRoot, home: realHome, runId });
@@ -1934,19 +1965,10 @@ export function defaultDeps() {
       return start();
     },
     prepareAppCopy: (sourceApp, copyDir) => prepareApp(sourceApp, copyDir, { adhoc: true, entitlements: INJECTION_ENTITLEMENTS }),
-    launchApp: ({ appCopy, env, logPath }) => {
-      const restEnv = Object.entries(env)
-        .filter(([key, value]) => key !== "ARDIA_BACKGROUND" && value !== undefined && value !== null)
-        .flatMap(([key, value]) => ["--env", `${key}=${value}`]);
-      return new Promise((done, fail) => {
-        execFile(
-          "open",
-          ["-g", "-n", "--env", "ARDIA_BACKGROUND=1", ...restEnv, "--stdout", logPath, "--stderr", logPath, appCopy],
-          { timeout: 30_000 },
-          (error) => (error ? fail(error) : done()),
-        );
-      });
-    },
+    launchApp: ({ appCopy, env, logPath }) =>
+      new Promise((done, fail) => {
+        execFile("open", buildOpenArgs({ appCopy, env, logPath }), { timeout: 30_000 }, (error) => (error ? fail(error) : done()));
+      }),
     connectSocket: connectControlSocket,
     listPids: (appCopy) => appPids(executableOf(appCopy)),
     killPid: (pid, signal) => {
@@ -2014,6 +2036,8 @@ export function defaultDeps() {
     assertMotionCoverage,
     inspectFootage,
     asPressed: (params) => params,
+    realInput: () => null,
+    appVersion: (appCopy) => bundleShortVersion(readFileSync(join(appCopy, "Contents", "Info.plist"), "utf8")),
     waitUntilDrawn: async () => {},
     stopFilming: async () => {},
     finishRecording: async () => {},
@@ -2085,9 +2109,8 @@ export function bundleShortVersion(infoPlist) {
 }
 
 function seedSeenReleaseNotes(side, copy, deps) {
-  if (platformOf(filmPlatform()) !== PLATFORMS.darwin) throw new Error("this scenario marks release notes as seen, which needs a Mac build");
-  const version = bundleShortVersion(deps.readFile(join(copy, "Contents", "Info.plist")));
-  if (!version) throw new Error(`${copy} has no CFBundleShortVersionString to mark its release notes seen`);
+  const version = deps.appVersion(copy);
+  if (!version) throw new Error(`${copy} names no version to mark its release notes seen`);
   deps.writeFile(join(side.dataDir, "release-notes.json"), JSON.stringify({ version: 1, lastVersion: version, versionSource: "app" }));
 }
 
@@ -2194,7 +2217,8 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
         if (checkMotion && action.motionMs) {
           motions.push({ label: action.label, startMs: deps.now(), durationMs: action.motionMs });
         }
-        const result = await requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved);
+        const real = deps.realInput(side.frameTapDir, action.method, params);
+        const result = await (real ?? requestOrSkipClosedWindow(client, () => seq++, actionForSide(action, side.side), params, saved));
         if (action.saveAs) saved[action.saveAs] = result;
       }
     }
