@@ -868,7 +868,7 @@ jobs:
             wayland_pid=$!
           fi
           if [ "$CPU" = x64 ] && [ "$LANE" = deb ]; then
-            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu --logout &
             smoke_deb_pid=$!
             timed deb deb timeout -k 1m 15m scripts/linux/deb-install-test.sh "$deb_pkg" &
             deb_pid=$!
