@@ -1577,11 +1577,11 @@ impl AppCoordinator {
                     checked_origins.push(o.clone());
                 }
             }
-            if !storage_settled {
-                continue;
-            }
             let before = storage_bases.get(o).cloned().unwrap_or_default();
-            let src = source_storage.get(o).and_then(Option::as_ref);
+            let src = source_storage
+                .get(o)
+                .and_then(Option::as_ref)
+                .filter(|_| storage_settled);
             let dst = dest_storage.get(o).and_then(Option::as_ref);
             let Some((change, merged)) = plan_origin_storage_carry(
                 src,
