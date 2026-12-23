@@ -112,6 +112,7 @@ object FilterParser {
         "not", "nth-child", "nth-of-type", "nth-last-child", "nth-last-of-type", "first-child", "last-child", "only-child",
         "first-of-type", "last-of-type", "only-of-type", "empty", "root", "is", "where", "has", "link", "visited", "checked",
     )
+    private val optionsLeftInRegex = Regex("""(?<!\\)\$~?[a-z0-9]{2,}[a-z0-9_-]*[,=]""")
     private const val HOST_STOPS = "^/*|?:$"
 
     internal const val MAX_LINE_LENGTH = 16_384
@@ -360,6 +361,7 @@ object FilterParser {
         }
         val isRegexBody = body.length > 2 && body.startsWith("/") && body.endsWith("/")
         if (!isRegexBody && body.any { it == ' ' || it == '\t' || it == '$' }) return skip(SkipReason.UNSUPPORTED_PATTERN)
+        if (isRegexBody && optionsLeftInRegex.containsMatchIn(body)) return skip(SkipReason.UNSUPPORTED_OPTION)
         if ("badfilter" in options) return NetworkParse.Badfilter(filterKey(isException, body, options.filter { it != "badfilter" }))
         val key = filterKey(isException, body, options)
 
