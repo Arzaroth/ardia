@@ -233,7 +233,8 @@ fn upgraded(
 }
 
 fn now_(c: &AppCoordinator, connection: u64, _: Value, done: Done) {
-    if let Err(e) = writable(c, "syncing now") {
+    let paused = state_of(c, &current(c)) == SyncState::Paused;
+    if !paused && let Err(e) = writable(c, "syncing now") {
         return done(Err(e));
     }
     let answer = ui_bridge::action(c, SyncAction::SyncNow);
@@ -683,6 +684,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn syncing_now_ends_a_pause_and_nothing_else_gets_through() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let folder = data.path().join("not-mounted");
+        let doc = json!({"v": 1, "enabled": true, "folder": folder, "deviceId": "dev"});
+        std::fs::write(data.path().join("sync.json"), doc.to_string()).unwrap();
+        std::fs::write(data.path().join("sync-key-dev"), [7u8; 32]).unwrap();
+        let count = r#"{"unfinishedLoads":2}"#;
+        std::fs::write(data.path().join("launch-sync.json"), count).unwrap();
+        let ids = ardia_state::IdGen::with_launch("sync-now");
+        let app = AppCoordinator::new(
+            std::sync::Arc::new(crate::test_fixtures::fresh_store(ids)),
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig {
+                data_dir: Some(data.path().to_owned()),
+                scratch: true,
+                ..Default::default()
+            },
+        );
+        app.start();
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{what} never happened"
+                );
+                app.pump();
+                app.poll_parked();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        until("the pause", &|| {
+            state_of(&app, &current(&app)) == SyncState::Paused
+        });
+        assert_eq!(writable(&app, "a change").unwrap_err().code, "refused");
+        let answered = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let slot = answered.clone();
+        now_(
+            &app,
+            0,
+            json!({}),
+            Box::new(move |answer| *slot.lock() = Some(answer)),
+        );
+        until("an answer", &|| answered.lock().is_some());
+        let answer = answered.lock().take().unwrap();
+        assert!(answer.is_ok(), "{:?}", answer.unwrap_err().message);
+        assert!(ui_bridge::running(&app).is_some());
+        app.begin_shutdown();
     }
 
     #[test]

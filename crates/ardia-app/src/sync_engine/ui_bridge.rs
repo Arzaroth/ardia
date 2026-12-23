@@ -217,8 +217,11 @@ fn write_held_choices(
             ..WriteChoices::default()
         };
     };
-    let building = coordinator.bridge.lock().sync_init.building;
-    if choices.is_empty() && !(closing && building) {
+    let loading = {
+        let init = &coordinator.bridge.lock().sync_init;
+        init.building && init.load != Load::Paused
+    };
+    if choices.is_empty() && !(closing && loading) {
         return WriteChoices {
             ok: true,
             ..WriteChoices::default()
@@ -299,6 +302,7 @@ fn warm(coordinator: &AppCoordinator) {
                 }
                 return;
             }
+            paused::settle_after_a_while(&me, load, consent.clone());
             let started = std::time::Instant::now();
             let engine = SyncEngine::with_parts(
                 &data_dir,
@@ -389,7 +393,6 @@ fn install(
     }
     watch_store(coordinator, &engine);
     engine.start_loop();
-    paused::settle_after_a_while(coordinator);
     coordinator.signal.emit(HostTopics::SYNC);
     answer_waiters(coordinator, Some(engine));
 }

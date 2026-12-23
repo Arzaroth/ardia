@@ -112,6 +112,7 @@ mod tests {
 
     use ardia_state::IdGen;
 
+    use super::super::paused::stayed_alive;
     use super::*;
     use crate::sync_engine::unfinished_loads::{Start, UnfinishedLoads};
 
@@ -173,6 +174,17 @@ mod tests {
             assert_eq!(paused.now(), (Load::Resumed, Step::Running));
             assert_eq!(paused.next_start(), HAS_TRIED);
         }
+    }
+
+    #[test]
+    fn only_the_two_minutes_of_the_try_itself_clear_its_note() {
+        let paused = Paused::new();
+        try_once(&paused.app);
+        stayed_alive(&paused.app, Load::Allowed);
+        assert_eq!(paused.now(), (Load::Resumed, Step::Running));
+        assert_eq!(paused.next_start(), HAS_TRIED);
+        stayed_alive(&paused.app, Load::Resumed);
+        assert_eq!(paused.next_start(), Start::Counted);
     }
 
     #[test]

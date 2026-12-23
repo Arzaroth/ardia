@@ -639,13 +639,17 @@ struct HeldTime {
 impl HeldTime {
     fn paused(dir: &Path) -> (Arc<AppCoordinator>, Self) {
         let app = unstarted(dir);
+        let time = Self::held(&app);
+        (paused(started(app)), time)
+    }
+
+    fn held(app: &AppCoordinator) -> Self {
         let start = Instant::now();
         app.set_clock(move || start);
-        let time = Self {
+        Self {
             start,
             passed: Duration::ZERO,
-        };
-        (paused(started(app)), time)
+        }
     }
 
     fn pass(&mut self, app: &AppCoordinator, seconds: u64) {
@@ -778,6 +782,23 @@ fn sync_now_just_before_the_try_loads_sync_only_once() {
 }
 
 #[test]
+fn the_time_since_the_start_never_clears_the_note_of_the_try() {
+    let dir = tempfile::tempdir().unwrap();
+    offline_sync(dir.path());
+    after_two_crashes(dir.path());
+    let (app, mut time) = HeldTime::paused(dir.path());
+    time.pass(&app, 120);
+    pump_until(&app, |app| ui_bridge::running(app).is_some());
+    for _ in 0..2 {
+        time.pass(&app, 59);
+        assert!(tried(dir.path()), "a crash now would be tried again");
+    }
+    time.pass(&app, 2);
+    pump_until(&app, |_| !dir.path().join(COUNT).exists());
+    app.begin_shutdown();
+}
+
+#[test]
 fn a_quit_in_a_pause_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     offline_sync(dir.path());
@@ -903,6 +924,27 @@ mod held_while_loading {
             saved
         );
         assert!(third.path().join(KEY).exists());
+    }
+
+    #[test]
+    fn a_load_that_waits_for_its_key_counts_as_alive_after_two_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_is_on(dir.path());
+        key_that_never_answers(dir.path());
+        let app = unstarted(dir.path());
+        let mut time = HeldTime::held(&app);
+        let app = started(app);
+        let held = hold_the_load_while(dir.path(), || {
+            app.pump();
+        });
+        app.pump();
+        time.pass(&app, 119);
+        assert_eq!(unfinished(dir.path()), Some(1));
+        time.pass(&app, 1);
+        pump_until(&app, |_| !dir.path().join(COUNT).exists());
+        assert!(ui_bridge::running(&app).is_none(), "sync is still loading");
+        drop(held);
+        app.begin_shutdown();
     }
 
     #[test]

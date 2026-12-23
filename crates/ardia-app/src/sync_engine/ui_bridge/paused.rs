@@ -81,10 +81,14 @@ pub(super) fn unless_paused(
 }
 
 pub(super) fn install(coordinator: &AppCoordinator, shared: Option<Arc<SharedFolders>>) {
-    let (closed, unread) = {
+    let (closed, unread, resumed) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.building = false;
-        (bridge.sync_init.closed, !bridge.sync_status.loaded)
+        (
+            bridge.sync_init.closed,
+            !bridge.sync_status.loaded,
+            bridge.sync_init.load == Load::Resumed,
+        )
     };
     if !closed && !coordinator.is_shutting_down() {
         if let Some(shared) = shared {
@@ -98,6 +102,10 @@ pub(super) fn install(coordinator: &AppCoordinator, shared: Option<Arc<SharedFol
             });
         }
         coordinator.signal.emit(HostTopics::SYNC);
+        if resumed {
+            engine(coordinator);
+            return;
+        }
         own_try::wait_for_the_try(coordinator);
     }
     answer_waiters(coordinator, None);
@@ -132,10 +140,8 @@ pub(super) fn forget(app: &Weak<AppCoordinator>) {
     }
 }
 
-fn stayed_alive(coordinator: &AppCoordinator) {
-    if settled(coordinator, |load| {
-        matches!(load, Load::Allowed | Load::Resumed)
-    }) {
+pub(super) fn stayed_alive(coordinator: &AppCoordinator, since: Load) {
+    if settled(coordinator, |load| load == since) {
         forget(&coordinator.weak());
     }
 }
@@ -174,8 +180,28 @@ pub(super) fn after_a_while(
     });
 }
 
-pub(super) fn settle_after_a_while(coordinator: &AppCoordinator) {
-    after_a_while(coordinator, "ardia-sync-settled", stayed_alive);
+pub(super) fn settle_after_a_while(
+    app: &Weak<AppCoordinator>,
+    before: Load,
+    consent: Option<ardia_telemetry::Consent>,
+) {
+    let settle: fn(&AppCoordinator) = match before {
+        Load::Resumed => settle_resumed,
+        _ => settle_allowed,
+    };
+    if let Some(coordinator) = app.upgrade() {
+        coordinator.post_under(consent, move |coordinator| {
+            after_a_while(coordinator, "ardia-sync-settled", settle);
+        });
+    }
+}
+
+fn settle_allowed(coordinator: &AppCoordinator) {
+    stayed_alive(coordinator, Load::Allowed);
+}
+
+fn settle_resumed(coordinator: &AppCoordinator) {
+    stayed_alive(coordinator, Load::Resumed);
 }
 
 pub(super) fn note_clean_quit(coordinator: &AppCoordinator) {
@@ -355,29 +381,81 @@ mod tests {
     use super::*;
     use ardia_state::IdGen;
 
-    #[test]
-    fn two_minutes_alive_ends_a_resumed_load_but_never_a_pause() {
-        let _scope = crate::control_scope::ControlScope::isolated();
-        let data = tempfile::tempdir().unwrap();
-        let app = AppCoordinator::new(
+    fn app_in(data: &std::path::Path) -> Arc<AppCoordinator> {
+        AppCoordinator::new(
             Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
                 "sync-alive",
             ))),
             Arc::new(ardia_engine::MockBrowserEngine::started()),
             crate::CoordinatorConfig {
-                data_dir: Some(data.path().to_owned()),
+                data_dir: Some(data.to_owned()),
                 scratch: true,
                 ..Default::default()
             },
-        );
+        )
+    }
+
+    fn paused_but_not_installed(data: &std::path::Path) -> Arc<AppCoordinator> {
+        let folder = data.join("not-mounted");
+        let doc = serde_json::json!({"v": 1, "enabled": true, "folder": folder, "deviceId": "dev"});
+        std::fs::write(data.join("sync.json"), doc.to_string()).unwrap();
+        std::fs::write(data.join("sync-key-dev"), [7u8; 32]).unwrap();
+        let app = app_in(data);
+        let mut bridge = app.bridge.lock();
+        bridge.sync_init.building = true;
+        bridge.sync_init.load = Load::Paused;
+        drop(bridge);
+        app
+    }
+
+    #[test]
+    fn a_click_before_the_pause_is_installed_loads_sync_unless_ardia_is_closing() {
+        for closing in [false, true] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let data = tempfile::tempdir().unwrap();
+            let app = paused_but_not_installed(data.path());
+            assert!(unless_paused(&app, SyncAction::SyncNow).is_ok());
+            let answer = Arc::new(parking_lot::Mutex::new(None));
+            let slot = answer.clone();
+            super::super::when_ready(&app, move |engine| *slot.lock() = Some(engine.is_some()));
+            assert_eq!(*answer.lock(), None);
+            app.bridge.lock().sync_init.closed = closing;
+            install(&app, None);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while answer.lock().is_none() {
+                assert!(std::time::Instant::now() < deadline, "nobody answered");
+                app.pump();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(*answer.lock(), Some(!closing));
+            app.begin_shutdown();
+        }
+    }
+
+    #[test]
+    fn a_quit_before_the_pause_is_installed_never_opens_syncs_store() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let app = paused_but_not_installed(data.path());
+        app.begin_shutdown();
+        assert!(!ardia_sync::store::store_root(data.path()).exists());
+    }
+
+    #[test]
+    fn two_minutes_alive_ends_a_resumed_load_but_never_a_pause() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let app = app_in(data.path());
         let loads = UnfinishedLoads::of(data.path());
         let pauses = || loads.pause_or_count("1") != Start::Counted;
-        for (load, quitting, still_paused) in [
-            (Load::Undecided, false, true),
-            (Load::Paused, false, true),
-            (Load::Resumed, true, true),
-            (Load::Resumed, false, false),
-            (Load::Allowed, false, false),
+        for (load, since, quitting, still_paused) in [
+            (Load::Undecided, Load::Allowed, false, true),
+            (Load::Paused, Load::Allowed, false, true),
+            (Load::Paused, Load::Resumed, false, true),
+            (Load::Resumed, Load::Allowed, false, true),
+            (Load::Resumed, Load::Resumed, true, true),
+            (Load::Resumed, Load::Resumed, false, false),
+            (Load::Allowed, Load::Allowed, false, false),
         ] {
             assert_eq!([pauses(), pauses()], [false; 2]);
             {
@@ -385,8 +463,8 @@ mod tests {
                 bridge.sync_init.load = load;
                 bridge.sync_init.closed = quitting;
             }
-            stayed_alive(&app);
-            assert_eq!(pauses(), still_paused, "{load:?} {quitting}");
+            stayed_alive(&app, since);
+            assert_eq!(pauses(), still_paused, "{load:?} {since:?} {quitting}");
             loads.forget();
         }
     }
