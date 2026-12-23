@@ -59,7 +59,10 @@ try {
   $manifest = Join-Path $scratch $GpuiLayout.Manifest
   Write-GpuiManifest $sourceRoot $manifest
   Write-Host "make-installer: GPUI ships $(@(Get-Content -LiteralPath $manifest | Where-Object { $_ }).Count) files of its own, listed in $($GpuiLayout.Manifest)"
-  $isccArgs = @("/Q", "/DSource=$sourceRoot", "/DOut=$outRoot", "/DCpu=$Cpu", "/DAllowed=$($allowed[$Cpu])", "/DVersion=$Version", "/DIcon=$icon", "/DRetiredList=$retired", "/DKeptList=$kept", "/DShellManifest=$manifest")
+  $uninstall = Join-Path $scratch "uninstall-files.iss"
+  Write-UninstallList $sourceRoot $uninstall
+  $needed = [Math]::Ceiling((Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum / 1MB) + 50
+  $isccArgs = @("/Q", "/DUninstallList=$uninstall", "/DNeededMB=$needed", "/DSource=$sourceRoot", "/DOut=$outRoot", "/DCpu=$Cpu", "/DAllowed=$($allowed[$Cpu])", "/DVersion=$Version", "/DIcon=$icon", "/DRetiredList=$retired", "/DKeptList=$kept", "/DShellManifest=$manifest")
   if ($FastCompression) { $isccArgs += @("/DCompressionLevel=none", "/DSolidCompressionMode=no", "/DNoLzmaThreads") }
   $isccArgs += $script
   & $iscc @isccArgs
