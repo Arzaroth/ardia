@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+pub(crate) mod outlasted;
 mod unchanged;
 
 pub const SESSION: &str = "session.json";
@@ -193,8 +194,7 @@ fn read_session(dir: &DataDir, name: &str) -> Result<Option<ReadSession>, &'stat
     let bytes = match dir.read(name, Limits::SESSION.max_bytes) {
         Ok(None) => return Ok(None),
         Ok(Some(bytes)) => bytes,
-        Err(PersistError::Json(problem)) => return Err(problem.code()),
-        Err(_) => return Err("unreadable"),
+        Err(problem) => return Err(outlasted::read_problem(dir, &problem)),
     };
     let value = guard::parse(&bytes, Limits::SESSION).map_err(JsonProblem::code)?;
     upgraded(value).map(|(doc, from)| Some((doc, from, bytes)))
@@ -565,6 +565,7 @@ pub fn load<T>(
 ) -> Loaded<T> {
     let mut files = SessionFiles::new(dir.clone(), SESSION.to_owned());
     files.recovery_present = dir.exists(RECOVERY_SESSION);
+    files.keep_recovery_aside = files.recovery_present;
     let mut report = LoadReport {
         source: SessionSource::Fresh,
         from_version: None,
@@ -609,6 +610,7 @@ pub fn load<T>(
             } else {
                 report.problem = Some(problem);
                 files.target_unusable = true;
+                files.lock = outlasted::SessionLock::at_launch(problem);
             }
         }
     }
@@ -643,6 +645,7 @@ pub fn load<T>(
                 report.from_version = Some(SESSION_VERSION);
                 report.dropped_rows = 0;
                 report.windows_realigned_to_auto_hide_tabs = realigned;
+                files.keep_recovery_aside = false;
                 files.recovering = true;
                 return Loaded {
                     value,
@@ -669,8 +672,6 @@ pub fn load<T>(
             }
         }
         if let Some((value, source, lost, realigned)) = partial {
-            files.keep_recovery_aside = lost > 0
-                && matches!(&source, SessionSource::Backup { name, .. } if name == RECOVERY_SESSION);
             report.source = source;
             report.from_version = Some(SESSION_VERSION);
             report.dropped_rows = lost;
@@ -702,6 +703,7 @@ pub struct SessionFiles {
     target_unusable: bool,
     recovery_present: bool,
     keep_recovery_aside: bool,
+    lock: outlasted::SessionLock,
     recovering: bool,
     premigration: Option<String>,
     next_daily_check: Millis,
@@ -718,6 +720,7 @@ impl SessionFiles {
             target_unusable: false,
             recovery_present: false,
             keep_recovery_aside: false,
+            lock: Default::default(),
             recovering: false,
             premigration: None,
             next_daily_check: 0,
@@ -830,9 +833,7 @@ impl SessionFiles {
                             std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
                         ) =>
                 {
-                    self.dir.write_atomic(RECOVERY_SESSION, json.as_bytes())?;
-                    self.recovery_present = true;
-                    return Ok(());
+                    return self.save_to_recovery(json, now, keep_aside);
                 }
                 Err(e) => return Err(e),
             }

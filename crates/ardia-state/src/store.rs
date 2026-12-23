@@ -4,6 +4,7 @@ use crate::model::Millis;
 use crate::persistence::DataDir;
 use crate::persistence::documents;
 use crate::persistence::pin_guard::{PinBackupOutcome, PinBackupStats, PinGuard};
+use crate::persistence::session::outlasted::LeftAlone;
 use crate::persistence::session::{self, LoadOptions, LoadReport, SessionFiles};
 use crate::state::BrowserState;
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -147,6 +148,7 @@ struct Shared {
     saved: Condvar,
     last_error: Mutex<Option<String>>,
     persists: bool,
+    session_left_alone: Mutex<LeftAlone>,
     fence: Option<Arc<crate::persistence::WriteFence>>,
 }
 
@@ -268,6 +270,7 @@ impl BrowserStore {
             saved: Condvar::new(),
             last_error: Mutex::new(None),
             persists,
+            session_left_alone: Mutex::default(),
             fence,
         })
     }
@@ -290,13 +293,13 @@ impl BrowserStore {
 
     pub fn open(dir: DataDir, options: LoadOptions) -> std::io::Result<(BrowserStore, LoadReport)> {
         let now = now_ms();
-        let (state, report, files) = load_state(&dir, options, now);
-        let shared = Self::with_shared(
-            state,
-            IdGen::new(now),
-            true,
-            Some(Arc::clone(files.dir().fence())),
-        );
+        let (mut state, report, files) = load_state(&dir, options, now);
+        let (ids, mut deleted) = (IdGen::new(now), Dirty::default());
+        if let Some(beside) = files.deletions_beside() {
+            (state, deleted) = state.with_deletions_beside(beside, now, &ids);
+        }
+        let shared = Self::with_shared(state, ids, true, Some(Arc::clone(files.dir().fence())));
+        *shared.session_left_alone.lock() = files.left_alone();
         let pin_guard = PinGuard::new(Arc::clone(&shared.published.latest().state));
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
@@ -304,14 +307,13 @@ impl BrowserStore {
             .spawn(ardia_platform::scheduling::background(move || {
                 persist_loop(&worker, files, pin_guard)
             }))?;
-        Ok((
-            BrowserStore {
-                shared,
-                persister: Some(persister),
-                clock: Box::new(now_ms),
-            },
-            report,
-        ))
+        let store = BrowserStore {
+            shared,
+            persister: Some(persister),
+            clock: Box::new(now_ms),
+        };
+        store.mark_dirty(deleted, SAVE_DELAY);
+        Ok((store, report))
     }
 
     pub fn ids(&self) -> &IdGen {
@@ -896,8 +898,12 @@ struct SaveOutcome {
     session_saved: Option<SessionSaved>,
 }
 
+#[cfg(test)]
+mod crash_tests;
 mod download_progress;
 mod flush;
+#[cfg(test)]
+mod locked_launch_tests;
 mod noted_deletion;
 mod published;
 mod retries;
@@ -998,6 +1004,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
             };
             (outcome, 0)
         };
+        *shared.session_left_alone.lock() = files.left_alone();
         let mut queue = shared.queue.lock();
         queue.saving = false;
         if dirty.downloads && !outcome.failed.downloads {

@@ -11,8 +11,8 @@ const NOW: i64 = 1_795_656_501_578;
 const BACKUP: &str = "session-backup-1.json";
 const RECOVERY: &str = "session-recovery.json";
 
-type Release = Box<dyn FnOnce() + Send>;
-type Lock = fn(&Path) -> Release;
+pub(crate) type Release = Box<dyn FnOnce() + Send>;
+pub(crate) type Lock = fn(&Path) -> Release;
 
 #[cfg(windows)]
 fn whole_file(path: &Path) -> Release {
@@ -30,9 +30,12 @@ fn every_byte(path: &Path) -> Release {
 }
 
 #[cfg(windows)]
-const LOCKS: [(Lock, i32); 2] = [(whole_file, 32), (every_byte, 33)];
+pub(crate) fn locks() -> Vec<(Lock, i32)> {
+    vec![(whole_file, 32), (every_byte, 33)]
+}
+
 #[cfg(windows)]
-const HELD: fn(&io::Error) -> bool = platform::held_by_another_program;
+pub(crate) const HELD: fn(&io::Error) -> bool = platform::held_by_another_program;
 
 #[cfg(unix)]
 fn no_access(path: &Path) -> Release {
@@ -46,9 +49,19 @@ fn no_access(path: &Path) -> Release {
 }
 
 #[cfg(unix)]
-const LOCKS: [(Lock, i32); 1] = [(no_access, libc::EACCES)];
+pub(crate) fn locks() -> Vec<(Lock, i32)> {
+    if unsafe { libc::geteuid() } == 0 {
+        return Vec::new();
+    }
+    vec![(no_access, libc::EACCES)]
+}
+
 #[cfg(unix)]
-const HELD: fn(&io::Error) -> bool = |e| e.kind() == io::ErrorKind::PermissionDenied;
+pub(crate) const HELD: fn(&io::Error) -> bool = |e| e.kind() == io::ErrorKind::PermissionDenied;
+
+pub(crate) fn without_waiting(root: &Path) -> DataDir {
+    DataDir::without_lock_waits(root, HELD)
+}
 
 fn session(name: &str) -> String {
     json!({
@@ -132,7 +145,7 @@ fn open(data: &DataDir) -> (String, Loaded<SessionData>) {
 fn a_session_locked_for_a_moment_still_opens_and_is_not_replaced() {
     let (newest, older) = (session("newest"), backup("older"));
     let files = [(SESSION, newest.as_str()), (BACKUP, older.as_str())];
-    for lock in LOCKS {
+    for lock in locks() {
         for released_at in [1, PAUSES / 2, PAUSES] {
             let locked = locked(&files, SESSION, lock, released_at);
             let (url, mut loaded) = open(&locked.data);
@@ -146,30 +159,48 @@ fn a_session_locked_for_a_moment_still_opens_and_is_not_replaced() {
 }
 
 #[test]
-fn a_lock_that_outlasts_the_wait_opens_the_backup_and_keeps_the_session_aside() {
+fn a_lock_that_outlasts_the_wait_opens_the_backup_and_leaves_the_session_alone() {
     let (newest, older) = (session("newest"), backup("older"));
     let files = [(SESSION, newest.as_str()), (BACKUP, older.as_str())];
-    for lock in LOCKS {
+    for lock in locks() {
         let locked = locked(&files, SESSION, lock, usize::MAX);
         let (url, mut loaded) = open(&locked.data);
         assert_eq!(url, "https://older.example/");
-        assert_eq!(loaded.report.problem, Some("unreadable"));
+        assert_eq!(loaded.report.problem, Some("locked"));
         let waited: Duration = locked.pauses.lock().iter().sum();
         assert_eq!(waited, Duration::from_secs(1));
         assert!(loaded.files.save(&session("next"), NOW).is_err());
         locked.release.lock().take().unwrap()();
         loaded.files.save(&session("next"), NOW).unwrap();
+        let on_disk = |name| locked.data.read(name, 1 << 20).unwrap();
+        assert_eq!(on_disk(SESSION), Some(newest.clone().into_bytes()));
+        assert_eq!(on_disk(RECOVERY), Some(session("next").into_bytes()));
+        assert_eq!(locked.data.list("session-").len(), 2);
+    }
+}
+
+#[test]
+fn a_locked_session_that_turns_out_damaged_is_kept_aside_and_replaced() {
+    let older = backup("older");
+    let files = [(SESSION, "{ cut"), (BACKUP, older.as_str())];
+    for lock in locks() {
+        let locked = locked(&files, SESSION, lock, usize::MAX);
+        let (_, mut loaded) = open(&locked.data);
+        locked.release.lock().take().unwrap()();
+        loaded.files.save(&session("next"), NOW).unwrap();
+        let on_disk = |name: &str| locked.data.read(name, 1 << 20).unwrap();
+        assert_eq!(on_disk(SESSION), Some(session("next").into_bytes()));
+        assert_eq!(on_disk(RECOVERY), None);
         let aside = locked.data.list("session-unreadable-");
         assert_eq!(aside.len(), 1);
-        let kept = locked.data.read(&aside[0], newest.len()).unwrap();
-        assert_eq!(kept, Some(newest.clone().into_bytes()));
+        assert_eq!(on_disk(&aside[0]), Some(b"{ cut".to_vec()));
     }
 }
 
 #[test]
 fn backups_and_the_recovery_file_wait_out_a_lock_too() {
     let (recovery, older) = (session("recovery"), backup("older"));
-    for lock in LOCKS {
+    for lock in locks() {
         for (name, text) in [(RECOVERY, &recovery), (BACKUP, &older)] {
             let files = [(SESSION, "{ cut"), (name, text.as_str())];
             let locked = locked(&files, name, lock, 2);

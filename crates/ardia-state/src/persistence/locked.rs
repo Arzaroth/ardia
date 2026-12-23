@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const PAUSE: Duration = Duration::from_millis(50);
 const PAUSES: usize = 20;
@@ -24,6 +24,19 @@ impl Default for LockWait {
             held: platform::held_by_another_program,
             pause: Arc::new(std::thread::sleep),
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl super::DataDir {
+    pub fn without_lock_waits(
+        root: impl Into<std::path::PathBuf>,
+        held: fn(&io::Error) -> bool,
+    ) -> Self {
+        let mut data = super::DataDir::new(root);
+        let pause = Arc::new(|_| {});
+        data.locks = LockWait { held, pause };
+        data
     }
 }
 
@@ -49,11 +62,15 @@ impl LockWait {
     fn retry<T>(&self, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         for _ in 0..PAUSES {
             match attempt() {
-                Err(e) if (self.held)(&e) => (self.pause)(PAUSE),
+                Err(e) if self.is_held(&e) => (self.pause)(PAUSE),
                 settled => return settled,
             }
         }
         attempt()
+    }
+
+    pub(super) fn is_held(&self, problem: &io::Error) -> bool {
+        (self.held)(problem)
     }
 
     pub(super) fn open(&self, path: &Path) -> io::Result<Option<File>> {

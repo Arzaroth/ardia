@@ -59,6 +59,9 @@ impl Tx<'_> {
 
 impl BrowserStore {
     pub fn profile_data_deleted(&self, finished: &ProfileDataToDelete) -> Result<(), ActionError> {
+        if self.keeps_finished_deletions() {
+            return Ok(());
+        }
         self.dispatch_batch_with(|tx| {
             tx.data_deleted(finished);
             Ok(())
