@@ -893,6 +893,31 @@ export const SCENARIOS = Object.freeze({
       { label: "after-return", atSec: 6.8 },
     ],
   },
+  "restricted-port-race": {
+    name: "restricted-port-race",
+    description: "With the WebKit page engine, open http://127.0.0.1:1/ and load the same restricted address again right away, twice over: each load ends on the ERR_UNSAFE_PORT error page instead of a blank tab",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar", pageEngine: "webkit" },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "new_tab", params: { url: "http://127.0.0.1:1/", background: false }, saveAs: "page", label: "open-restricted-port" },
+      { type: "rpc", method: "navigate", params: { tab: "$page.tab", url: "http://127.0.0.1:1/" }, label: "load-again-at-once" },
+      { type: "wait", ms: 2500, label: "settle-first-race", capture: "first-race" },
+      { type: "rpc", method: "navigate", params: { tab: "$page.tab", url: "http://127.0.0.1:1/" }, label: "load-restricted-again" },
+      { type: "rpc", method: "navigate", params: { tab: "$page.tab", url: "http://127.0.0.1:1/" }, label: "race-it-again" },
+      { type: "wait", ms: 2500, label: "settle-second-race", capture: "second-race" },
+    ],
+    keyframes: [
+      { label: "first-race", atSec: 3.5 },
+      { label: "second-race", atSec: 6.2 },
+    ],
+  },
   "settings-rule-drag": {
     name: "settings-rule-drag",
     description: "Seed three link-routing rules, open Settings > Automations and drag the first rule below the others, holding mid-drag so the dragged rule's chip and its shadow show",
