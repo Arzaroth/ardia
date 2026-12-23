@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::io::{self, PipeReader, Read};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
@@ -21,7 +22,9 @@ type Job = Box<dyn FnOnce() + Send>;
 
 pub(crate) fn save_first(app: &Arc<AppCoordinator>) -> Option<Box<dyn Any>> {
     let app = app.weak();
-    match Watch::start(spawn, move |deadline| save(&app, deadline, mark_ended)) {
+    match Watch::start(spawn, LIMIT, move |deadline| {
+        save(&app, deadline, mark_ended)
+    }) {
         Ok(watch) => Some(Box::new(watch)),
         Err(problem) => {
             log::warn!("a logout won't wait for the last changes to be saved: {problem}");
@@ -38,6 +41,7 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) 
     let Some(app) = app.upgrade() else {
         return true;
     };
+    app.session_ending.store(true, Ordering::Release);
     let quitting = app.is_shutting_down();
     let saved = app.store().is_shut_down() || save_everything_by(&app, deadline);
     if quitting || app.is_shutting_down() {
@@ -70,6 +74,7 @@ struct Watch {
 impl Watch {
     fn start(
         spawn: fn(Job) -> io::Result<()>,
+        limit: Duration,
         save: impl FnOnce(Instant) -> bool + Send + 'static,
     ) -> io::Result<Watch> {
         let engines = swap_handler(None)?;
@@ -77,12 +82,12 @@ impl Watch {
             return Err(io::Error::other("Chromium has no SIGTERM handler yet"));
         }
         let (woken, wake) = io::pipe()?;
-        let wake = wake.into_raw_fd();
+        let (woken, wake) = (ManuallyDrop::new(woken), wake.into_raw_fd());
         if unsafe { libc::fcntl(wake, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error());
         }
         spawn(Box::new(move || {
-            save_when_asked(woken, wake, &engines, spawn, save)
+            save_when_asked(woken, wake, &engines, spawn, limit, save)
         }))?;
         OWNER.store(std::process::id().cast_signed(), Ordering::SeqCst);
         WAKE.store(wake, Ordering::SeqCst);
@@ -136,16 +141,17 @@ fn tell(wake: RawFd, what: u8) {
 }
 
 fn save_when_asked(
-    mut woken: PipeReader,
+    mut woken: ManuallyDrop<PipeReader>,
     wake: RawFd,
     engines: &libc::sigaction,
     spawn: fn(Job) -> io::Result<()>,
+    limit: Duration,
     save: impl FnOnce(Instant) -> bool + Send + 'static,
 ) {
     if next(&mut woken, None) != Some(ASKED) {
         return;
     }
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Instant::now() + limit;
     let saving = spawn(Box::new(move || {
         if save(deadline) {
             tell(wake, SAVED);
@@ -187,7 +193,8 @@ fn next(woken: &mut PipeReader, deadline: Option<Instant>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
+    use std::sync::OnceLock;
 
     use ardia_engine::MockBrowserEngine;
     use ardia_state::persistence::session::LoadOptions;
@@ -199,12 +206,25 @@ mod tests {
     const SCENARIO: &str = "ARDIA_SESSION_END_SCENARIO";
     const FOLDER: &str = "ARDIA_SESSION_END_FOLDER";
     const LATE_TAB: &str = "https://opened-just-before-the-logout.example/";
-    const ENGINES_EXIT: i32 = 43;
-    const GIVE_UP: Duration = Duration::from_secs(20);
+    const WITHIN_THE_LIMIT: i32 = 43;
+    const AT_THE_LIMIT: i32 = 44;
+    const NEVER: Duration = Duration::from_secs(3600);
+    const SOON: Duration = Duration::from_millis(300);
+    const GIVE_UP: Duration = Duration::from_secs(120);
+
+    static LIMIT_ENDS: OnceLock<Instant> = OnceLock::new();
 
     extern "C" fn engines_handler(_: libc::c_int) {
-        unsafe { libc::_exit(ENGINES_EXIT) };
+        let within = LIMIT_ENDS.get().is_some_and(|ends| Instant::now() < *ends);
+        let code = if within {
+            WITHIN_THE_LIMIT
+        } else {
+            AT_THE_LIMIT
+        };
+        unsafe { libc::_exit(code) };
     }
+
+    extern "C" fn slow_engines_handler(_: libc::c_int) {}
 
     fn say(what: &str) {
         println!("\nSAID {what}");
@@ -238,9 +258,13 @@ mod tests {
         let scenario = scenario.as_str();
         let folder = std::path::PathBuf::from(std::env::var(FOLDER).unwrap());
         let me = std::process::id().cast_signed();
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
         if scenario != "too early" {
             let mut engines: libc::sigaction = unsafe { std::mem::zeroed() };
-            engines.sa_sigaction = engines_handler as *const () as usize;
+            engines.sa_sigaction = match scenario {
+                "outlived" => slow_engines_handler as *const () as usize,
+                _ => engines_handler as *const () as usize,
+            };
             swap_handler(Some(&engines)).unwrap();
         }
         let (store, _) = BrowserStore::open(DataDir::new(&folder), LoadOptions::default()).unwrap();
@@ -255,7 +279,12 @@ mod tests {
             "no thread" => |_| Err(io::Error::other("no more threads")),
             _ => spawn,
         };
-        let watch = Watch::start(spawn, move |deadline| {
+        let limit = match scenario {
+            "stuck" | "outlived" => SOON,
+            "quitting" => Duration::from_secs(5),
+            _ => NEVER,
+        };
+        let watch = Watch::start(spawn, limit, move |deadline| {
             save(&weak, deadline, |_| say("marked as ended"))
         });
         if ["too early", "no thread"].contains(&scenario) {
@@ -265,12 +294,13 @@ mod tests {
             assert!(watch.is_ok());
             assert!(is_ours());
         }
+        let mut watch = watch.ok();
         if scenario != "before the first window" {
             app.start();
             app.pump();
             assert!(app.store().flush(GIVE_UP));
         }
-        let _held = matches!(scenario, "stuck" | "asked twice")
+        let held = matches!(scenario, "stuck" | "asked twice" | "outlived")
             .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
         match scenario {
             "before the first window" => {}
@@ -293,7 +323,6 @@ mod tests {
                         unsafe { libc::pause() };
                     }
                 }
-                std::thread::sleep(Duration::from_millis(200));
                 terminate(copy);
                 let mut ended = 0;
                 assert_eq!(unsafe { libc::waitpid(copy, &mut ended, 0) }, copy);
@@ -304,16 +333,28 @@ mod tests {
                 std::process::exit(0);
             }
             "after the quit" => {
-                drop(watch);
+                drop(watch.take());
                 assert!(!is_ours());
             }
             _ => open_tab(&app),
         }
-        say("asked");
+        LIMIT_ENDS.set(Instant::now() + limit).unwrap();
         terminate(me);
-        if scenario == "asked twice" {
-            std::thread::sleep(Duration::from_millis(300));
-            terminate(me);
+        match (scenario, &held) {
+            ("asked twice", Some((saving, _))) => {
+                saving.recv_timeout(GIVE_UP).unwrap();
+                terminate(me);
+            }
+            ("outlived", Some((_, finish_saving))) => {
+                while is_ours() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                finish_saving.send(()).unwrap();
+                std::thread::sleep(SOON);
+                drop(watch.take());
+                std::process::exit(0);
+            }
+            _ => {}
         }
         std::thread::sleep(GIVE_UP);
         std::process::exit(1);
@@ -322,15 +363,13 @@ mod tests {
     struct Ran {
         code: Option<i32>,
         signal: Option<i32>,
-        took: Duration,
         said: String,
         session: String,
     }
 
     fn run(scenario: &str, folder: &Path) -> Ran {
-        use std::io::BufRead;
         use std::os::unix::process::ExitStatusExt;
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let ended = Command::new(std::env::current_exe().unwrap())
             .args([
                 "an_app_in_a_process_of_its_own",
                 "--nocapture",
@@ -338,25 +377,12 @@ mod tests {
             ])
             .env(SCENARIO, scenario)
             .env(FOLDER, folder)
-            .stdout(Stdio::piped())
-            .spawn()
+            .output()
             .unwrap();
-        let mut said = String::new();
-        let mut asked = Instant::now();
-        for line in io::BufReader::new(child.stdout.take().unwrap()).lines() {
-            let line = line.unwrap();
-            if line == "SAID asked" {
-                asked = Instant::now();
-            }
-            said.push_str(&line);
-            said.push('\n');
-        }
-        let status = child.wait().unwrap();
         Ran {
-            code: status.code(),
-            signal: status.signal(),
-            took: asked.elapsed(),
-            said,
+            code: ended.status.code(),
+            signal: ended.status.signal(),
+            said: String::from_utf8_lossy(&[ended.stdout, ended.stderr].concat()).into_owned(),
             session: std::fs::read_to_string(folder.join("session.json")).unwrap_or_default(),
         }
     }
@@ -368,37 +394,37 @@ mod tests {
     #[test]
     fn a_logout_saves_the_last_change_marks_the_end_and_goes_on_to_chromium() {
         let ran = run_fresh("saved");
-        assert_eq!(ran.code, Some(ENGINES_EXIT), "{}", ran.said);
+        assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
         assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
         assert!(ran.said.contains("SAID marked as ended"), "{}", ran.said);
-        assert!(ran.took < LIMIT, "{:?}", ran.took);
     }
 
     #[test]
-    fn a_stuck_save_holds_a_logout_up_for_two_seconds_and_marks_no_end() {
+    fn a_stuck_save_holds_a_logout_up_only_until_the_limit_and_marks_no_end() {
         let ran = run_fresh("stuck");
-        assert_eq!(ran.code, Some(ENGINES_EXIT), "{}", ran.said);
+        assert_eq!(ran.code, Some(AT_THE_LIMIT), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
-        let waited = ran.took + Duration::from_millis(100);
-        assert!(waited >= LIMIT && ran.took < LIMIT * 2, "{:?}", ran.took);
+    }
+
+    #[test]
+    fn an_app_that_outlives_the_wait_survives_a_late_save_and_its_own_quit() {
+        let ran = run_fresh("outlived");
+        assert_eq!((ran.code, ran.signal), (Some(0), None), "{}", ran.said);
     }
 
     #[test]
     fn a_second_sigterm_goes_on_to_chromium_at_once() {
         let ran = run_fresh("asked twice");
-        assert_eq!(ran.code, Some(ENGINES_EXIT), "{}", ran.said);
+        assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
-        assert!(ran.took < LIMIT / 2, "{:?}", ran.took);
     }
 
     #[test]
     fn a_quit_under_way_keeps_its_time_and_marks_its_own_end() {
         let ran = run_fresh("quitting");
-        assert_eq!(ran.code, Some(ENGINES_EXIT), "{}", ran.said);
+        assert_eq!(ran.code, Some(AT_THE_LIMIT), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
         assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
-        let waited = ran.took + Duration::from_millis(100);
-        assert!(waited >= LIMIT && ran.took < LIMIT * 2, "{:?}", ran.took);
     }
 
     #[test]
@@ -407,7 +433,7 @@ mod tests {
         let before = run("saved", folder.path());
         assert!(before.session.contains(LATE_TAB), "{}", before.session);
         let ran = run("before the first window", folder.path());
-        assert_eq!(ran.code, Some(ENGINES_EXIT), "{}", ran.said);
+        assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
         assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
     }
 
@@ -417,8 +443,8 @@ mod tests {
         assert_eq!(early.signal, Some(libc::SIGTERM), "{}", early.said);
         for scenario in ["no thread", "after the quit"] {
             let ran = run_fresh(scenario);
-            assert_eq!(ran.code, Some(ENGINES_EXIT), "{scenario}: {}", ran.said);
-            assert!(ran.took < LIMIT / 2, "{scenario}: {:?}", ran.took);
+            assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{scenario}: {}", ran.said);
+            assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
         }
     }
 

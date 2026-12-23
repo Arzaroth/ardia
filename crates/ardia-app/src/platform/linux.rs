@@ -28,8 +28,6 @@ pub(crate) mod global_hotkey;
 mod host_window_tests;
 #[path = "../hosted_desktop/linux.rs"]
 pub(crate) mod hosted_desktop;
-#[path = "../hosted_desktop/session_end.rs"]
-pub(crate) mod session_end;
 #[path = "../ipc/platform/linux.rs"]
 pub(crate) mod ipc_launch;
 #[cfg(test)]
@@ -88,6 +86,8 @@ mod relaunch_environment;
 pub(crate) mod safe_mode;
 #[path = "../screen_capture/linux.rs"]
 pub(crate) mod screen_capture;
+#[path = "../hosted_desktop/session_end.rs"]
+pub(crate) mod session_end;
 #[path = "../system_setup/linux.rs"]
 pub(crate) mod setup_driver;
 #[path = "../shell/linux.rs"]
