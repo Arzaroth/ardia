@@ -313,6 +313,12 @@ impl AppCoordinator {
             if let Some((kind, message)) = worst.message(&note.name) {
                 me.notify(kind, message);
             }
+            if whole
+                && worst <= DataLeft::UntilRestart
+                && let Err(problem) = me.store().tell_sync_deleted(&note.profile)
+            {
+                log::warn!("sync isn't told of a deleted profile: {problem}");
+            }
             if !left.contains(&DataLeft::Unanswered)
                 && let Err(problem) = me.store().profile_data_deleted(&note)
             {

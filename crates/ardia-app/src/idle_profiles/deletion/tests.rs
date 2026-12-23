@@ -310,6 +310,11 @@ fn a_kill_at_any_step_keeps_a_deleted_profile_whole_or_leaves_nothing_of_it() {
                 assert_eq!(computer.is_whole(), named, "{case}");
                 assert_eq!(computer.is_gone(), !named, "{case}");
                 assert!(saved.persisted.data_to_delete.is_empty(), "{case}");
+                assert_eq!(
+                    !saved.sync_deleted().is_empty(),
+                    !named && !shared,
+                    "{case}"
+                );
                 if named {
                     kept += 1;
                 } else {

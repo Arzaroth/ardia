@@ -6,6 +6,7 @@ pub mod history;
 pub mod passwords;
 pub mod pinned;
 pub mod settings;
+pub mod spaces;
 pub mod tabs;
 #[cfg(test)]
 pub(crate) mod tests_support;
@@ -160,6 +161,7 @@ pub struct CycleContext {
 pub struct DeviceDetails {
     pub version: Option<String>,
     pub os: Option<String>,
+    pub machine: Option<String>,
 }
 
 impl CycleContext {
@@ -564,6 +566,7 @@ fn app_adapter_list(cx: &CycleContext) -> Vec<Box<dyn Adapter>> {
         cx,
     ))));
     list.push(Box::new(app::DeviceAdapter::new(cx, false)));
+    list.push(Box::new(spaces::ComputerSpacesAdapter::new(cx)));
     list
 }
 

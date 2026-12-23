@@ -8,9 +8,11 @@ use ardia_state::sync::ProfileLink;
 use ardia_state::sync_engine::canonical;
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
 use ardia_state::sync_engine::{IndexMap, IndexSet};
+use ardia_sync_protocol::spaces::COMPUTER;
 use ardia_theme::ProfileColor;
 use serde_json::{Map, Value, json};
 
+use super::spaces::computer_id;
 use super::{
     CycleContext, DEVICE, PROFILE, PROFILE_OPEN_TABS, PROFILE_THEME, PROFILE_TOP_APPS,
     RECEIVES_TABS, SHARE,
@@ -131,6 +133,7 @@ impl DeviceAdapter {
         record.insert("n".into(), Value::String(cx.device_name.clone()));
         record.insert("k".into(), Value::String("mac".into()));
         record.insert("f".into(), json!([RECEIVES_TABS]));
+        record.insert(COMPUTER.into(), json!(computer_id(&cx.doc.lock())));
         if let Some(v) = &cx.details.version {
             record.insert("v".into(), Value::String(v.clone()));
         }

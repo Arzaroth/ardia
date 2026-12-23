@@ -37,6 +37,7 @@ impl Tx<'_> {
         self.out.changes.note(Topics::PROFILES, false);
         push_unique(&mut self.out.changes.profiles, &id);
         self.out.profile = Some(id.clone());
+        self.set_sync_deleted(&id, false);
         Ok(id)
     }
 

@@ -58,6 +58,15 @@ impl Tx<'_> {
 }
 
 impl BrowserStore {
+    pub fn tell_sync_deleted(&self, profile: &ProfileId) -> Result<(), ActionError> {
+        self.dispatch_batch_with(|tx| {
+            let deleted = !tx.s.profiles.contains_key(profile);
+            tx.set_sync_deleted(profile, deleted);
+            Ok(())
+        })
+        .map(drop)
+    }
+
     pub fn profile_data_deleted(&self, finished: &ProfileDataToDelete) -> Result<(), ActionError> {
         self.dispatch_batch_with(|tx| {
             tx.data_deleted(finished);

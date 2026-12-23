@@ -2,7 +2,7 @@ use crate::platform::host as native;
 pub(super) use native::computer_name;
 #[cfg(windows)]
 pub(crate) use native::ordinary_default_folder;
-pub(crate) use native::os_label;
+pub(crate) use native::{machine_id, os_label};
 
 #[cfg(not(windows))]
 pub(crate) fn ordinary_default_folder() -> Option<std::path::PathBuf> {

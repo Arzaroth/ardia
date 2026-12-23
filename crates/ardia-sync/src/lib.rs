@@ -291,6 +291,7 @@ pub fn this_device_details(version: String) -> DeviceDetails {
     DeviceDetails {
         version: Some(version),
         os: host::os_label(),
+        machine: host::machine_id(),
     }
 }
 
@@ -724,7 +725,7 @@ impl SyncEngine {
             return;
         }
         if enabled && let Some(device) = device {
-            let unlocked = self.unlock(&device);
+            let unlocked = !self.copied_from_elsewhere() && self.unlock(&device);
             self.inner.lock().writer.run_launch_effects();
             if unlocked {
                 self.load_saved_state();
@@ -814,6 +815,12 @@ impl SyncEngine {
             }
         }
         ardia_state::settled::Settled::of(settled, committed)
+    }
+
+    fn copied_from_elsewhere(&self) -> bool {
+        let inner = self.inner.lock();
+        let doc = inner.doc.lock();
+        adapters::spaces::copied_from_elsewhere(&doc, &self.details.machine)
     }
 
     fn unlock(&self, device: &str) -> bool {
@@ -1806,6 +1813,7 @@ impl SyncEngine {
                     });
             }
             writer.owe_acks(retired.unlinked);
+            adapters::spaces::note_spaces(&mut meta, &state, &self.details.machine, now_ms());
             links::app_scope_of(&mut meta, scopes, now_ms());
             links::freeze_removals(&mut meta, scopes, &state);
         }
@@ -2004,6 +2012,7 @@ impl SyncEngine {
             }
             writer.consent_from(ardia_telemetry::counts::consent_in_scope());
             let here = self.host.state();
+            adapters::spaces::note_spaces(&mut fresh, &here, &self.details.machine, now_ms());
             session_marks::mark_new_sync(&mut fresh, writer, here.sync_mark());
             writer.outside().using(Some(device), Some(folder));
             let setup = store::new_setup();
@@ -2094,7 +2103,8 @@ impl SyncEngine {
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
-            (doc.enabled && inner.status.state == SyncState::Locked)
+            let copied = adapters::spaces::copied_from_elsewhere(&doc, &self.details.machine);
+            (doc.enabled && inner.status.state == SyncState::Locked && !copied)
                 .then(|| (doc.device_id.clone(), doc.folder.clone()))
         };
         let (device, folder, rejoin) = match locked {
