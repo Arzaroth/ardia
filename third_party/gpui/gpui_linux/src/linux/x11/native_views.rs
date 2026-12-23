@@ -465,6 +465,7 @@ pub(crate) struct X11NativeViews {
     xcb: Rc<XCBConnection>,
     window: xproto::Window,
     focus_moved: xproto::Atom,
+    moved_to: Cell<Option<xproto::Window>>,
     shapes: bool,
     window_shape: Cell<Option<WindowShape>>,
     scale: Cell<f32>,
@@ -520,6 +521,7 @@ impl X11NativeViews {
             xcb,
             window,
             focus_moved,
+            moved_to: Cell::new(None),
             shapes,
             window_shape: Cell::default(),
             scale: Cell::new(1.),
@@ -1332,6 +1334,7 @@ impl X11NativeViews {
         self.xcb
             .set_input_focus(xproto::InputFocus::PARENT, target, x11rb::CURRENT_TIME)
             .log_err();
+        self.moved_to.set(Some(target));
         self.tell_window_manager_focus_moved();
     }
 
@@ -1363,7 +1366,15 @@ impl X11NativeViews {
         target.is_some()
     }
 
+    fn is_view(&self, id: NativeViewId, window: xproto::Window) -> bool {
+        self.views
+            .borrow()
+            .iter()
+            .any(|attached| attached.id == id && attached.view == window)
+    }
+
     pub(crate) fn window_lost_focus(&self) {
+        self.moved_to.set(None);
         self.view_may_return.set(true);
     }
 
@@ -1533,7 +1544,9 @@ impl X11NativeViews {
             .container_of(id)
             .is_some_and(|container| self.input_focus_ancestors().contains(&container));
         if still_focused {
-            self.tell_window_manager_focus_moved();
+            if self.moved_to.take().is_none_or(|to| !self.is_view(id, to)) {
+                self.tell_window_manager_focus_moved();
+            }
             self.note_view_with_keys(Some(id));
             self.notify_focused(id);
         }

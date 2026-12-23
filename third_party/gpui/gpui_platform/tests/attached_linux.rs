@@ -1977,26 +1977,37 @@ mod linux_host {
         manager.map_window(dialog).unwrap();
         manager.sync().unwrap();
         let focus = || manager.get_input_focus().unwrap().reply().unwrap().focus;
-        let time_known = Cell::new(x11rb::CURRENT_TIME);
-        let read_time = || {
+        let focus_moved = manager
+            .intern_atom(false, b"_ARDIA_FOCUS_MOVED")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        let told = || {
             manager.sync().unwrap();
+            let mut times = Vec::new();
             while let Some(event) = manager.poll_for_event().unwrap() {
-                if let Event::PropertyNotify(event) = event {
-                    time_known.set(event.time);
+                if let Event::PropertyNotify(event) = event
+                    && event.atom == focus_moved
+                {
+                    times.push(event.time);
                 }
             }
-            time_known.get()
+            times
         };
 
         for wanted in [Some(id), None] {
             focus_window(host, &manager, xid);
+            told();
             window.set_focused_native_view(wanted);
             host.pump_for(Duration::from_millis(100));
             assert_ne!(focus(), dialog);
-            let time = read_time();
-            assert_ne!(time, x11rb::CURRENT_TIME, "the window manager hears of it");
+            let times = told();
+            assert_eq!(times.len(), 1, "the window manager hears of one move once");
+            host.pump_for(Duration::from_millis(200));
+            assert!(told().is_empty(), "nothing moves by itself afterwards");
             manager
-                .set_input_focus(xproto::InputFocus::PARENT, dialog, time)
+                .set_input_focus(xproto::InputFocus::PARENT, dialog, times[0])
                 .unwrap();
             manager.sync().unwrap();
             assert_eq!(focus(), dialog, "the dialog gets the keys");
