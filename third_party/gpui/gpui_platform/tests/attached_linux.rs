@@ -425,6 +425,7 @@ mod linux_host {
         );
         a_window_builds_no_pipelines_until_it_draws(&host, &platform, &engine);
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
+        a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
@@ -1949,6 +1950,64 @@ mod linux_host {
         engine.destroy_window(page).unwrap();
         engine.destroy_window(other_app).unwrap();
         engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+    ) {
+        let (manager, _) = x11rb::connect(None).expect("an X connection for the window manager");
+        let (window, xid) = open_window(platform, 43);
+        host.pump_until(|| is_viewable(&manager, xid), "the GPUI window to map");
+        manager
+            .change_window_attributes(
+                xid,
+                &xproto::ChangeWindowAttributesAux::new()
+                    .event_mask(xproto::EventMask::PROPERTY_CHANGE),
+            )
+            .unwrap();
+        let page = create_page(&manager);
+        let id = NativeViewId::for_test(43);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+        window.draw(&scene_with_page(id, window.scale_factor()));
+        host.pump_until(|| is_viewable(&manager, page), "the page to show");
+        let dialog = create_page(&manager);
+        manager.map_window(dialog).unwrap();
+        manager.sync().unwrap();
+        let focus = || manager.get_input_focus().unwrap().reply().unwrap().focus;
+        let time_known = Cell::new(x11rb::CURRENT_TIME);
+        let read_time = || {
+            manager.sync().unwrap();
+            while let Some(event) = manager.poll_for_event().unwrap() {
+                if let Event::PropertyNotify(event) = event {
+                    time_known.set(event.time);
+                }
+            }
+            time_known.get()
+        };
+
+        for wanted in [Some(id), None] {
+            focus_window(host, &manager, xid);
+            window.set_focused_native_view(wanted);
+            host.pump_for(Duration::from_millis(100));
+            assert_ne!(focus(), dialog);
+            let time = read_time();
+            assert_ne!(time, x11rb::CURRENT_TIME, "the window manager hears of it");
+            manager
+                .set_input_focus(xproto::InputFocus::PARENT, dialog, time)
+                .unwrap();
+            manager.sync().unwrap();
+            assert_eq!(focus(), dialog, "the dialog gets the keys");
+        }
+
+        focus_window(host, &manager, manager.setup().roots[0].root);
+        drop(attachment);
+        drop(window);
+        manager.destroy_window(page).unwrap();
+        manager.destroy_window(dialog).unwrap();
+        manager.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
     }
 

@@ -17,6 +17,7 @@ use x11rb::{
         shape::{self, ConnectionExt as _},
         xproto::{self, ConnectionExt as _},
     },
+    wrapper::ConnectionExt as _,
     xcb_ffi::XCBConnection,
 };
 
@@ -463,6 +464,7 @@ struct HostVisual {
 pub(crate) struct X11NativeViews {
     xcb: Rc<XCBConnection>,
     window: xproto::Window,
+    focus_moved: xproto::Atom,
     shapes: bool,
     window_shape: Cell<Option<WindowShape>>,
     scale: Cell<f32>,
@@ -504,7 +506,11 @@ impl Drop for X11NativeViewAttachment {
 }
 
 impl X11NativeViews {
-    pub(crate) fn new(xcb: Rc<XCBConnection>, window: xproto::Window) -> Rc<Self> {
+    pub(crate) fn new(
+        xcb: Rc<XCBConnection>,
+        window: xproto::Window,
+        focus_moved: xproto::Atom,
+    ) -> Rc<Self> {
         let shapes = xcb
             .extension_information(shape::X11_EXTENSION_NAME)
             .ok()
@@ -513,6 +519,7 @@ impl X11NativeViews {
         Rc::new(Self {
             xcb,
             window,
+            focus_moved,
             shapes,
             window_shape: Cell::default(),
             scale: Cell::new(1.),
@@ -1317,10 +1324,28 @@ impl X11NativeViews {
             || self.is_key_window(focus.focus)
             || (focus.focus != press.child && self.id_for_view(focus.focus).is_some())
         {
-            self.xcb
-                .set_input_focus(xproto::InputFocus::PARENT, press.child, x11rb::CURRENT_TIME)
-                .log_err();
+            self.move_focus(press.child);
         }
+    }
+
+    fn move_focus(&self, target: xproto::Window) {
+        self.xcb
+            .set_input_focus(xproto::InputFocus::PARENT, target, x11rb::CURRENT_TIME)
+            .log_err();
+        self.tell_window_manager_focus_moved();
+    }
+
+    pub(crate) fn tell_window_manager_focus_moved(&self) {
+        self.xcb
+            .change_property8(
+                xproto::PropMode::APPEND,
+                self.window,
+                self.focus_moved,
+                xproto::AtomEnum::STRING,
+                &[],
+            )
+            .log_err();
+        self.xcb.flush().log_err();
     }
 
     fn focus_view(&self, id: NativeViewId) -> bool {
@@ -1333,9 +1358,7 @@ impl X11NativeViews {
             })
             .map(|attached| attached.view);
         if let Some(view) = target {
-            self.xcb
-                .set_input_focus(xproto::InputFocus::PARENT, view, x11rb::CURRENT_TIME)
-                .log_err();
+            self.move_focus(view);
         }
         target.is_some()
     }
@@ -1390,13 +1413,7 @@ impl X11NativeViews {
         if self.key_window.get().is_none() {
             self.key_window.set(self.create_key_window().log_err());
         }
-        self.xcb
-            .set_input_focus(
-                xproto::InputFocus::PARENT,
-                self.key_window.get().unwrap_or(self.window),
-                x11rb::CURRENT_TIME,
-            )
-            .log_err();
+        self.move_focus(self.key_window.get().unwrap_or(self.window));
         self.note_view_with_keys(None);
     }
 
@@ -1407,9 +1424,7 @@ impl X11NativeViews {
     fn leave_keys_on_window(&self) {
         let focus = self.input_focus_ancestors();
         if focus.first() != Some(&self.window) && focus.contains(&self.window) {
-            self.xcb
-                .set_input_focus(xproto::InputFocus::PARENT, self.window, x11rb::CURRENT_TIME)
-                .log_err();
+            self.move_focus(self.window);
         }
     }
 
@@ -1518,6 +1533,7 @@ impl X11NativeViews {
             .container_of(id)
             .is_some_and(|container| self.input_focus_ancestors().contains(&container));
         if still_focused {
+            self.tell_window_manager_focus_moved();
             self.note_view_with_keys(Some(id));
             self.notify_focused(id);
         }
