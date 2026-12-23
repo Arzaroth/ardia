@@ -38,7 +38,7 @@ mod profile_waits;
 use crate::platform::coordinator_platform as platform;
 mod pump;
 mod queued_records;
-mod quit;
+pub(crate) mod quit;
 mod spare_renderer;
 mod top_app;
 mod ui_host;
@@ -162,6 +162,8 @@ pub struct AppCoordinator {
     pub(crate) capture_possible: AtomicBool,
     pub(crate) platform: platform::State,
     effects: Mutex<Vec<ShellEffect>>,
+    pub(crate) waited_for_session_end: Mutex<std::time::Duration>,
+    pub(crate) sign_out: ardia_state::launch_rescue::SignOut,
     pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
@@ -178,6 +180,7 @@ pub struct AppCoordinator {
     pub(crate) held_windows: crate::held_windows::HeldWindows,
     pub(crate) closed_window_owed: AtomicBool,
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
+    until_window_visible: Mutex<Option<Vec<crate::counted::Counted<Job>>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) first_window_tabs_shown: AtomicBool,
     pub(crate) first_window_hold_since: Mutex<Option<std::time::Instant>>,
@@ -292,6 +295,8 @@ impl AppCoordinator {
             capture_possible: AtomicBool::new(false),
             platform: platform::State::default(),
             effects: Mutex::new(Vec::new()),
+            waited_for_session_end: Mutex::default(),
+            sign_out: Default::default(),
             key_history: Mutex::default(),
             jobs: Mutex::new(VecDeque::new()),
             feed,
@@ -306,6 +311,7 @@ impl AppCoordinator {
             reconcile_runs: AtomicU64::new(0),
             windows_waiting_to_show: AtomicBool::new(false),
             launch_tail: Mutex::new(Vec::new()),
+            until_window_visible: Mutex::new(Some(Vec::new())),
             shows_windows_before_tabs: AtomicBool::new(false),
             first_window_tabs_shown: AtomicBool::new(false),
             first_window_hold_since: Mutex::new(None),

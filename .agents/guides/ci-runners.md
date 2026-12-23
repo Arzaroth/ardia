@@ -4,6 +4,13 @@
 Every job runs on one of them unless it is on the short Blacksmith allowlist below, which is for the heavy builds that
 still need more cores, Xcode 27 or a sticky disk.
 
+## When a release needs the machines
+
+GitHub starts waiting jobs oldest first and has no priorities. `scripts/agent/ci-lane release --minutes 90 --reason "nightly 2"`
+holds CI for a release, and `scripts/agent/ci-lane normal` gives it back. A hold always ends by itself, after four hours at
+most. `scripts/release/nightly.mjs` does both for the builds it starts. `scripts/agent/run` waits for it before a CI run; the release's own runs set `ARDIA_CI_LANE=release`. Pull request
+workflows don't obey it yet (#13659). The switch is a file on the `ci-lane` branch, read through git, so it costs no API quota.
+
 ## Free GitHub runners (the default)
 
 | Label | Machine | Used for |
@@ -11,6 +18,7 @@ still need more cores, Xcode 27 or a sticky disk.
 | `ubuntu-24.04-arm` | Native arm64 | reserved for lightweight native ARM64 checks |
 | `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, deploys, symbolication, the engine bots, `rust.yml`'s Linux jobs, `mobile-core.yml` `rust` and `android` (with `mobile-ci` fast profile and `prebuilt` cache), `gpui.yml`'s `linux-test` shards and `GPUI Linux shards` check, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Android app and lab APK, Linux engine fixtures, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs, `scripts/agent/run --runner ubuntu` |
 | `macos-26` | M1, 3 vCPU, 7 GB | `gpui.yml` `macos-lint` (scoped macOS Clippy with its own pruned cache), `core-rs (macos-latest)`, `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `ios-release.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests` (sync and four root shards when release preflight needs fresh coverage), `scripts/agent/run` on CI (its default `macos` runner) |
+| `macos-15` | M1, 3 vCPU, 7 GB | only `scripts/agent/run --runner macos-15`, by hand, to try something on the oldest macOS GitHub still has (Ardia supports 14 and later); no Cargo cache |
 | `windows-latest` | 4 vCPU, 16 GB | `gpui.yml` `windows` shards (unpacks and executes the `windows-build` archive via an NTFS junction at the build root), `core-rs (windows-latest)`, `scripts/agent/run --runner windows` |
 | `windows-11-arm` | 4 vCPU, 16 GB | the native Windows Arm64 installer verification (`windows.yml` `gpui-arm64`, downloading the cross-built installer from `gpui-arm64-build`), `scripts/agent/run --runner windows-arm` |
 
@@ -68,8 +76,10 @@ request labelled `full-ci`, and on a ready-for-review pull request whose diff to
 `rust-toolchain.toml`, `version.env` and the helpers those builds run). The installers and the multi-distro install
 tests also need a `FULL` path: the platform's `scripts/`, its workflow or `engine/`. `Linux GPUI (arm64)` and `Windows GPUI (arm64)` build on
 `main`, releases, and pull requests labelled `full-ci` (and `Linux GPUI (arm64)` when `packages/ardiacore/prebuilt-engines-linux-arm64.tsv` changes), and skip regular pull
-requests. Any other pull request (or draft pull request without `full-ci` or `land`) runs `Linux GPUI (x64)`, `Windows GPUI (x64)` and `Windows GPUI (arm64)` on `ubuntu-24.04` as one notice step, so the
-check names stay and pass while `GPUI lint`, `GPUI Linux` and `GPUI lint (Windows)` build and test what it changed.
+requests. Any other pull request (or draft pull request without `full-ci` or `land`) shows
+`Linux GPUI (x64)`, `Windows GPUI (x64)` and `Windows GPUI (arm64)` as skipped, while `GPUI lint`, `GPUI Linux` and `GPUI lint (Windows)`
+build and test what it changed. A job is skipped only when `identity` clearly answers `false`, and never in a release: without a
+clear answer it runs and fails.
 
 `GPUI macOS (native)` uses 6 vCPU at $0.080/min. The earlier 12-vCPU choice (#8593) measured full-workspace
 builds. With focused selectors and a smaller test cache, warm 12-vCPU runs took 114–124 seconds (#11898).

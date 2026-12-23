@@ -75,6 +75,7 @@ class Browser(
     val engine: DevelopmentWebViewEngine,
     val downloads: DownloadCenter,
     val pictures: TabPictures,
+    val blocking: AndroidBlocking,
     private val scope: CoroutineScope,
 ) {
     private val surfaceState = MutableStateFlow(Surface.Start)
@@ -118,7 +119,9 @@ class Browser(
 
     val reading: Reading = Reading.live(context, engine, scope) { url, isPrivate -> openTab(url, TabOrigin.LINK, isPrivate) }
 
-    val blocking: AndroidBlocking = AndroidBlocking(context, store, scope).also { it.attach(engine) }
+    init {
+        blocking.attach(engine)
+    }
 
     val nowPlaying: NowPlaying = NowPlaying(engine, scope, ::showTab)
 
@@ -242,6 +245,7 @@ class Browser(
     fun start() {
         blocking.startPreparing()
         NativePictureInPicture.bind({ engine }, { hostActivity?.get() }, ::handlePictureInPictureEvent, ::handleVideoAssistantUsage)
+        engine.shownPage.visible = { setOfNotNull(shownPageState.value?.id, peekState.value?.id) }
         engine.onPrivateBrowsingEnded = {
             blocking.endPrivateBrowsing()
             clearPrivateSession()
@@ -266,8 +270,12 @@ class Browser(
     }
 
     fun runAutoArchive() {
-        store.apply(TabAction.RunAutoArchive(archiveInterval()))
+        val interval = archiveInterval()
+        if (interval == AutoArchiveInterval.NEVER) return
+        store.apply(TabAction.RunAutoArchive(interval, tabsInUse()))?.endedPageIds?.forEach(::forgetPage)
     }
+
+    fun tabsInUse(): List<String> = (nowPlaying.shelf.value.filterValues { it.playing }.keys + engine.inUse.ids).toList()
 
     fun archiveInterval(): AutoArchiveInterval = when (store.text(SettingKey.AUTO_ARCHIVE_INTERVAL)) {
         "oneHour" -> AutoArchiveInterval.ONE_HOUR
@@ -400,6 +408,8 @@ class Browser(
         openSearch(origin)
     }
 
+    fun newTabLike(tab: Tab) = if (tab.isPrivate) newIncognitoTab() else newRegularTab()
+
     fun newIncognitoTab() {
         if (setIncognito(true)) newTab()
     }
@@ -491,10 +501,10 @@ class Browser(
         } else {
             PageSetup(url = url, title = title.orEmpty(), isPrivate = opened.isPrivate, savedState = savedState, firstVisit = kind)
         }
-        val page = engine.open(opened.id, setup)
+        val page = engine.open(opened.id, setup, primed = !select)
         watch(page)
         if (savedState != null) recordCarriedVisit(opened.id, page, url, title.orEmpty(), transitionOf(kind))
-        if (select) showTab(opened.id) else peekState.value?.let(::keepPeekLive)
+        if (select) showTab(opened.id)
         return opened.id
     }
 
@@ -514,10 +524,15 @@ class Browser(
         return true
     }
 
-    fun closeTab(id: String) {
+    fun layoutChanged() {
+        frozenSwipeState.value = null
+    }
+
+    fun closeTab(id: String, next: String? = null) {
         if (peekState.value?.sourceTabId == id) endPeek(lingers = false)
         val wasSelected = store.snapshot.value.selectedId == id
         val tab = tab(id)
+        if (wasSelected && next != null) store.apply(TabAction.Select(next))
         store.apply(TabAction.Close(id))
         forgetPage(id)
         pictures.forget(id)
@@ -1033,12 +1048,6 @@ class Browser(
         if (engine.existing(page.id) == null) return
         engine.open(page.id, PageSetup(url = page.state.value.url, isPrivate = page.isPrivate))
         engine.show(page.id)
-    }
-
-    private fun keepPeekLive(peek: Peek) {
-        val source = engine.existing(peek.sourceTabId)?.takeIf { it.state.value.isLive }
-        source?.let { engine.open(it.id, PageSetup(url = it.state.value.url, isPrivate = it.isPrivate)) }
-        engine.open(peek.id, PageSetup(url = peek.url, isPrivate = peek.isPrivate))
     }
 
     private fun watchPeek(page: Page) {

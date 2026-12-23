@@ -497,6 +497,7 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -699,6 +700,7 @@ jobs:
           full_hash=$(tr ' ' '\n' <<<"$full_packages" | sort -u | sha256sum | cut -c1-16)
           {
             echo "packages=$packages"
+            echo "full_packages=$full_packages"
             echo "hash=$hash"
             echo "full_hash=$full_hash"
             echo "period=$(( $(date +%s) / (6 * 86400) ))"
@@ -706,7 +708,6 @@ jobs:
               echo "restore_keys="
             else
               echo "restore_keys<<EOF"
-              echo "apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${hash}-"
               echo "apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${full_hash}-"
               echo "EOF"
             fi
@@ -716,7 +717,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
-          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.hash }}-${{ steps.apt-meta.outputs.period }}
+          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.full_hash }}-${{ steps.apt-meta.outputs.period }}
           restore-keys: ${{ steps.apt-meta.outputs.restore_keys }}
       - uses: ./.github/actions/tune-runner
         with:
@@ -724,10 +725,10 @@ jobs:
       - name: Start Linux runtime packages
         env:
           ARDIA_APT_EATMYDATA: "1"
-          PACKAGES: ${{ steps.apt-meta.outputs.packages }}
+          PACKAGES: ${{ matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true' && steps.apt-meta.outputs.full_packages || steps.apt-meta.outputs.packages }}
           ARDIA_APT_OFFLINE: "1"
           ARDIA_APT_CACHE_READ_ONLY: ${{ matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main' || steps.packages.outputs.cache-hit == 'true' }}
-          ARDIA_APT_CACHE_EXTRA: ${{ (matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main') && steps.apt-meta.outputs.hash != steps.apt-meta.outputs.full_hash && startsWith(steps.packages.outputs.cache-matched-key, format('apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-{0}-', steps.apt-meta.outputs.full_hash)) && 'xvfb xauth mesa-vulkan-drivers' || '' }}
+          ARDIA_APT_CACHE_EXTRA: ${{ (matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main' || steps.packages.outputs.cache-hit == 'true') && steps.apt-meta.outputs.hash != steps.apt-meta.outputs.full_hash && startsWith(steps.packages.outputs.cache-matched-key, format('apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-{0}-', steps.apt-meta.outputs.full_hash)) && 'xvfb xauth mesa-vulkan-drivers' || '' }}
         run: |
           set -euo pipefail
           echo "LD_PRELOAD=" >> "$GITHUB_ENV"
@@ -775,7 +776,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
-          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.hash }}-${{ steps.apt-meta.outputs.period }}
+          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.full_hash }}-${{ steps.apt-meta.outputs.period }}
       - name: Portable tests and harnesses
         env:
           GPUI_TESTS_DEADLINE: 900
@@ -828,7 +829,7 @@ jobs:
   linux-shards:
     name: GPUI Linux shards
     needs: [plan, linux, linux-test]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_linux_portable == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -838,10 +839,7 @@ jobs:
           LINUX_RESULT: ${{ needs.linux-test.result }}
           NEED_LINUX: ${{ needs.plan.outputs.run_linux_portable }}
         run: |
-          if [ "$NEED_LINUX" = false ]; then
-            echo "::notice::No portable or Linux crates changed. Skipping Linux tests and report download."
-            exit 0
-          fi
+          [ "$NEED_LINUX" = true ] || { echo "::error::GPUI Linux shards ran unexpectedly with NEED_LINUX=$NEED_LINUX"; exit 1; }
           [ "$BUILD_RESULT" = success ] || { echo "::error::GPUI Linux (x64) build ended $BUILD_RESULT"; exit 1; }
           [ "$LINUX_RESULT" = success ] || { echo "::error::GPUI Linux shards ended $LINUX_RESULT"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1005,7 +1003,7 @@ jobs:
           GPUI_FFMPEG_STATUS: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.status', runner.temp) || '' }}
           GPUI_FFMPEG_LOG: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.log', runner.temp) || '' }}
           UNIFY_CRATES: >-
-            ${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' ||
+            ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' ||
             (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,')))
             && needs.plan.outputs.macos_unify_crates_csv || '' }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
@@ -1506,6 +1504,8 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "128"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -1836,7 +1836,7 @@ jobs:
   windows-shards:
     name: GPUI Windows shards
     needs: [plan, windows-build, windows]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows_tests != 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1846,10 +1846,7 @@ jobs:
           WINDOWS_RESULT: ${{ needs.windows.result }}
           WINDOWS_TESTS: ${{ needs.plan.outputs.windows_tests }}
         run: |
-          if [ "$WINDOWS_TESTS" = none ]; then
-            echo "::notice::No Windows code or platform inputs changed. Skipping Windows tests and report download."
-            exit 0
-          fi
+          [ "$WINDOWS_TESTS" != none ] || { echo "::error::GPUI Windows shards ran unexpectedly with WINDOWS_TESTS=$WINDOWS_TESTS"; exit 1; }
           [ "$BUILD_RESULT" = success ] || { echo "::error::GPUI Windows (x64) build ended $BUILD_RESULT"; exit 1; }
           [ "$WINDOWS_RESULT" = success ] || { echo "::error::GPUI Windows shards ended $WINDOWS_RESULT"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1894,6 +1891,7 @@ jobs:
           NEED_MACOS_LINT: ${{ needs.plan.outputs.run_macos_lint }}
           NEED_BUNDLE: ${{ needs.plan.outputs.run_macos_bundle == 'true' && (github.event_name != 'push' || github.ref_type == 'tag') }}
           NEED_WINDOWS_LINT: ${{ needs.plan.outputs.run_windows_lint }}
+          NEED_WINDOWS: ${{ needs.plan.outputs.windows_tests != 'none' }}
         run: |
           set -euo pipefail
           failed=0
@@ -1912,12 +1910,12 @@ jobs:
           check_job "GPUI planner tests" "$NEED_PLANNER_TESTS" "$PLANNER_TESTS_RESULT"
           check_job "GPUI lint (Linux)" "$need_lint" "$LINT_RESULT"
           check_job "GPUI Linux (x64)" "$NEED_LINUX" "$LINUX_RESULT"
-          check_job "GPUI Linux shards" true "$LINUX_SHARDS_RESULT"
+          check_job "GPUI Linux shards" "$NEED_LINUX" "$LINUX_SHARDS_RESULT"
           check_job "GPUI macOS (native)" "$NEED_MACOS" "$MACOS_RESULT"
           check_job "GPUI lint (macOS)" "$NEED_MACOS_LINT" "$MACOS_LINT_RESULT"
           check_job "GPUI macOS bundle" "$NEED_BUNDLE" "$BUNDLE_RESULT"
           check_job "GPUI lint (Windows)" "$NEED_WINDOWS_LINT" "$WINDOWS_LINT_RESULT"
-          check_job "GPUI Windows shards" true "$WINDOWS_SHARDS_RESULT"
+          check_job "GPUI Windows shards" "$NEED_WINDOWS" "$WINDOWS_SHARDS_RESULT"
           exit "$failed"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6

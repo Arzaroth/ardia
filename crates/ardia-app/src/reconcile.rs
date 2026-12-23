@@ -43,7 +43,7 @@ const BLOCKED_RESTORE_CHROME_HOSTS: &[&str] = &[
     "webuijserror",
 ];
 
-fn engine_restore_url(url: &str) -> String {
+pub(crate) fn engine_restore_url(url: &str) -> String {
     let target = ardia_state::omnibox::url::to_engine_url(url);
     let lower = target.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("chrome://") {
@@ -279,6 +279,7 @@ impl AppCoordinator {
         self.take_dirty();
         self.show_held_windows_if_asked();
         let state = self.shown_state();
+        self.apply_page_scroll_bars(state.settings.page_scroll_bars);
         self.apply_link_keys(&state, &engine);
         self.apply_selection_search(&state, engine.as_ref());
         let requested = self.bridge.lock().gpui_requested.len();
@@ -374,7 +375,6 @@ impl AppCoordinator {
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
         self.apply_mouse_gestures(state.settings.mouse_gestures);
         self.apply_middle_click_autoscroll(state.settings.middle_click_autoscroll);
-        self.apply_page_scroll_bars(state.settings.page_scroll_bars);
     }
 
     fn primary_tabs_released(&self, has_primary: bool, primary_tabs: Option<WindowTabs>) -> bool {
@@ -2262,6 +2262,7 @@ impl AppCoordinator {
         ) {
             Ok(engine_tab) => {
                 self.bind_tab_in(tab, engine_tab, window, Some(profile));
+                self.note_page_opened_here(tab, engine_tab);
                 self.note_page_opened(listed);
                 self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
                 if let Some(page) = internal {
@@ -2457,6 +2458,7 @@ impl AppCoordinator {
         };
         if let Some(engine_tab) = engine_tab {
             self.bind_tab(tab, engine_tab, &listed.window_id);
+            self.note_page_opened_here(tab, engine_tab);
             if hidden {
                 let _ = engine.note_shown(engine_tab, false);
                 self.park_hidden_page(
@@ -5772,10 +5774,11 @@ mod tests {
                         &h.app.store().snapshot(),
                         &h.window,
                         event,
+                        ardia_ui::keybindings::PageKeyReach::Reserved,
                         || true,
                     );
                     assert_eq!(
-                        in_devtools,
+                        in_devtools.as_deref(),
                         (taken && event.key_code == f8).then_some("copyUrl")
                     );
                 }
@@ -5801,6 +5804,46 @@ mod tests {
                 preflight(&rebound, shortcut.is_some());
             }
         }
+    }
+
+    #[test]
+    fn mac_page_option_shortcut_waits_for_an_unclaimed_key_when_editing_is_unknown() {
+        use ardia_engine::{HostPolicy, KeyEvent, Modifiers};
+        use ardia_state::shortcuts::Shortcut;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Mac, false);
+        let window = h.app.engine_window(&h.window).unwrap();
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let event = KeyEvent {
+            key_code: 37,
+            characters: "@".into(),
+            characters_ignoring_modifiers: "l".into(),
+            modifiers: Modifiers::OPTION,
+            ..KeyEvent::default()
+        };
+        h.app
+            .dispatch_action(Action::SetShortcut {
+                id: "toggleSidebar".into(),
+                shortcut: Shortcut::parse_glyphs("⌥L"),
+            })
+            .unwrap();
+        h.pump_all();
+        h.app.take_effects();
+        assert_eq!(ardia_ui::UiHost::page_editing_text(&*h.app, &h.tab), None);
+        assert!(!policy.pre_handle_key(window, &event));
+        assert!(h.app.take_effects().is_empty());
+        assert!(policy.handle_key(window, &event));
+        assert!(matches!(h.app.take_effects().as_slice(),
+            [ShellEffect::RunCommand { command, .. }] if command == "toggleSidebar"
+        ));
+        assert!(!policy.handle_key(
+            window,
+            &KeyEvent {
+                modifiers: Modifiers::COMMAND,
+                ..event
+            }
+        ));
     }
 
     #[test]
@@ -5900,12 +5943,42 @@ mod tests {
                 .unwrap();
             assert!(!pre_handle(), "the disabled binding stays with the link");
             h.app
+                .dispatch_action(Action::SetShortcut {
+                    id: "returnToPinnedUrl".into(),
+                    shortcut: ardia_state::shortcuts::Shortcut::parse_glyphs("⌥L"),
+                })
+                .unwrap();
+            let option = KeyEvent {
+                key_code: 37,
+                characters: "@".into(),
+                characters_ignoring_modifiers: "l".into(),
+                modifiers: Modifiers::OPTION,
+                ..KeyEvent::default()
+            };
+            focus_link(&tab, "child", false);
+            assert!(!ardia_engine::HostPolicy::pre_handle_key(
+                &policy,
+                engine_window,
+                &option
+            ));
+            assert!(ardia_engine::HostPolicy::handle_key(
+                &policy,
+                engine_window,
+                &option
+            ));
+            h.app
+                .dispatch_action(Action::ReturnToPinnedUrl { tab: tab.clone() })
+                .unwrap();
+            visit("https://mail.test/#inbox");
+            assert!(!ardia_engine::HostPolicy::handle_key(
+                &policy,
+                engine_window,
+                &option
+            ));
+            h.app
                 .dispatch_action(Action::ResetShortcut {
                     id: "returnToPinnedUrl".into(),
                 })
-                .unwrap();
-            h.app
-                .dispatch_action(Action::ReturnToPinnedUrl { tab })
                 .unwrap();
         }
     }
@@ -6383,6 +6456,65 @@ mod tests {
             counts.get("linux_engine_tabs_adopted").is_none(),
             "a Windows adoption never counts as a Linux one: {counts:?}"
         );
+    }
+
+    #[test]
+    fn a_clicked_new_tab_link_peeks_on_windows_only_when_the_engine_saw_the_click() {
+        const ELSEWHERE: &str = "https://elsewhere.example/";
+        for (opens_in, pinned, clicked, peeks) in [
+            ("peek", false, true, true),
+            ("tab", true, true, true),
+            ("tab", false, true, false),
+            ("peek", true, false, false),
+        ] {
+            let case = format!("opens in {opens_in}, pinned {pinned}, clicked {clicked}");
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(EngineBackend::Windows, false);
+            h.slots(Vec::new());
+            h.app
+                .dispatch_action(ardia_state::Action::UpdateSettings {
+                    patch: ardia_state::settings::SettingsPatch::new()
+                        .set("newTabLinksOpenIn", opens_in),
+                    from_sync: false,
+                })
+                .expect("the setting is saved");
+            if pinned {
+                h.app
+                    .dispatch_action(ardia_state::Action::SetPin {
+                        tab: h.tab.clone(),
+                        pin: Some(ardia_state::model::TabPin::Row),
+                    })
+                    .expect("the tab is pinned");
+            }
+            let page = h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned();
+            let peek = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .shown_peek(h.window.as_str())
+                    .and_then(|peek| peek.source_tab_id.clone())
+            };
+            let listed = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .window(h.window.as_str())
+                    .map_or(0, |window| window.tab_ids.len())
+            };
+            let before = listed(&h);
+            crate::peek_links::note_mouse_up(0, Instant::now());
+            h.engine_sends(
+                "tab.opened",
+                json!({
+                    "adopt": "ardiacore:81", "url": ELSEWHERE, "foreground": true,
+                    "window": false, "profile": "", "opener": page, "parent": "0",
+                    "fromClick": clicked
+                }),
+            );
+            h.wait_until(|h| peek(h).is_some() || listed(h) > before);
+            assert_eq!(peek(&h), peeks.then(|| h.tab.clone()), "{case}");
+        }
     }
 
     #[test]
@@ -8775,6 +8907,7 @@ mod tests {
                 pending_restore: Some(1),
                 pending_extension: Some(Box::new(crate::extensions::PendingExtension::Action(
                     "a".into(),
+                    None,
                 ))),
                 new_tab: true,
                 theme_stale: true,
@@ -8787,6 +8920,10 @@ mod tests {
                     over_new_tab: Some(crate::coordinator::HomeOverNewTab::Committed(1)),
                 },
                 first_page: crate::coordinator::FirstPage::Committed,
+                opened_here: Some(crate::stopped_loads::OpenedHere {
+                    page: ardia_engine::EngineTabId::from_raw(1).unwrap(),
+                    stopped_at: None,
+                }),
             };
             runtime.media_access = Some(ardia_engine::MediaAccess {
                 camera: true,

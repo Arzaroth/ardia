@@ -436,6 +436,10 @@ impl Shell {
 pub const WINDOWS_APP_ID: &str = "Ardia.Browser";
 pub const WINDOWS_APP_NAME: &str = "Ardia";
 
+pub(crate) fn claim_identity(cx: &mut App) {
+    Shell::install_identity(cx);
+}
+
 pub fn install(
     cx: &mut App,
     coordinator: Arc<AppCoordinator>,
@@ -503,6 +507,13 @@ pub fn install(
             }
         })
         .detach();
+    }
+    {
+        let coordinator = coordinator.clone();
+        cx.on_session_end(move |step| match step {
+            gpui::SessionEnd::Asked => coordinator.save_before_the_session_ends(),
+            gpui::SessionEnd::Cancelled => coordinator.session_goes_on(),
+        });
     }
     watch_closed_windows(coordinator.clone(), cx);
     if crate::hidden_frames::nudges_hidden_windows(coordinator.config().background) {

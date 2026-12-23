@@ -48,7 +48,7 @@ use gpui::{
     popup::PopupOptions,
     px, size,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_wgpu::{CompositorGpuHint, DeviceRecovery, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 #[derive(Default)]
 pub(crate) struct Callbacks {
@@ -140,6 +140,7 @@ pub struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    recovery_wait: Option<Duration>,
     presentation: PresentationState,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
@@ -663,6 +664,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            recovery_wait: None,
             presentation: PresentationState::Unpresented,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -874,6 +876,10 @@ impl<T: PartialEq> FrameCallbacks<T> {
         true
     }
 
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     fn done(&mut self, callback: &T) -> bool {
         if self.pending.as_ref() != Some(callback) && self.delayed.as_ref() != Some(callback) {
             return false;
@@ -913,6 +919,24 @@ mod frame_callback_tests {
         callbacks.pending = Some(2);
         assert!(callbacks.demand(deadline, TIMEOUT).is_none());
         assert!(!callbacks.recover(deadline + delay, Some(TIMEOUT)));
+    }
+
+    #[test]
+    fn a_recovered_device_can_wake_every_frame_a_later_loss_drops() {
+        let mut now = Instant::now();
+        let mut callbacks = FrameCallbacks::default();
+        for lost in 1..=3 {
+            callbacks.pending = Some(lost);
+            let (delay, timer) = callbacks
+                .demand(now, TIMEOUT)
+                .unwrap_or_else(|| panic!("loss {lost} arms the watchdog"));
+            now += delay;
+            assert!(callbacks.should_wake(&timer), "loss {lost}");
+            assert!(callbacks.recover(now, Some(TIMEOUT)), "loss {lost}");
+            callbacks.forget();
+            assert!(!callbacks.should_wake(&timer), "loss {lost}");
+            assert!(!callbacks.done(&lost), "loss {lost}");
+        }
     }
 
     #[test]
@@ -1383,6 +1407,12 @@ impl WaylandWindowStatePtr {
     }
 
     fn complete_frame(&self) {
+        let delay = self
+            .state
+            .borrow_mut()
+            .recovery_wait
+            .take()
+            .unwrap_or(crate::linux::wayland::client::FRAME_RETRY_INTERVAL);
         let state = self.state.borrow();
 
         let frame_loop = self.frame_loop.get();
@@ -1412,7 +1442,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, delay);
             return;
         }
 
@@ -1421,7 +1451,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, delay);
             return;
         }
 
@@ -2621,14 +2651,13 @@ impl PlatformWindow for WaylandWindow {
                     .cast::<std::ffi::c_void>(),
             };
             match renderer.recover(&raw_window) {
-                Ok(()) => {
+                DeviceRecovery::Recovered => {
+                    self.0.frame_callbacks.borrow_mut().forget();
                     crate::fast::composition::wayland::Composition::renderers_lost(
                         &state.fast_composition,
                     );
                 }
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
+                DeviceRecovery::RetryIn(wait) => state.recovery_wait = Some(wait),
             }
 
             state.redraw_requested = true;
@@ -2680,6 +2709,11 @@ impl PlatformWindow for WaylandWindow {
             |renderer, frame| renderer.present_rendered(frame),
             || native_views.after_commit(),
         );
+        if renderer.device_lost() {
+            state.redraw_requested = true;
+            self.0.frame_loop.set(FrameLoop::RescheduleRequested);
+            return false;
+        }
         if drew {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
@@ -2694,7 +2728,7 @@ impl PlatformWindow for WaylandWindow {
         drew
     }
 
-    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) -> bool {
         crate::fast::composition::wayland::draw_composed(self, scene)
     }
 

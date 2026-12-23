@@ -1,6 +1,8 @@
 use ardia_browsing_core::tab_lifecycle::{CloseSide, LifecyclePolicy, after_close};
 
 use super::*;
+mod shared_pages;
+mod synced;
 
 #[cfg(test)]
 mod successor_tests;
@@ -651,7 +653,7 @@ impl Tx<'_> {
                 && (self.s.tabs.get(&active).is_some_and(|t| t.page.is_asleep())
                     || Some(&active) != w.active_tab())
             {
-                self.activate(&active);
+                self.show_after_close(&w.id, &active);
             }
         }
         if record && !closed.is_empty() {
@@ -724,15 +726,6 @@ impl Tx<'_> {
         self.remove_tabs(std::slice::from_ref(tab), false);
         self.out.tab = Some(previous.clone());
         Ok(())
-    }
-
-    pub(super) fn close_tabs_closed_elsewhere(&mut self, ids: &[TabId]) {
-        let regular: Vec<TabId> = ids
-            .iter()
-            .filter(|id| self.s.tabs.contains_key(*id) && !self.s.in_pinned_container(id.as_str()))
-            .cloned()
-            .collect();
-        self.close_tabs_recording(&regular, false, true);
     }
 
     pub(super) fn close_tabs_recording(
@@ -1242,7 +1235,7 @@ impl Tx<'_> {
                 },
             };
             if shown {
-                self.activate(&replacement);
+                self.show_after_close(&window, &replacement);
             } else if let Some(win) = self.window_mut(&window) {
                 win.active_tab_ids.insert(profile, replacement);
             }

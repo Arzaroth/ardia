@@ -39,6 +39,7 @@ static KEY_STARTED_NS: AtomicU64 = AtomicU64::new(0);
 static KEY_PERIOD: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LAST_ACTIVE_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_DONE: AtomicU64 = AtomicU64::new(0);
+static SLEPT_BEFORE_LAST_DONE_NS: AtomicU64 = AtomicU64::new(0);
 static LAST_ACTION: AtomicU64 = AtomicU64::new(0);
 static LAST_INPUT_NS: AtomicU64 = AtomicU64::new(0);
 static INPUT_WAIT_NS: AtomicU64 = AtomicU64::new(0);
@@ -136,6 +137,7 @@ fn within_this_period(start_ns: u64, store: impl FnOnce()) {
 fn note_done(culprit: Culprit, start_ns: u64, end_ns: u64) {
     if on_main() {
         within_this_period(start_ns, || {
+            SLEPT_BEFORE_LAST_DONE_NS.store(slept_ns(), Relaxed);
             LAST_DONE.store(stamped(culprit, end_ns), Relaxed);
         });
     }
@@ -187,6 +189,7 @@ pub struct SpanGuard {
     start: Option<Instant>,
     period: u64,
     previous: u8,
+    slept_before_ns: u64,
 }
 
 #[cfg_attr(debug_assertions, track_caller)]
@@ -202,12 +205,13 @@ pub fn span(span: Span) -> SpanGuard {
             start: None,
             period: 0,
             previous: OFF_MAIN,
+            slept_before_ns: 0,
         };
     }
-    let previous = if on_main() {
-        CURRENT_SPAN.swap(span as u8, Relaxed)
+    let (previous, slept_before_ns) = if on_main() {
+        (CURRENT_SPAN.swap(span as u8, Relaxed), slept_ns())
     } else {
-        OFF_MAIN
+        (OFF_MAIN, 0)
     };
     let period = current_period();
     SpanGuard {
@@ -215,6 +219,7 @@ pub fn span(span: Span) -> SpanGuard {
         start: Some(clock_now()),
         period,
         previous,
+        slept_before_ns,
     }
 }
 
@@ -232,6 +237,7 @@ impl SpanGuard {
                     ns_at(start),
                     ns_at(end),
                     us,
+                    slept_since_ns(self.slept_before_ns),
                     self.span.name(),
                     Some(self.period),
                 );
@@ -589,6 +595,7 @@ pub fn static_bytes() -> usize {
 mod tests {
     use super::*;
     use crate::hist::bucket_of;
+    use crate::report::{FPS_EVENT, SLOW_FRAME_EVENT};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -642,5 +649,149 @@ mod tests {
             mixed, 0,
             "samples counted under one period landed in another"
         );
+    }
+
+    const SIX: usize = 6;
+
+    fn assert_at_most_six_in_any_minute(times: &[Duration]) {
+        assert!(!times.is_empty());
+        for window in times.windows(SIX + 1) {
+            assert!(
+                window[SIX] - window[0] >= Duration::from_secs(60),
+                "{window:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_120_hz_animation_that_stutters_in_every_burst_reports_at_most_six_a_minute() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_for_tests();
+        let clock = freeze_clock(1_000_000);
+        report_fps(true);
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let budget = Duration::from_nanos(8_333_333);
+        let animate = |ticks: u32| {
+            clock.advance(budget * ticks);
+            cadence.submit(
+                Some(budget),
+                Some(FrameActivity::Animation),
+                Duration::ZERO,
+                None,
+            );
+        };
+        animate(1);
+        let started = clock.now();
+        let (mut bursts, mut times) = (0, Vec::new());
+        while clock.now() - started < Duration::from_secs(180) {
+            animate(5);
+            bursts += 1;
+            for _ in 0..3 {
+                animate(1);
+            }
+            for (name, _) in take_fps_events(0) {
+                assert_eq!(name, FPS_EVENT);
+                times.push(clock.now() - started);
+            }
+        }
+        assert!(bursts > 2_000, "{bursts}");
+        assert!((12..=18).contains(&times.len()), "{}", times.len());
+        assert_at_most_six_in_any_minute(&times);
+    }
+
+    #[test]
+    fn a_stream_of_over_budget_redraws_reports_at_most_six_slow_frames_a_minute() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_for_tests();
+        let clock = freeze_clock(1_000_000);
+        report_fps(true);
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let budget = Duration::from_nanos(8_333_333);
+        let started = clock.now();
+        let (mut redraws, mut times) = (0, Vec::new());
+        while clock.now() - started < Duration::from_secs(180) {
+            let work = Duration::from_millis(40);
+            cadence.submit_frame(
+                Some(budget),
+                FrameActivity::Click,
+                false,
+                None,
+                (clock.now()..clock.advance(work), work),
+                None,
+            );
+            redraws += 1;
+            clock.advance(Duration::from_millis(110));
+            for (name, _) in take_fps_events(0) {
+                assert_eq!(name, SLOW_FRAME_EVENT);
+                times.push(clock.now() - started);
+            }
+        }
+        assert!(redraws > 1_000, "{redraws}");
+        assert!((12..=18).contains(&times.len()), "{}", times.len());
+        assert_at_most_six_in_any_minute(&times);
+    }
+
+    #[test]
+    fn the_next_report_after_a_capped_stretch_says_how_many_incidents_it_left_out() {
+        let _guard = crate::tests::GLOBALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_for_tests();
+        let clock = freeze_clock(1_000_000);
+        report_fps(true);
+        let cadence = FrameCadence::new(FrameSlot::Main);
+        let budget = Duration::from_nanos(8_333_333);
+        let animate = |ticks: u32| {
+            clock.advance(budget * ticks);
+            cadence.submit(
+                Some(budget),
+                Some(FrameActivity::Animation),
+                Duration::ZERO,
+                None,
+            );
+        };
+        let burst = || {
+            animate(5);
+            for _ in 0..3 {
+                animate(1);
+            }
+            clock.advance(Duration::from_secs(3));
+            animate(1);
+            take_fps_events(0)
+        };
+        animate(1);
+        let drops = (0..10).flat_map(|_| burst()).collect::<Vec<_>>();
+        assert_eq!(drops.len(), SIX);
+        assert!(
+            drops
+                .iter()
+                .all(|(_, fields)| !fields.contains_key("skipped_reports"))
+        );
+        clock.advance(Duration::from_secs(60));
+        animate(1);
+        let after = burst();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].1["skipped_reports"], 4);
+        let next = burst();
+        assert_eq!(next.len(), 1);
+        assert!(!next[0].1.contains_key("skipped_reports"));
+        cadence.end_demand();
+        let work = Duration::from_millis(40);
+        cadence.submit_frame(
+            Some(budget),
+            FrameActivity::Click,
+            false,
+            None,
+            (clock.now()..clock.advance(work), work),
+            None,
+        );
+        let slow = take_fps_events(0);
+        assert_eq!(slow.len(), 1);
+        assert_eq!(slow[0].0, SLOW_FRAME_EVENT);
+        assert!(!slow[0].1.contains_key("skipped_reports"));
     }
 }

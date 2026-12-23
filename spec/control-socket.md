@@ -14,13 +14,16 @@ before its first line is read until the user allows it in the doorbell; a client
 and revoked, and the test-instance rule are in `spec/automation.md` › Who the program is. Every admitted connection is
 the owner: the methods below don't vary by client. `usage_counts.cli_socket_doorbells_shown` and
 `cli_socket_doorbell_<outcome>` (`once`, `half_hour`, `always`, `deny`, `unshown`, `timeout`, `left`, `stopped`,
-`unsaved`) count the doorbells and how they ended. A program the socket admitted can ask it for the engine's DevTools
+`unsaved`) count the doorbells a window really showed and how every ask ended; one that closed unanswered has no count of its own. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
 GPUI on Windows uses the same wire format on the local named pipe
 `\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
 additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
-when the primary is busy. Each name has a kernel limit of one server instance. The app publishes the IDs
+when the primary is busy. Each name has a kernel limit of one server instance.
+When a connection ends, its name waits until the program has read what is in the pipe or has left, for at most 2 s, and
+all names together for at most 250 ms when Ardia stops. A program paused for longer loses what it hadn't read. The
+connection then ends with `ERROR_PIPE_NOT_CONNECTED` (233). The app publishes the IDs
 after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
 links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to
 capacity receives an error with `id: null` and `code: busy`. The launcher can retry a capacity refusal or a disconnect
@@ -589,7 +592,10 @@ and fall back to CDP. An ambiguous failure after sending input must keep its own
   `clear` forgot isn't counted. `clear` forgets everything before the reply's `nextSeq`, and `cleared` says whether it took. `dropped` counts only up
   to the returned `nextSeq`, so paged reads never count a gap twice. Memory is fixed per tab: 150
   console warnings and errors, 50 other console messages, 100 failed and 150 other requests, each message cut to 1000
-  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. Only the tab's
+  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. A page's
+  process sends at most 5,000 warnings and errors, and 5,000 other messages, in one second. The rings take at most 10,000
+  of each from the whole tab, which only a page with frames in several processes can reach. The rest of that second is
+  left out, and one warning entry says how many. Only the tab's
   primary page is kept (not a prerender or the back-forward cache), and only frames Chrome's DevTools policy may
   inspect; a tab it may not inspect is `refused`, and a private tab keeps nothing. No headers, cookies or bodies are
   kept. Addresses lose their user name, password, query and fragment in the engine, and the app replaces tokens, keys,
@@ -813,7 +819,14 @@ four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and 
 `debug.windows` (read-only, no params) answers `{windows: [...]}` with one row per open window, private ones included:
 `category` (`main`, `little`, `private`, `settings`, `onboarding`, `import`, `intro`, `inspector`), `platform_key`, `platform_main`, `gpui_active`, `ardia_focused`,
 `visible`, `display_link_attached`, `drawables_parked`, `pending_presents`, `first_frame_drawn`, `frame_count`,
-`last_frame_age_ms`, `queued_keys` and `renderer`. On the Mac `renderer` says which presentation path the window's
+`last_frame_age_ms`, `queued_keys`, `stall_recoveries`, `stalled_with` and `renderer`. `stall_recoveries` counts how often
+the window restarted its frame source because it owed the screen a frame (dirty, or a drawn frame never presented) for
+several refreshes (at least 250 ms) since its last present while input kept arriving: GPUI checks after each input it
+dispatches (platform keys and mouse, keys forwarded from native views, input-method text), so an idle window adds no
+timer or wakeup. A restart counts only when it arms a frame source; a stall it doesn't end is restarted again at most
+every 2 s. A refused restart is retried after 250 ms, then 500 ms, 1 s and 2 s while it keeps being refused, and a present starts that wait over at 250 ms. Never while hidden, occluded or parked (macOS restarts
+the display link the way a tab switch does; other platforms don't restart and report 0). `stalled_with` is one number whose bits are the presentation flags set at the last restart, in fixed order: 1 `display_link_attached`, 2 `display_link_paused`, 4 `frame_demand_pending`, 8 `gesture_mode`, 16 `pending_material_motion`, 32 `presents_with_transaction`, 64 `uses_chrome_surfaces`, 128 `chrome_surfaces_bound`, 256 `observing_commit`, 512 `deferred_presents_pending`; 0 when it never restarted. A number, not a list of names, so telemetry's string limit can't cut it. Both ride on
+`app_stuck` too. On the Mac `renderer` says which presentation path the window's
 Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
 `cv_display_link` while a `CVDisplayLink` drives it instead of `CAMetalDisplayLink`: before macOS 15, while the frame tap
 films a hidden window, or with `ARDIA_GPUI_METAL_DISPLAY_LINK=0`), `gesture_mode`, `pending_material_motion`,

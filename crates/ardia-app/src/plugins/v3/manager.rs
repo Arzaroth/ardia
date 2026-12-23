@@ -40,6 +40,8 @@ mod catalog;
 mod delivery;
 #[path = "manager_entry.rs"]
 mod entry;
+#[path = "manager_removal.rs"]
+mod removal;
 #[path = "manager_shown.rs"]
 mod shown;
 #[path = "manager_updates.rs"]
@@ -244,6 +246,10 @@ impl Manager {
     }
 
     pub fn start(self: &Arc<Self>) {
+        {
+            let _serial = self.lifecycle.lock();
+            super::official::interrupted::repair(&self.config.data_dir, &self.official_root());
+        }
         let started = Instant::now();
         self.start_journal_watch();
         self.discover();
@@ -346,6 +352,7 @@ impl Manager {
         let mut dropped = Vec::new();
         {
             let book = self.book.lock();
+            book.retry_failed_read();
             let mut plugins = self.plugins.lock();
             stale.extend(
                 plugins
