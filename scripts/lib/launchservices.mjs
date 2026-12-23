@@ -35,24 +35,32 @@ function spawnFailure(result) {
 
 const NOT_LISTED = "-10814";
 
-function appsBelow(folder) {
-  return readdirSync(folder, { withFileTypes: true })
+function appsBelow(folder, failures) {
+  let entries = [];
+  try {
+    entries = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    failures.push({ action: "read", path: folder, reason: error.message });
+  }
+  return entries
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(folder, entry.name))
-    .flatMap((path) => (path.endsWith(".app") ? [path, ...appsBelow(path)] : appsBelow(path)));
+    .flatMap((path) => (path.endsWith(".app") ? [path, ...appsBelow(path, failures)] : appsBelow(path, failures)));
 }
 
-function helpersIn(app) {
+function helpersIn(app, failures) {
   if (!lstatSync(app, { throwIfNoEntry: false })?.isDirectory()) return [];
-  return appsBelow(realpathSync(app));
+  return appsBelow(realpathSync(app), failures);
 }
 
 function forgetHelpers(app, { tool, run, timeout }) {
-  return helpersIn(app).flatMap((helper) => {
+  const failures = [];
+  for (const helper of helpersIn(app, failures)) {
     const result = run(tool, ["-u", helper], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout });
     const failure = spawnFailure(result);
-    return !failure || result.stderr?.includes(`${helper}: ${NOT_LISTED}`) ? [] : [{ action: "unregister", path: helper, reason: failure }];
-  });
+    if (failure && !result.stderr?.includes(`${helper}: ${NOT_LISTED}`)) failures.push({ action: "unregister", path: helper, reason: failure });
+  }
+  return failures;
 }
 
 export function forgetAppsChecked(apps, { tool = lsregisterTool(), installed = installedApp(), home, run = spawnSync, timeout = 15_000 } = {}) {

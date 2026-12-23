@@ -81,7 +81,7 @@ ardia_ls_helpers() {
   [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ] || return 0
   ardia_ls_protected "$1" && return 0
   real="$(ardia_ls_real "$1")"
-  find "$real" -mindepth 1 -type d -name '*.app' -print0 2>/dev/null || true
+  find "$real" -mindepth 1 -type d -name '*.app' -print0 2>/dev/null || printf '\0'
 }
 
 ardia_ls_forget_helper() {
@@ -124,8 +124,8 @@ ardia_ls_forget() {
       [ -n "$app" ] || continue
       ardia_ls_protected "$app" && continue
       while IFS= read -r -d '' helper; do
-        ardia_ls_forget_helper "$helper" && continue
-        [ "$strict" = 1 ] && printf 'failed to unregister %s\n' "$helper" >&2
+        [ -n "$helper" ] && ardia_ls_forget_helper "$helper" && continue
+        [ "$strict" = 1 ] && printf 'failed to unregister %s\n' "${helper:-every helper in $app: a folder in it could not be read}" >&2
         status=1
       done < <(ardia_ls_helpers "$app")
       if ! "$tool" -u "$app" >/dev/null 2>&1; then

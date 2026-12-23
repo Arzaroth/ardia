@@ -251,18 +251,32 @@ test("forgetting a copy reaches only the helpers inside its real path", () => {
   }
 });
 
+test("a folder that can't be read is a failure, and everything else is still forgotten", { skip: process.getuid?.() === 0 && "root reads every folder" }, (t) => {
+  const f = fixture();
+  const copy = f.app(join(f.dir, "scratch/Ardia.app"));
+  const locked = join(copy, "Contents/Locked");
+  mkdirSync(join(locked, "Hidden.app"), { recursive: true });
+  chmodSync(locked, 0);
+  t.after(() => chmodSync(locked, 0o755));
+  for (const { status, calls } of bothWays(f, copy)) {
+    assert.equal(status, 1);
+    assert.deepEqual(calls, [`-u ${helperOf(copy)}`, `-u ${copy}`, `-f ${f.installed}`]);
+  }
+});
+
 test("a folder that holds more than one run's scratch copies is refused before anything looks inside", () => {
   const f = fixture();
   const home = join(f.dir, "home");
   f.app(join(home, "ardia-scratch/someone/Ardia.app"));
   const bin = join(f.dir, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "find"), "#!/bin/sh\necho searched >&2\nexit 9\n", { mode: 0o755 });
+  const searched = join(f.dir, "searched");
+  writeFileSync(join(bin, "find"), `#!/bin/sh\necho "$*" >> ${JSON.stringify(searched)}\n`, { mode: 0o755 });
   for (const shared of ["/", "//", `${home}/`, f.dir, join(f.dir, "Installed"), join(home, "ardia-scratch"), "/tmp", tmpdir()]) {
     const [shell, node] = bothWays(f, shared, { PATH: `${bin}:${process.env.PATH}` });
     assert.equal(shell.status, 1, shared);
     assert.match(shell.stderr, /more than one scratch folder/);
-    assert.doesNotMatch(shell.stderr, /searched/, shared);
+    assert.equal(existsSync(searched), false, shared);
     assert.deepEqual([shell.calls, node.calls], [[`-f ${f.installed}`], [`-f ${f.installed}`]], shared);
   }
 });
