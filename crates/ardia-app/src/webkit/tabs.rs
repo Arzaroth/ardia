@@ -182,7 +182,6 @@ pub struct WebKitBook {
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
     pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
-    pub(super) checked_chromium_storage: HashMap<String, u64>,
     pub(crate) committed_sites: super::site_sync::WebKitVisits,
     policies_loaded: bool,
     private_sessions: HashSet<String>,

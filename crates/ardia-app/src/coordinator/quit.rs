@@ -414,6 +414,7 @@ impl AppCoordinator {
         self.shutting_down.store(true, Ordering::Release);
         self.invalidate_autoplay();
         crate::webkit::page::flush_history();
+        self.chromium_saves_page_storage_at_quit();
     }
 
     pub(crate) fn engine_quit_unanswered(&self, attempt: Option<&str>) {

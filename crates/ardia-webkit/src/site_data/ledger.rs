@@ -48,6 +48,19 @@ pub struct SiteEntry {
     pub hops: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnsavedChange {
+    pub run: String,
+    pub at: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChromiumStore {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<UnsavedChange>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProfileLedger {
     #[serde(default)]
@@ -59,7 +72,7 @@ pub struct ProfileLedger {
     #[serde(default)]
     pub storage: BTreeMap<String, Base>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chromium_storage_mark: Option<String>,
+    pub chromium_store: Option<ChromiumStore>,
 }
 
 impl ProfileLedger {
