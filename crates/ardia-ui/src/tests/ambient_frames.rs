@@ -481,7 +481,7 @@ fn the_genius_strip_preview_plays_without_redrawing_settings(cx: &mut TestAppCon
     an_isolated_loop_moves_alone_and_holds_through_gestures(
         cx,
         "strip_mode_previews.rs",
-        |_, _| crate::settings::strip_mode_previews::preview(&look(), "genius"),
+        |_, _| crate::settings::strip_mode_previews::preview(&palette(), "genius"),
     );
 }
 
@@ -490,7 +490,7 @@ fn the_simple_strip_preview_wakes_only_to_switch_tabs(cx: &mut TestAppContext) {
     use crate::settings::strip_mode_previews::SWITCH;
     let _clock = SteppedClock::start();
     let hosted = Hosted::open(cx, |_, _| {
-        crate::settings::strip_mode_previews::preview(&look(), "simple")
+        crate::settings::strip_mode_previews::preview(&palette(), "simple")
     });
     let drawn = hosted.renders();
     gpui::take_frame_request_sites();

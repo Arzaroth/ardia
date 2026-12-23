@@ -1349,9 +1349,10 @@ fn card_picture(
     right: bool,
 ) -> AnyElement {
     use crate::settings::mini_window as mw;
+    let p = &view.look.p;
     let settings = &view.state.settings;
     match id {
-        "tabs.layout" => mw::tab_layout(&view.look, value == "top", right),
+        "tabs.layout" => mw::tab_layout(p, value == "top", right),
         "appearance.theme" => match value {
             "auto" => div()
                 .size_full()
@@ -1371,20 +1372,20 @@ fn card_picture(
             ),
         },
         "appearance.interfaceStyle" => mw::style(&view.look, value == "glass"),
-        "tabs.ctrlTab" => mw::switcher_order(&view.look, value),
-        "tabs.tabSwitcherView" => mw::switcher_view(&view.look, value),
-        "tabs.afterClosingTab" => mw::after_closing(&view.look, value, top, right),
-        "appearance.addressBar" => mw::address_bar(&view.look, value),
-        "appearance.newTabCommandBar" => mw::new_tab_command_bar(&view.look.p, value == "expanded"),
+        "tabs.ctrlTab" => mw::switcher_order(p, value),
+        "tabs.tabSwitcherView" => mw::switcher_view(p, value),
+        "tabs.afterClosingTab" => mw::after_closing(p, value, top, right),
+        "appearance.addressBar" => mw::address_bar(p, value),
+        "appearance.newTabCommandBar" => mw::new_tab_command_bar(p, value == "expanded"),
         "appearance.commandBarPlacement" => {
             let address = if top {
                 "toolbar".to_owned()
             } else {
                 text_value(settings, "addressBar")
             };
-            mw::command_bar(&view.look, value, &address)
+            mw::command_bar(p, value, &address)
         }
-        _ => mw::tab_layout(&view.look, top, right),
+        _ => mw::tab_layout(p, top, right),
     }
 }
 
@@ -1628,7 +1629,7 @@ fn tab_strip_mode(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         show_caption: true,
                         selected: value == current,
                         height: PICTURE_LARGE,
-                        picture: crate::settings::strip_mode_previews::preview(&view.look, value),
+                        picture: crate::settings::strip_mode_previews::preview(&view.look.p, value),
                         msg,
                     },
                 )
