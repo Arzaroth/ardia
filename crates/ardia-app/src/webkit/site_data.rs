@@ -27,6 +27,7 @@ use chromium_proof::{
     ChromiumDeletionProof, CookieWriteContext, filter_chromium_cookie_writes, restore_base_key,
 };
 use chromium_save::{record_shared_cookies, save_chromium_cookies};
+use chromium_store::parse_items;
 
 type ChromiumWritten = (u64, u64, u64, HashSet<String>, u64, u64);
 
@@ -634,24 +635,6 @@ impl Drop for SettleMutation {
     fn drop(&mut self) {
         self.0.publish();
     }
-}
-
-fn parse_items(value: &Value) -> Option<StorageItems> {
-    let list = value
-        .get("items")
-        .and_then(Value::as_array)
-        .or_else(|| value.as_array())?;
-    Some(
-        list.iter()
-            .filter_map(|pair| {
-                let pair = pair.as_array()?;
-                Some((
-                    pair.first()?.as_str()?.to_owned(),
-                    pair.get(1)?.as_str()?.to_owned(),
-                ))
-            })
-            .collect(),
-    )
 }
 
 impl AppCoordinator {

@@ -3,10 +3,11 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures::channel::oneshot;
+use serde_json::Value;
 
 use super::{
-    ChromiumStore, UnsavedChange, clear_epoch, enter_storage_write_lane, now_ms, save_now,
-    save_soon, with_ledger,
+    ChromiumStore, StorageItems, UnsavedChange, clear_epoch, enter_storage_write_lane, now_ms,
+    save_now, save_soon, with_ledger,
 };
 use crate::coordinator::AppCoordinator;
 
@@ -64,6 +65,24 @@ async fn current_store_file(lock: PathBuf) -> Option<String> {
     )
     .ok()?;
     told.await.ok().flatten()
+}
+
+pub(super) fn parse_items(value: &Value) -> Option<StorageItems> {
+    let list = value
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())?;
+    Some(
+        list.iter()
+            .filter_map(|pair| {
+                let pair = pair.as_array()?;
+                Some((
+                    pair.first()?.as_str()?.to_owned(),
+                    pair.get(1)?.as_str()?.to_owned(),
+                ))
+            })
+            .collect(),
+    )
 }
 
 impl AppCoordinator {
