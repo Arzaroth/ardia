@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -94,8 +95,12 @@ impl AppCoordinator {
             .join("Local Storage/leveldb/LOCK")
     }
 
-    pub(super) async fn chromium_kept_page_storage(&self, profile: &str) -> bool {
-        if assumed_intact() {
+    pub(super) async fn kept_page_storage(
+        &self,
+        profile: &str,
+        read: &BTreeMap<String, Option<StorageItems>>,
+    ) -> bool {
+        if assumed_intact() || read.values().all(Option::is_none) {
             return true;
         }
         let _turn = enter_storage_write_lane(profile, STORE_LANE).await;

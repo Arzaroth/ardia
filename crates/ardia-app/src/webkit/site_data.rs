@@ -1547,8 +1547,7 @@ impl AppCoordinator {
         let mut skipped_drm = 0u64;
         let mut storage: BTreeMap<String, StorageChange> = BTreeMap::new();
         let mut storage_merges: Vec<(String, Base, Merged<String>)> = Vec::new();
-        let storage_settled = chromium.storage.values().all(Option::is_none)
-            || self.chromium_kept_page_storage(profile).await;
+        let storage_settled = self.kept_page_storage(profile, &chromium.storage).await;
         let storage_bases = with_ledger(data_dir.as_deref(), |ledger| {
             ledger
                 .entry(profile.to_owned())
@@ -4857,8 +4856,9 @@ mod tests {
     fn two_first_copies_forget_a_lost_store_once() {
         let h = shared_sign_in_with_store("store-single-flight", store("a", None));
         chromium_store::pretend_store_file(Some(Some("b")));
-        let mut first = h.app.chromium_kept_page_storage(&h.profile).boxed_local();
-        let second = h.app.chromium_kept_page_storage(&h.profile).boxed_local();
+        let read = BTreeMap::from([("https://app.test".to_owned(), Some(vec![]))]);
+        let mut first = h.app.kept_page_storage(&h.profile, &read).boxed_local();
+        let second = h.app.kept_page_storage(&h.profile, &read).boxed_local();
         assert_eq!(first.as_mut().now_or_never(), Some(true));
         h.ledger(|e| assert!(e.storage.is_empty()));
         h.seed_fp("https://first.test", "login", "fake-storage");
