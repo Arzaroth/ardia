@@ -591,9 +591,7 @@ mod tests {
         assert_eq!(*mailbox.0.lock(), Slot::Ready(Some(())));
     }
 
-    #[test]
-    fn an_expired_frame_budget_keeps_one_ticket_until_the_worker_returns() {
-        let layer = CAMetalLayer::new();
+    fn pending_prefetch(layer: &CAMetalLayer) -> Acquisition {
         let acquisition = Acquisition::default();
         let mailbox = &acquisition.mailbox;
         assert!(mailbox.0.lock().start());
@@ -603,6 +601,28 @@ mod tests {
             format: layer.pixelFormat(),
             request: Request(Some(mailbox.clone())),
         }));
+        acquisition
+    }
+
+    #[test]
+    fn cancelling_a_prefetch_skips_next_drawable_and_frees_the_slot() {
+        let acquisition = pending_prefetch(&CAMetalLayer::new());
+        acquisition.cancel_prefetch();
+        let mut calls = 0;
+        fulfil(&acquisition.mailbox, || {
+            calls += 1;
+            Acquired(None)
+        });
+        assert_eq!(calls, 0);
+        assert!(!acquisition.is_pending());
+        assert!(matches!(*acquisition.mailbox.0.lock(), Slot::Idle));
+    }
+
+    #[test]
+    fn an_expired_frame_budget_keeps_one_ticket_until_the_worker_returns() {
+        let layer = CAMetalLayer::new();
+        let acquisition = pending_prefetch(&layer);
+        let mailbox = &acquisition.mailbox;
         for _ in 0..8 {
             acquisition.prefetch(&layer);
             assert!(
@@ -625,15 +645,8 @@ mod tests {
         let replacement = CAMetalLayer::new();
         for change in 0..4 {
             let layer = CAMetalLayer::new();
-            let acquisition = Acquisition::default();
+            let acquisition = pending_prefetch(&layer);
             let mailbox = &acquisition.mailbox;
-            assert!(mailbox.0.lock().start());
-            acquisition.prefetched.set(Some(Prefetched {
-                layer: layer.retain(),
-                size: layer.drawableSize(),
-                format: layer.pixelFormat(),
-                request: Request(Some(mailbox.clone())),
-            }));
             match change {
                 2 => layer.setDrawableSize(objc2_foundation::NSSize::new(128., 128.)),
                 3 => layer.setPixelFormat(objc2_metal::MTLPixelFormat::RGBA16Float),

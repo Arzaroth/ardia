@@ -757,6 +757,20 @@ test("macOS display notifications cannot interrupt a pending Metal frame", () =>
   assert.doesNotMatch(commit, /has_follow_up/, "a missed link deadline must reach the direct presenter");
 });
 
+test("macOS cancels drawable prefetch before attaching a Metal display link", () => {
+  let callers = 0;
+  for (const path of rust("third_party/gpui/gpui_macos/src")) {
+    for (const { name, body, test } of rustFns(maskLiterals(production(read(path))))) {
+      const attach = body.search(/\bMetalFrameSource\s*::\s*new\s*\(/);
+      if (test || attach < 0) continue;
+      callers++;
+      assert.ok(/\bdrawable_acquisition\s*\.\s*cancel_prefetch\s*\(\s*\)/.test(body.slice(0, attach)),
+        `${path}::${name} must call drawable_acquisition.cancel_prefetch() before MetalFrameSource::new()`);
+    }
+  }
+  assert.ok(callers > 0, "expected a production caller of MetalFrameSource::new()");
+});
+
 test("drag pointer input and drag cancels wake a frame the platform still owes", () => {
   const dispatch = rustFns(production(read("third_party/gpui/gpui/src/window.rs"))).find((fn) => fn.name === "dispatch_mouse_event").body;
   assert.match(dispatch, /let drag_frame_owed = cx\.active_drag\.is_some\(\)\s*&& \(event\.is::<MouseMoveEvent>\(\) \|\| event\.is::<MouseUpEvent>\(\)\)\s*&& self\.invalidator\.is_dirty\(\);/);
