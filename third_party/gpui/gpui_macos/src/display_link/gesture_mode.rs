@@ -198,6 +198,7 @@ impl GesturePresenter {
         }
         if now >= self.deadline() {
             self.active = false;
+            eprintln!("T {now:.4} gesture EXIT");
             GestureTransition::Exit
         } else {
             GestureTransition::Stay
@@ -226,6 +227,7 @@ impl GesturePresenter {
             return GestureTransition::Stay;
         }
         self.active = true;
+        eprintln!("T {now:.4} gesture ENTER");
         self.last_event = now;
         self.finished_at = Some(now);
         self.last_present = None;
@@ -236,6 +238,7 @@ impl GesturePresenter {
     /// Leaves gesture mode without a transition, because another path took
     /// the presentation back.
     pub fn abandon(&mut self) {
+        if self.active { eprintln!("T gesture ABANDON"); }
         self.active = false;
     }
 }

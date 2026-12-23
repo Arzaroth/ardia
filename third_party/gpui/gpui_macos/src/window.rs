@@ -1599,6 +1599,7 @@ impl MacWindowState {
 
     fn cancel_pending_material_motion(&mut self) {
         let canceled_material_motion = std::mem::take(&mut self.pending_material_motion);
+        if canceled_material_motion { eprintln!("T {:.4} CANCEL motion", crate::display_link::host_time_now().0); }
         if canceled_material_motion
             && !matches!(
                 &self.frame_source,
@@ -6122,6 +6123,7 @@ fn present_commit_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     if lock.in_frame_callback || lock.in_commit_frame {
         return;
     }
+    eprintln!("T {:.4} commit_frame motion={}", crate::display_link::host_time_now().0, lock.pending_material_motion);
     if std::mem::take(&mut lock.pending_material_motion)
         && !lock.keeps_drawables_parked()
         && let FrameSource::Metal(frames) = &lock.frame_source
@@ -6326,7 +6328,9 @@ extern "C" fn commit_display_before_waiting(
             let interval = lock.cached_refresh_interval();
             lock.commit_request.yield_to_link(now, interval);
         }
-        lock.commit_request.before_waiting(closed, now)
+        let action = lock.commit_request.before_waiting(closed, now);
+        eprintln!("T {:.4} before_waiting {action:?}", crate::display_link::host_time_now().0);
+        action
     };
     use commit_request::BeforeWaiting;
     match action {
@@ -6626,6 +6630,8 @@ fn metal_frame(
         }
         return;
     };
+    eprintln!("T {:.4} link_begin pending={} motion={}", crate::display_link::host_time_now().0, lock.commit_request.is_pending(), lock.pending_material_motion);
+    let owes_motion = lock.pending_material_motion && lock.commit_request.is_pending();
     let requested = lock.commit_request.take();
     metal_frames.watch_presentation(update);
     lock.in_frame_callback = true;
@@ -6660,8 +6666,12 @@ fn metal_frame(
     } else {
         let missed = (requested || discarded) && !used_drawable;
         let motion = lock.pending_material_motion;
-        let idle = paused && !used_drawable && lock.unpresented_frames == 0;
-        match lock.commit_request.after_link_frame(missed, motion, idle) {
+        let keep = owes_motion && std::env::var_os("FIX14375").is_some();
+        let idle = paused && !used_drawable && lock.unpresented_frames == 0 && !keep;
+        let (was_pending, was_requested) = (lock.commit_request.is_pending(), lock.commit_request.requested());
+        let outcome = lock.commit_request.after_link_frame(missed, motion, idle);
+        eprintln!("T {:.4} link_frame used={used_drawable} paused={paused} missed={missed} motion={motion} idle={idle} pending={was_pending} requested={was_requested} -> {outcome:?}", crate::display_link::host_time_now().0);
+        match outcome {
             commit_request::LinkCommit::Schedule => true,
             commit_request::LinkCommit::CancelMotion => {
                 lock.cancel_pending_material_motion();

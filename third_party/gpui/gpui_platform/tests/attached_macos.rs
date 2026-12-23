@@ -7416,9 +7416,10 @@ mod macos {
     }
 
     fn run_main_queue_until(done: impl Fn() -> bool) -> bool {
-        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(4);
         let give_up = std::time::Instant::now() + HANG_GUARD;
         while !done() {
+            if std::env::args().any(|arg| arg == "--material-onset") { eprintln!("P poll"); }
             if std::time::Instant::now() >= give_up {
                 return false;
             }
