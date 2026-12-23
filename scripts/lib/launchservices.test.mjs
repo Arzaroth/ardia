@@ -246,7 +246,7 @@ test("forgetting a copy reaches only the helpers inside its real path", () => {
     assert.equal(status, 0, stderr);
     assert.deepEqual(calls.sort(), [`-u ${helperOf(real)}`, `-u ${deep}`, `-u ${through}`, `-f ${f.installed}`].sort());
   }
-  for (const refused of ["", f.installed, join(f.dir, "Link.app"), "/Applications/Ardia.app"]) {
+  for (const refused of ["", f.installed, join(f.dir, "Link.app"), `${join(f.dir, "Link.app")}/`, `${join(f.dir, "Link.app")}//`, "/Applications/Ardia.app", "/Applications/Ardia.app/"]) {
     for (const { calls } of bothWays(f, refused)) assert.ok(!calls.some((call) => /Helper|Other/.test(call)), `${refused}: ${calls}`);
   }
 });
@@ -258,7 +258,7 @@ test("a folder that holds more than one run's scratch copies is refused before a
   const bin = join(f.dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "find"), "#!/bin/sh\necho searched >&2\nexit 9\n", { mode: 0o755 });
-  for (const shared of ["/", `${home}/`, f.dir, join(f.dir, "Installed"), join(home, "ardia-scratch"), "/tmp", tmpdir()]) {
+  for (const shared of ["/", "//", `${home}/`, f.dir, join(f.dir, "Installed"), join(home, "ardia-scratch"), "/tmp", tmpdir()]) {
     const [shell, node] = bothWays(f, shared, { PATH: `${bin}:${process.env.PATH}` });
     assert.equal(shell.status, 1, shared);
     assert.match(shell.stderr, /more than one scratch folder/);
@@ -280,7 +280,7 @@ test("a helper that was never listed is no failure, any other answer is", () => 
   }
 });
 
-const REAL = process.platform === "darwin" && process.env.ARDIA_TEST_REAL_LSREGISTER === "1";
+const REAL = process.env.ARDIA_TEST_REAL_LSREGISTER === "1";
 
 test("real macOS lists nothing of a forgotten copy and keeps every other entry", { skip: !REAL && "changes this Mac's real app list for a moment; set ARDIA_TEST_REAL_LSREGISTER=1 on a Mac" }, (t) => {
   const tool = lsregisterTool();

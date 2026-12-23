@@ -59,6 +59,7 @@ ardia_ls_protected() {
 ardia_ls_shared() {
   local real home place
   real="$(ardia_ls_real "$1")"
+  case "$real" in / | //) return 0 ;; esac
   home="$(ardia_ls_real "${ARDIA_LS_HOME:-$HOME}")"
   for place in "$home" "$(ardia_ls_real "$(ardia_ls_installed)")" "$(ardia_ls_real /tmp)" "$(ardia_ls_real "${TMPDIR:-/tmp}")" "$home/ardia-scratch"; do
     case "$place/" in "${real%/}"/*) return 0 ;; esac
@@ -108,8 +109,9 @@ ardia_ls_forget() {
   [ -x "$tool" ] || return 0
   for path in "$@"; do
     [ -n "$path" ] || continue
+    while [ "$path" != / ] && [ "$path" != "${path%/}" ]; do path="${path%/}"; done
     case "$path" in
-      *.app | *.app/) ;;
+      *.app) ;;
       *)
         if ardia_ls_shared "$path"; then
           printf 'not forgetting apps under %s: more than one scratch folder is in it\n' "$path" >&2

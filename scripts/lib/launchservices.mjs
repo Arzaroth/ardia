@@ -59,8 +59,9 @@ export function forgetAppsChecked(apps, { tool = lsregisterTool(), installed = i
   if (!existsSync(tool)) return { ok: true, forgotten: [], failures: [] };
   const forgotten = [];
   const failures = [];
-  for (const app of apps) {
-    if (!/\.app\/*$/.test(app ?? "") || installedCopy(app, installed, home)) continue;
+  for (const given of apps) {
+    const app = given?.replace(/\/+$/, "");
+    if (!app?.endsWith(".app") || installedCopy(app, installed, home)) continue;
     try {
       failures.push(...forgetHelpers(app, { tool, run, timeout }));
       const failure = spawnFailure(run(tool, ["-u", app], { stdio: "ignore", timeout }));
