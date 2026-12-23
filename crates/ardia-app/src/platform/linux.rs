@@ -28,6 +28,8 @@ pub(crate) mod global_hotkey;
 mod host_window_tests;
 #[path = "../hosted_desktop/linux.rs"]
 pub(crate) mod hosted_desktop;
+#[path = "../hosted_desktop/session_end.rs"]
+pub(crate) mod session_end;
 #[path = "../ipc/platform/linux.rs"]
 pub(crate) mod ipc_launch;
 #[cfg(test)]
