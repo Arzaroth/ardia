@@ -4327,15 +4327,28 @@ function occludingHoverCardBodies(source) {
 }
 
 test("hover card bodies match their backdrop and never occlude the shell that dismisses them on leave", () => {
+  let tabCards = 0;
+  let liveCards = 0;
   for (const path of rust(ui)) {
     const source = production(read(path));
-    if (!source.includes("TabHoverCard::")) continue;
+    if (!source.includes("TabHoverCard") && !source.includes("CardContext")) continue;
     for (const { name, body } of fnBodies(maskLiterals(source))) {
       if (/\bTabHoverCard::(?:new|of_page)\s*\(/.test(body)) {
+        tabCards++;
         assert.match(body, /\bhover_card_look\s*\(/, `${path}#${name} must resolve tab text against the card backdrop (#11576)`);
+      }
+      if (name === "chrome_action_face") {
+        assert.match(body, /\bhover_card_look\s*\(/, `${path}#${name} must resolve action labels against the card backdrop (#11576)`);
+      }
+      if (!/\battach_(?:card|panel)\s*\(/.test(body)) continue;
+      for (const [context] of body.matchAll(/\bCardContext\s*\{[^{}]*\}/g)) {
+        liveCards++;
+        assert.match(context, /\bp\s*:\s*&(?:\w+::)*hover_card_look\s*\([^)]*\)\.p\b/, `${path}#${name} must resolve live item text against the card backdrop (#11576)`);
       }
     }
   }
+  assert.ok(tabCards > 0, "expected a TabHoverCard constructor");
+  assert.ok(liveCards > 0, "expected a live hover card context");
   const groupPanel = read(`${ui}/sidebar/group_list/panel.rs`);
   assert.deepEqual(
     occludingHoverCardBodies(groupPanel),

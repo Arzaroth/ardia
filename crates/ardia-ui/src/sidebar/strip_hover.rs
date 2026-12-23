@@ -438,8 +438,10 @@ impl RenderOnce for FadingStripCard {
         if running {
             window.request_animation_frame();
         }
-        self.panel
-            .when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
+        let panel = self.panel;
+        #[cfg(test)]
+        let panel = super::hover_card::text_probe::trace(panel, cx);
+        panel.when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
     }
 }
 

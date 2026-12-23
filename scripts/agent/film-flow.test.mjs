@@ -946,18 +946,19 @@ test("page overlay keyframes follow both recordings' actions despite unequal RPC
 });
 
 test("the slow page holds its headers, then streams its body in chunks, so a load lasts long enough to film", async () => {
-  const served = await serveSlowPage({ headerDelayMs: 120, chunks: 3, chunkMs: 60 });
+  const delays = [];
+  const schedule = (run, ms) => {
+    delays.push(ms);
+    return setTimeout(run, 0);
+  };
+  const served = await serveSlowPage({ headerDelayMs: 120, chunks: 3, chunkMs: 60, schedule });
   try {
-    const asked = Date.now();
     const response = await fetch(served.url);
-    const headersAfter = Date.now() - asked;
     const body = await response.text();
-    const bodyAfter = Date.now() - asked;
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type"), /^text\/html/);
-    assert.ok(headersAfter >= 110, `headers came after ${headersAfter} ms`);
-    assert.ok(bodyAfter - headersAfter >= 150, `the body streamed for ${bodyAfter - headersAfter} ms`);
-    assert.match(body, /Chunk 3 of 3/);
+    assert.deepEqual(delays, [120, 60, 60, 60]);
+    assert.deepEqual(body.match(/Chunk \d+ of 3/g), ["Chunk 1 of 3", "Chunk 2 of 3", "Chunk 3 of 3"]);
     assert.match(body, /Loaded\./);
   } finally {
     served.close();

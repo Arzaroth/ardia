@@ -997,6 +997,19 @@ struct FadingCard {
     panel: gpui::Stateful<gpui::Div>,
 }
 
+#[cfg(test)]
+pub(crate) mod text_probe {
+    use gpui::{App, Div, Stateful, Styled, prelude::*};
+
+    pub struct UnderlineCardText;
+
+    impl gpui::Global for UnderlineCardText {}
+
+    pub fn trace(panel: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        panel.when(cx.has_global::<UnderlineCardText>(), |el| el.underline())
+    }
+}
+
 impl RenderOnce for FadingCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = crate::sidebar::motion_clock::now_in(cx);
@@ -1009,8 +1022,10 @@ impl RenderOnce for FadingCard {
         if running {
             window.request_animation_frame();
         }
-        self.panel
-            .when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
+        let panel = self.panel;
+        #[cfg(test)]
+        let panel = text_probe::trace(panel, cx);
+        panel.when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
     }
 }
 
