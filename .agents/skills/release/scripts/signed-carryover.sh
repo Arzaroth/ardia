@@ -13,8 +13,9 @@ usage="usage: signed-carryover.sh <React Native app or previous GPUI build> <GPU
   new app must have asked it before it quits.
   CI only (SMOKE_REAL_IDENTITY=1 on a runner GitHub hosts, with no real Ardia on it): it changes the user's keychains
   and writes in their home for the run. Anywhere else on GitHub Actions a refusal fails; on a person's Mac it skips.
-  A GitHub runner is one whose user is runner and that has at least one of the files in github_signs below. Its tests
-  start it with stand-ins, and only there or on the test Mac named by its real host name (hostname -s):
+  A GitHub runner is one whose user is runner and that has at least one of the files in github_signs below. There is no
+  exception: its tests bring a runner user, such a file and stand-ins for every tool that changes something. They run on
+  a GitHub runner or on the test Mac named by its real host name (hostname -s):
   SIGNED_CARRY_TEST_HOST=instabox-lubeman-1 node --test scripts/release/signed-carryover.test.mjs"
 old="${1:?$usage}"
 gpui="${2:?$usage}"
@@ -29,11 +30,11 @@ not_a_github_runner() {
   echo "none of the files of a GitHub runner is here: $github_signs"
 }
 refusal() {
-  local place tool missing host
+  local place tool missing
   if [ -z "${GITHUB_ACTIONS:-}" ]; then
     echo "CI only: it sets a throwaway keychain as the default"
-  elif missing="$(not_a_github_runner)"; host="$(hostname -s)"; [ -n "$missing" ] && [ "${SIGNED_CARRY_TEST_HOST:-}" != "$host" ]; then
-    echo "GITHUB_ACTIONS is set, but this isn't a GitHub runner: $missing; and SIGNED_CARRY_TEST_HOST (${SIGNED_CARRY_TEST_HOST:-not set}) isn't this machine's name, $host"
+  elif missing="$(not_a_github_runner)"; [ -n "$missing" ]; then
+    echo "GITHUB_ACTIONS is set, but this isn't a GitHub runner: $missing"
   elif [ "${SMOKE_REAL_IDENTITY:-0}" != 1 ]; then
     echo "SMOKE_REAL_IDENTITY isn't 1"
   elif [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
@@ -102,8 +103,7 @@ fi
 server=""
 waiting=""
 saved_settings="$(cat "$restore_file")"
-keychains_left_changed() {
-  echo "FAIL  the keychains weren't put back as they were"
+how_to_set_keychains_back() {
   echo "      set the default back:     security default-keychain -d user -s \"$(head -1 <<<"$saved_settings")\""
   echo "      set the search list back: security list-keychains -d user -s $(tail -n +2 <<<"$saved_settings" | sed 's/.*/"&"/' | tr '\n' ' ')"
 }
@@ -114,23 +114,50 @@ put_keychains_back() {
   fi
   restore_keychains "$restore_file"
 }
+cleanup_ends=""
 limited() {
-  local seconds="$1" left=$((cleanup_ends - SECONDS))
+  local seconds="$1" left=$((${cleanup_ends:-$((SECONDS + $1))} - SECONDS))
   shift
   [ "$left" -ge 1 ] || left=1
   [ "$seconds" -le "$left" ] || seconds="$left"
   timeout -k 1 "$seconds" "$@"
 }
+running_from() {
+  trap - ERR
+  local found code=0
+  found="$(limited 5 pgrep -f "^$1")" || code=$?
+  [ "$code" -le 1 ] || return 2
+  printf '%s' "$found" | tr '\n' ' '
+}
 stop_apps() {
-  local pid left=""
+  local pid left="" unread=0
   for _ in $(seq 1 20); do
-    left="$(limited 5 pgrep -f "^$work/" | tr '\n' ' ')"
-    [ -n "$left" ] || return 0
-    for pid in $left; do kill -KILL "$pid" 2>/dev/null; done
+    if left="$(running_from "$work/")"; then
+      [ -n "$left" ] || return 0
+      for pid in $left; do kill -KILL "$pid" 2>/dev/null; done
+    else
+      unread=$((unread + 1))
+      if [ "$unread" = 3 ]; then
+        echo "FAIL  the list of running processes couldn't be read, so a test app could still be running and reach the keychains"
+        return 1
+      fi
+    fi
     sleep 0.1
   done
-  echo "FAIL  a test app is still running and could reach the keychains: process ${left% }"
+  echo "FAIL  a test app is still running and could reach the keychains: process $left"
   return 1
+}
+leave_the_rest() {
+  if [ "$1" = keychains ]; then
+    echo "FAIL  the keychain settings, the test keychain and the test data were left as they are. Once no test app is running:"
+    echo "      stop what is left:        pkill -KILL -f \"^$work/\""
+    how_to_set_keychains_back
+  else
+    echo "FAIL  the keychain settings are back, but the test keychain and the test data were left. Once no test app is running:"
+    echo "      stop what is left:        pkill -KILL -f \"^$work/\""
+  fi
+  echo "      delete the test keychain: security delete-keychain \"$keychain\""
+  echo "      delete the test data:     rm -rf \"$data\" \"$HOME/Library/Caches/$test_id\" \"$HOME/Library/Saved Application State/$test_id.savedState\" \"$work\"; defaults delete $test_id"
 }
 stop_server() {
   kill "$server"
@@ -139,7 +166,8 @@ stop_server() {
   wait "$server"
 }
 cleanup() {
-  local code=$? cleanup_ends=$((SECONDS + 60))
+  local code=$?
+  cleanup_ends=$((SECONDS + 60))
   trap - EXIT ERR
   trap '' INT TERM HUP
   set +e
@@ -149,12 +177,21 @@ cleanup() {
     kill -KILL "$waiting" 2>/dev/null
   fi
   chmod a-x "$work"/old/Ardia.app/Contents/MacOS/* "$work"/gpui/Ardia.app/Contents/MacOS/* 2>/dev/null
-  stop_apps || code="$((code ? code : 1))"
+  if ! stop_apps; then
+    leave_the_rest keychains
+    [ -z "$server" ] || stop_server 2>/dev/null
+    exit "$((code ? code : 1))"
+  fi
   if ! put_keychains_back; then
-    keychains_left_changed
+    echo "FAIL  the keychains weren't put back as they were"
+    how_to_set_keychains_back
     [ "$code" != 0 ] || code=1
   fi
-  stop_apps || code="$((code ? code : 1))"
+  if ! stop_apps; then
+    leave_the_rest data
+    [ -z "$server" ] || stop_server 2>/dev/null
+    exit "$((code ? code : 1))"
+  fi
   [ -z "$server" ] || stop_server 2>/dev/null
   security delete-keychain "$keychain" 2>/dev/null
   limited 5 defaults delete "$test_id" >/dev/null 2>&1
@@ -225,8 +262,9 @@ class LocalServer(http.server.ThreadingHTTPServer):
 log = open(sys.argv[1], "a", buffering=1)
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.split("?")[0].endswith("/appcast.xml"):
-            log.write(f"{self.path} asked\n")
+        page = self.path.split("?")[0]
+        if page.endswith("/appcast.xml"):
+            log.write(f"{page} asked\n")
             self.send_response(200)
             self.send_header("Content-Type", "application/rss+xml")
             self.end_headers()
@@ -262,18 +300,28 @@ ask() {
   answer="$(cat "$work/answer")"
 }
 started=$(date +%s)
-ask "$work/old/Ardia.app" "" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/old.log" "$work/quit" "$old_feed$feeds/old/appcast.xml"
+OPEN_UNTIL_ALSO_ASKED=/old/appcast.xml ask "$work/old/Ardia.app" "" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/old.log" "$work/quit" "$old_feed$feeds/old/appcast.xml"
 first="$answer"
 check "$old_app, signed, loaded the page that sets the cookie" "$([ -n "$first" ] && echo 1 || echo 0)" "$first"
 [ -n "$first" ] || explain_launch "$work/old.log" "$started" Ardia
+grep -q "^/old/appcast.xml " "$work/www/requests.log" && ok=1 || ok=0
+check "$old_app asked the local feed for updates, not the real one" $ok
 security find-generic-password -s "Ardia Safe Storage" -a "Ardia" "$keychain" >/dev/null 2>&1 && ok=1 || ok=0
 [ "$ok" = 1 ] && same_item=" with the same keychain item" || same_item=""
 check "it created the Ardia Safe Storage item in the default keychain" $ok
 cookies="$(sqlite3 -readonly "file:$data/Chromium/Default/Cookies?immutable=1" "select hex(substr(encrypted_value,1,3)) from cookies where name = 'signed_carry'" 2>/dev/null || true)"
 check "the cookie is stored encrypted with the Safe Storage key (v10)" "$([ "$cookies" = 763130 ] && echo 1 || echo 0)" "${cookies:-no row}"
-old_app_left() { pgrep -f "^$work/old/Ardia.app/Contents/MacOS/" | tr '\n' ' ' || true; }
-for _ in $(seq 1 50); do left="$(old_app_left)"; [ -n "$left" ] || break; sleep 0.1; done
-[ -z "$left" ] || { echo "FAIL  $old_app is still running, so it could answer for the new app: process ${left% }"; exit 1; }
+left="" unread=0
+for _ in $(seq 1 50); do
+  if left="$(running_from "$work/old/Ardia.app/Contents/MacOS/")"; then
+    [ -n "$left" ] || break
+  else
+    unread=$((unread + 1))
+    [ "$unread" -lt 3 ] || { echo "FAIL  the list of running processes couldn't be read, so $old_app could still be running and answer for the new app"; exit 1; }
+  fi
+  sleep 0.1
+done
+[ -z "$left" ] || { echo "FAIL  $old_app is still running, so it could answer for the new app: process $left"; exit 1; }
 : > "$work/old-app-ended"
 old_lines="$(awk 'END { print NR }' "$work/www/requests.log")"
 asked_by_new() { tail -n "+$((old_lines + 1))" "$work/www/requests.log" | grep "^$1 " || true; }

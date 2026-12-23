@@ -15,7 +15,7 @@ const refusal = ({ env, host, user, signs }) => (env.GITHUB_ACTIONS === "true" &
   : `it starts signed-carryover.sh, which changes keychains, with stand-ins: only on a GitHub-hosted runner or on the test machine SIGNED_CARRY_TEST_HOST names (this is ${host})`;
 const allowed = { skip: refusal({ env: process.env, host: thisHost, user: userInfo().username, signs: githubSigns.some((sign) => existsSync(sign)) }) };
 const standIns = ["security", "codesign", "ditto", "swiftc", "sqlite3", "open", "defaults"];
-const harmless = ["bash", "env", "dirname", "basename", "git", "mktemp", "mkdir", "rm", "cp", "chmod", "sed", "head", "tail", "tr", "cat", "seq", "sleep", "grep", "awk", "date", "id", "hostname", "openssl", "curl", "python3", "pgrep", "pkill"];
+const harmless = ["bash", "env", "dirname", "basename", "git", "mktemp", "mkdir", "rm", "cp", "chmod", "sed", "head", "tail", "tr", "cat", "seq", "sleep", "grep", "awk", "date", "id", "openssl", "curl", "python3", "pgrep", "pkill"];
 const outside = process.env.PATH.split(":").filter((folder) => folder.startsWith("/"));
 const realPath = (tool) => outside.map((folder) => join(folder, tool)).find((file) => existsSync(file));
 function program(dir, name, text) {
@@ -23,6 +23,12 @@ function program(dir, name, text) {
   writeFileSync(join(dir, "bin", name), text, { mode: 0o755 });
 }
 const passOn = (dir, name, real) => program(dir, name, `#!/bin/sh\nexec "${real}" "$@"\n`);
+function onlyStandIns(dir) {
+  const real = standIns.filter((tool) => readFileSync(join(dir, "bin", tool), "utf8") !== STAND_IN);
+  assert.deepEqual(real, [], `not started: ${real} isn't a stand-in`);
+  const unknown = readdirSync(join(dir, "bin")).filter((tool) => ![...standIns, ...harmless, "timeout"].includes(tool));
+  assert.deepEqual(unknown, [], `not started: nobody knows what ${unknown} does`);
+}
 const original = { default: "/Users/r/Library/Keychains/login.keychain-db", list: ["/Users/r/Library/Keychains/login.keychain-db", "/tmp/release signing/release.keychain-db"] };
 
 const STAND_IN = `#!/usr/bin/env python3
@@ -79,7 +85,7 @@ elif name == "open":
     if "/old/" in app:
         state["item"] = case != "noitem"; save()
         subprocess.run(["curl", "-s", "-c", jar, url], check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(["curl", "-s", feed], check=True, stdout=subprocess.DEVNULL)
+        if case != "oldnofeed": subprocess.run(["curl", "-s", feed], check=True, stdout=subprocess.DEVNULL)
         for _ in range(2 if case == "twice" else 0):
             subprocess.Popen([app + "/Contents/MacOS/Ardia"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
@@ -105,14 +111,14 @@ const pythonPath = allowed.skip ? "" : spawnSync("python3", ["-c", "import sys; 
 function ciTimeout(dir) {
   rmSync(join(dir, "bin/timeout"), { force: true });
   const few = join(dir, "few");
-  mkdirSync(few);
+  mkdirSync(few, { recursive: true });
   for (const [name, real] of [["python3", pythonPath], ["mkdir", realPath("mkdir")]]) writeFileSync(join(few, name), `#!/bin/sh\nexec "${real}" "$@"\n`, { mode: 0o755 });
   const built = spawnSync("/bin/bash", ["--norc", join(root, "scripts/ci/ensure-timeout.sh")], { encoding: "utf8", env: { PATH: few, RUNNER_TEMP: dir } });
   assert.equal(built.status, 0, built.stderr);
   assert.match(readFileSync(join(dir, "bin/timeout"), "utf8"), /^#!\/usr\/bin\/env python3/);
 }
 const made = [];
-function setUp({ old = "gpui", item = false } = {}) {
+function setUp({ old = "gpui", item = false, hasTimeout = Boolean(realPath("timeout")) } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "signed-carry-"));
   made.push(dir);
   const repo = join(dir, "repo");
@@ -131,7 +137,9 @@ function setUp({ old = "gpui", item = false } = {}) {
     passOn(dir, tool, realPath(tool));
   }
   passOn(dir, "python3", pythonPath);
-  if (realPath("timeout")) passOn(dir, "timeout", realPath("timeout"));
+  program(dir, "id", "#!/bin/sh\necho runner\n");
+  withSigns(dir, [join(dir, "state.json")]);
+  if (hasTimeout) passOn(dir, "timeout", realPath("timeout"));
   else ciTimeout(dir);
   writeFileSync(join(dir, "state.json"), JSON.stringify({ ...original, item, narrowed: false, cleaning: false, calls: [], opened: [] }));
   const app = (name, kind) => {
@@ -146,12 +154,13 @@ function setUp({ old = "gpui", item = false } = {}) {
 const ci = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", SMOKE_REAL_IDENTITY: "1", SMOKE_SIGNING_IDENTITY: "A".repeat(40) };
 const environment = (dir, name, env) => {
   const clean = { ...process.env };
-  for (const key of ["GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "SMOKE_REAL_IDENTITY", "SMOKE_SIGNING_IDENTITY", "SMOKE_ADHOC_FALLBACK", "SIGNED_CARRY_RESTORE"]) delete clean[key];
+  for (const key of ["GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "SMOKE_REAL_IDENTITY", "SMOKE_SIGNING_IDENTITY", "SMOKE_ADHOC_FALLBACK", "SIGNED_CARRY_RESTORE", "SIGNED_CARRY_TEST_HOST"]) delete clean[key];
   return { ...clean, PATH: join(dir, "bin"), HOME: join(dir, "home"), TMPDIR: dir, STAND_IN: dir, CASE: name, OPEN_UNTIL_SEEN_SECONDS: "3", OPEN_UNTIL_ALSO_ASKED_SECONDS: "2", EXPLAIN_LAUNCH_SYSTEM_LOG: "0", ARDIA_LSREGISTER: join(dir, "no-lsregister"), ...env };
 };
 function carry(name, { env = ci, prepare = () => {}, timeout = 60_000, ...options } = {}) {
   const at = setUp(options);
   prepare(at.dir);
+  onlyStandIns(at.dir);
   const run = spawnSync("bash", at.args, { encoding: "utf8", timeout, env: environment(at.dir, name, env) });
   return { ...at, code: run.status, out: run.stdout, all: run.stdout + run.stderr };
 }
@@ -160,7 +169,7 @@ const restored = ({ state }, message) => assert.deepEqual({ default: state().def
 test("between two GPUI builds, the cookie comes back and the output says what that proves", allowed, () => {
   const run = carry("good");
   assert.equal(run.code, 0, run.all);
-  assert.equal(run.out.match(/^PASS/gm).length, 5, run.all);
+  assert.equal(run.out.match(/^PASS/gm).length, 6, run.all);
   assert.match(run.out, /PASS {2}the new GPUI build, signed like it, decrypted the cookie with the same keychain item and sent it/);
   assert.match(run.out, /PASS {2}the new GPUI build asked the local feed for updates, not the real one/);
   assert.match(run.out, /INFO {2}this proves .* test bundle id and a test signature; it doesn't prove it for the item of someone who already uses Ardia/);
@@ -174,6 +183,7 @@ test("from the React Native app everything stays as it was", allowed, () => {
   assert.equal(run.code, 0, run.all);
   assert.deepEqual(run.out.match(/^PASS {2}[^(\n]*/gm).map((line) => line.trim()), [
     "PASS  the React Native app, signed, loaded the page that sets the cookie",
+    "PASS  the React Native app asked the local feed for updates, not the real one",
     "PASS  it created the Ardia Safe Storage item in the default keychain",
     "PASS  the cookie is stored encrypted with the Safe Storage key",
     "PASS  the GPUI app, signed like it, decrypted the cookie with the same keychain item and sent it",
@@ -257,6 +267,16 @@ test("a new build that never asks its feed fails in both directions, even though
   }
 });
 
+test("an old app that never asks its feed fails in both directions, even though the new one asked", allowed, () => {
+  for (const old of ["gpui", "react-native"]) {
+    const run = carry("oldnofeed", { old });
+    assert.equal(run.code, 1, run.all);
+    assert.deepEqual(run.out.match(/^FAIL.*/gm), [`FAIL  the ${old === "gpui" ? "previous GPUI build" : "React Native app"} asked the local feed for updates, not the real one`], run.all);
+    assert.doesNotMatch(run.out, /this proves/);
+    restored(run);
+  }
+});
+
 test("a failure halfway still puts the keychains back", allowed, () => {
   const run = carry("halfway");
   assert.notEqual(run.code, 0, run.all);
@@ -276,6 +296,7 @@ test("a restore that fails is a failure and names the keychains to set back", al
 
 async function interrupted(name, { group = false } = {}) {
   const at = setUp();
+  onlyStandIns(at.dir);
   const child = spawn("bash", at.args, { env: { ...environment(at.dir, name, ci), OPEN_UNTIL_SEEN_SECONDS: "30" }, stdio: "ignore", detached: true });
   const ended = new Promise((done) => child.on("exit", (status, by) => done(status ?? by)));
   const send = (signal, to = group ? -child.pid : child.pid) => { try { process.kill(to, signal); } catch {} };
@@ -363,11 +384,39 @@ test("an app that only comes up during the clean-up can't start and leaves nothi
   cleanedUp(at);
 });
 
-test("a test app that can't be killed is reported with its process number, and the settings are put back anyway", allowed, () => {
-  const run = carry("good", { prepare: (dir) => program(dir, "pgrep", "#!/bin/sh\necho 999999\n") });
+const inCleanUp = (dir, instead) => program(dir, "pgrep", `#!/bin/sh\ncase "$2" in */ac-signed-carry.??????/) ${instead} ;; esac\nexec "${realPath("pgrep")}" "$@"\n`);
+function leftAlone(run) {
   assert.equal(run.code, 1, run.all);
+  assert.ok(!run.state().calls.includes("delete-keychain"), "the test keychain was deleted");
+  const [work] = readdirSync(run.dir).filter((name) => name.startsWith("ac-signed-carry"));
+  assert.ok(work && existsSync(join(run.dir, work, "www/requests.log")), "the work folder was deleted");
+  const data = join(run.dir, "home/Library/Application Support/com.ardia.browser.signedcarry");
+  assert.ok(existsSync(data), "the test data was deleted");
+  assert.match(run.state().default, /carry\.keychain-db$/, "the settings were put back while an app could still be running");
+  assert.match(run.out, /^FAIL {2}the keychain settings, the test keychain and the test data were left as they are\. Once no test app is running:$/m);
+  for (const step of [`security default-keychain -d user -s "${original.default}"`, `security list-keychains -d user -s "${original.list[0]}" "${original.list[1]}"`, `pkill -KILL -f "^`, `security delete-keychain "${run.state().default}"`, `rm -rf "${data}"`, "defaults delete com.ardia.browser.signedcarry"]) assert.ok(run.out.includes(step), `${step} is missing in ${run.out}`);
+}
+
+test("a test app that can't be killed is reported with its process number, and everything is left for it to end", allowed, () => {
+  const run = carry("good", { prepare: (dir) => inCleanUp(dir, "echo 999999; exit 0") });
   assert.match(run.out, /FAIL {2}a test app is still running and could reach the keychains: process 999999$/m);
-  cleanedUp(run);
+  leftAlone(run);
+});
+
+for (const [how, instead] of [["fails", "exit 3"], ["hangs", "exec sleep 60"]]) {
+  test(`when the list of processes ${how} in the clean-up, nothing is put back or deleted, and it says what is left to do`, allowed, () => {
+    const run = carry("good", { prepare: (dir) => inCleanUp(dir, instead) });
+    assert.match(run.out, /PASS {2}the new GPUI build, signed like it, decrypted/);
+    assert.match(run.out, /^FAIL {2}the list of running processes couldn't be read, so a test app could still be running and reach the keychains$/m);
+    leftAlone(run);
+  });
+}
+
+test("when the list of processes can't be read, the new app isn't started after the old one", allowed, () => {
+  const run = carry("good", { prepare: (dir) => program(dir, "pgrep", "#!/bin/sh\nexit 3\n") });
+  assert.match(run.out, /^FAIL {2}the list of running processes couldn't be read, so the previous GPUI build could still be running and answer for the new app$/m);
+  assert.equal(run.state().opened.length, 1, "the new app was started");
+  leftAlone(run);
 });
 
 test("without a work folder of its own it changes nothing", allowed, () => {
@@ -402,6 +451,12 @@ for (const [which, prepare] of [["the timeout this machine has", () => {}], ["th
   });
 }
 
+test("on a Mac without timeout, the one CI installs can be set up twice", allowed, () => {
+  const run = carry("good", { hasTimeout: false, prepare: ciTimeout });
+  assert.equal(run.code, 0, run.all);
+  assert.match(readFileSync(join(run.dir, "bin/timeout"), "utf8"), /^#!\/usr\/bin\/env python3/);
+});
+
 test("the tests refuse a machine nobody named, a wrong name and a claim to be CI, and say why", () => {
   const person = { host: "someones-mac", user: "someone", signs: false };
   const runner = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
@@ -421,8 +476,7 @@ function withSigns(dir, signs) {
 test("any one file of a GitHub runner is enough, but only for the user runner", allowed, () => {
   assert.ok(githubSigns.filter((sign) => sign.startsWith("/Users/runner/") || sign.startsWith("/opt/hca/")).length > 1, "a nightly must not depend on one path");
   for (const present of [0, 1, 2]) {
-    const run = carry("good", { env: { ...ci, SIGNED_CARRY_TEST_HOST: "" }, prepare: (dir) => {
-      program(dir, "id", "#!/bin/sh\necho runner\n");
+    const run = carry("good", { prepare: (dir) => {
       withSigns(dir, ["/no/a", "/no/b", "/no/c"].map((sign, n) => (n === present ? join(dir, "state.json") : sign)));
     } });
     assert.equal(run.code, 0, run.all);
@@ -433,21 +487,45 @@ test("any one file of a GitHub runner is enough, but only for the user runner", 
 test("the script refuses a machine that only claims to be CI, before it calls or makes anything", allowed, () => {
   const elsewhere = (user) => (dir) => {
     program(dir, "id", `#!/bin/sh\necho ${user}\n`);
-    program(dir, "hostname", "#!/bin/sh\necho someones-mac\n");
     if (user === "runner") withSigns(dir, ["/no/such-folder", "/no/such-file"]);
   };
-  const noSigns = /none of the files of a GitHub runner is here: \/no\/such-folder \/no\/such-file;/;
-  for (const [named, user, missing] of [["", "someone", /the user is someone, not runner;/], ["instabox-lubeman-1", "someone", /the user is someone, not runner;/], ["", "runner", noSigns], ["instabox-lubeman-1", "runner", noSigns]]) {
+  const noSigns = /none of the files of a GitHub runner is here: \/no\/such-folder \/no\/such-file\)/;
+  for (const [named, user, missing] of [["", "someone", /the user is someone, not runner\)/], [thisHost, "someone", /the user is someone, not runner\)/], ["", "runner", noSigns], [thisHost, "runner", noSigns]]) {
     const run = carry("good", { prepare: elsewhere(user), env: { ...ci, SIGNED_CARRY_TEST_HOST: named } });
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, /^FAIL {2}the carry-over on the real keychain wasn't tested \(GITHUB_ACTIONS is set, but this isn't a GitHub runner: /);
     assert.match(run.out, missing);
-    assert.ok(run.out.includes(`SIGNED_CARRY_TEST_HOST (${named || "not set"}) isn't this machine's name, someones-mac`), run.out);
     assert.deepEqual(run.state().calls, []);
     assert.deepEqual(readdirSync(join(run.dir, "home")), []);
     assert.deepEqual(readdirSync(run.dir).filter((name) => name.startsWith("ac-signed-carry")), []);
   }
 });
+
+function withRealTools(dir, tools) {
+  const reached = join(dir, "reached");
+  for (const tool of tools) program(dir, tool, `#!/bin/sh\necho "$0 $*" >> "${reached}"\n`);
+  return reached;
+}
+
+test("a Mac named as the test Mac, with real tools on its search path, is refused before any of them is called", allowed, () => {
+  const at = setUp();
+  const reached = withRealTools(at.dir, standIns);
+  program(at.dir, "id", "#!/bin/sh\necho someone\n");
+  program(at.dir, "hostname", `#!/bin/sh\necho ${thisHost}\n`);
+  const run = spawnSync("bash", at.args, { encoding: "utf8", timeout: 60_000, env: environment(at.dir, "good", { ...ci, SIGNED_CARRY_TEST_HOST: thisHost }) });
+  assert.ok(!existsSync(reached), existsSync(reached) && readFileSync(reached, "utf8"));
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /wasn't tested \(GITHUB_ACTIONS is set, but this isn't a GitHub runner: the user is someone, not runner\)/);
+  assert.deepEqual(readdirSync(join(at.dir, "home")), []);
+});
+
+for (const tool of standIns) {
+  test(`one real ${tool} among the stand-ins keeps the tests from starting the script`, allowed, () => {
+    let reached = "";
+    assert.throws(() => carry("good", { prepare: (dir) => { reached = withRealTools(dir, [tool]); } }), new RegExp(`not started: ${tool} isn't a stand-in`));
+    assert.ok(reached && !existsSync(reached), "the real tool was called");
+  });
+}
 
 for (const tool of standIns) {
   test(`without its stand-in for ${tool} the script fails and never reaches a real one`, allowed, () => {
