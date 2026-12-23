@@ -118,12 +118,10 @@ pub struct Look {
 
 impl Look {
     pub fn settings(p: &Palette) -> Look {
-        let page = super::theme_section::preview_page_fill(p.dark);
-        let chrome = hsla(ardia_theme::tokens::roles(p.dark).toolbar_hover);
         Look {
-            window: page.blend(chrome),
+            window: super::theme_section::preview_window_fill(p.dark),
             bar: p.row_selected,
-            page,
+            page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
