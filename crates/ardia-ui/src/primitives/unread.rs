@@ -1,7 +1,10 @@
 use crate::primitives::theme_bridge::hsla;
 use ardia_state::unread::Unread;
 use ardia_theme::tokens::system;
-use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui::{
+    AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div,
+};
 
 use crate::scale::px;
 
@@ -102,7 +105,11 @@ pub fn unread_count(unread: &Unread, row_ink: Option<Hsla>, dark: bool) -> AnyEl
             pill(label, ROW_PILL, ink.row_fill, ink.row_ink)
         }
     };
-    div().flex_none().child(badge).into_any_element()
+    div()
+        .flex_none()
+        .debug_selector(|| "row-unread".into())
+        .child(badge)
+        .into_any_element()
 }
 
 pub fn tile_unread(unread: &Unread, dark: bool) -> gpui::Div {

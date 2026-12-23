@@ -809,6 +809,9 @@ fn close_slot(c: &Chrome, tab: &Tab, active: bool, renaming: bool, hovered: bool
                                     .flex_none()
                                     .ml(px(crate::primitives::unread::UNREAD_INLINE_GAP
                                         * unread_frame.presence))
+                                    .mr(px(
+                                        row_look::unread_trailing(unread) * unread_frame.presence
+                                    ))
                                     .when(unread_frame.moving, |slot| {
                                         slot.min_w_0().max_w(px(width * unread_frame.presence))
                                     })

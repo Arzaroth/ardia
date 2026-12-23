@@ -136,6 +136,19 @@ pub fn close_inset() -> f32 {
     ardia_theme::tokens::centered_inset(sidebar::row_height(), CLOSE_BOX)
 }
 
+pub fn unread_trailing(unread: &ardia_state::unread::Unread) -> f32 {
+    match unread {
+        ardia_state::unread::Unread::Dot => 0.0,
+        ardia_state::unread::Unread::Count(_) => {
+            let even = ardia_theme::tokens::centered_inset(
+                sidebar::row_height(),
+                crate::primitives::unread::ROW_PILL.height,
+            );
+            (even - close_inset()).max(0.0)
+        }
+    }
+}
+
 pub fn close_radius() -> f32 {
     action_radius(chrome_radius(), sidebar::row_height())
 }
