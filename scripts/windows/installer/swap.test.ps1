@@ -45,7 +45,7 @@ function Invoke-Setup([string]$setup, [string[]]$extra = @("/NOCLOSEAPPLICATIONS
 }
 
 function Get-Said {
-  return (Get-Content -LiteralPath $log | Where-Object { $_ -match "Update: |Abort|Rolling back|xception|error|Installation process|exit code" } | Select-Object -Last 15 | Out-String)
+  return @(Get-Content -LiteralPath $log | Where-Object { $_ -match "Update: |Abort|Rolling back|xception|error|Installation process|exit code" } | Select-Object -Last 15) -join "`n"
 }
 
 function Get-Installed {
@@ -85,7 +85,9 @@ while ((Get-Date) -lt `$until) {
 }
 exit 1
 "@
-  return Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoProfile", "-EncodedCommand", ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) -PassThru
+  $process = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoProfile", "-EncodedCommand", ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))) -PassThru
+  $null = $process.Handle
+  return $process
 }
 
 function Remove-Install {
@@ -93,6 +95,14 @@ function Remove-Install {
   if (Test-Path -LiteralPath $uninstaller) { Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait }
   $deadline = (Get-Date).AddSeconds(20)
   while ((Test-Path -LiteralPath $folder) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+}
+
+function Reset-ToOld {
+  Remove-Item -LiteralPath (Join-Path $folder "reopened.txt") -ErrorAction SilentlyContinue
+  Remove-Install
+  Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+  Assert-Equal (Invoke-Setup $old) 0 "the old version's exit code"
+  Assert-Same $was "the old version"
 }
 
 try {
@@ -151,7 +161,7 @@ end;
   if (Test-Path -LiteralPath $folder) { throw "uninstalling after an update leaves $((Get-Installed).Keys -join ', ')" }
   Write-Host "swap: a first install and an update are complete, and uninstalling leaves nothing"
 
-  $null = Invoke-Setup $old
+  Reset-ToOld
   Assert-Equal (Invoke-Setup $needy "/NOCLOSEAPPLICATIONS", "/relaunch=1") 7 "a silent update without enough space"
   Assert-Equal ([System.IO.File]::ReadAllText("$needy.blocked")) "-1" "the note for the next start"
   Assert-Same $was "a silent update without enough space"
@@ -181,12 +191,13 @@ end;
   $null = Invoke-Setup $killed
   Assert-Equal (Invoke-Setup $new) 0 "the update after a killed one"
   Assert-Same $wanted "the update after a killed one"
-  $null = Invoke-Setup $old
+  Reset-ToOld
   $null = Invoke-Setup $killed
   [System.IO.File]::WriteAllText((Join-Path $staging "swap.txt"), "..\outside.txt`r`nchrome.dll`r`n")
   Assert-Equal (Invoke-Setup $new) 0 "the update after a damaged list"
+  Remove-Item -LiteralPath (Join-Path $folder "Resources\gone.txt") -ErrorAction SilentlyContinue
   Assert-Same $wanted "the update after a damaged list"
-  $null = Invoke-Setup $old
+  Reset-ToOld
   foreach ($name in "ArdiaApp.dll", "chrome.dll", "resources.pak") {
     Remove-Item -LiteralPath (Join-Path $scratch "holding.txt") -ErrorAction SilentlyContinue
     $holder = Start-Holder $name "swap" 2
@@ -197,7 +208,7 @@ end;
     if (-not (Get-Said).Contains("$name was in use for a moment")) { throw "the update didn't wait for $name" }
     $holder.WaitForExit()
     Assert-Equal $holder.ExitCode 0 "the program that holds $name"
-    $null = Invoke-Setup $old
+    Reset-ToOld
   }
   Write-Host "swap: a file held for 2 seconds only delays the update"
 
