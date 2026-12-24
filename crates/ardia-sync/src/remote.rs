@@ -128,6 +128,5 @@ impl crate::SyncEngine {
         if let Some(account) = location.and_then(ardia_state::sync_api::google_drive_account) {
             self.drive_credentials(account).forget();
         }
-        self.forget_s3(location);
     }
 }

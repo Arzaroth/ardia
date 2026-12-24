@@ -28,6 +28,7 @@ pub(super) struct Bucket {
     pub(super) refusing_deletes: AtomicBool,
     pub(super) ignoring_prefixes: AtomicBool,
     pub(super) uploading_late: AtomicBool,
+    pub(super) on_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     requests: Mutex<Vec<String>>,
 }
 
@@ -163,6 +164,10 @@ fn answer(
             (204, Vec::new())
         }
         "GET" => {
+            let meanwhile = bucket.on_list.lock().take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile();
+            }
             if bucket.failing_lists.load(Ordering::SeqCst) {
                 return error(500, "InternalError");
             }
@@ -487,4 +492,44 @@ fn choosing_s3_keeps_its_settings_until_another_location_replaces_them() {
             .any(|key| key.ends_with("/chain"))
     );
     assert!(machine.engine.folder_info(Some(&second)).has_sync_data);
+}
+
+fn s3_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("s3-"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_location_chosen_during_the_bucket_check_wins_over_s3() {
+    let (bucket, endpoint) = serve();
+    let machine = crate::tests::mac("S3 Late");
+    let elsewhere = crate::tests::tmp();
+    let folder = elsewhere.path().to_str().unwrap().to_owned();
+    let (engine, picked) = (machine.engine.clone(), folder.clone());
+    *bucket.on_list.lock() = Some(Box::new(move || engine.set_folder(&picked)));
+    let refusal = machine.engine.choose_s3(&form(&endpoint)).unwrap_err();
+    assert!(refusal.message.contains("changed"), "{}", refusal.message);
+    assert_eq!(machine.engine.published().folder, Some(folder));
+    assert_eq!(s3_files(machine.data.path()), Vec::<String>::new());
+}
+
+#[test]
+fn an_s3_location_that_cannot_be_saved_leaves_the_previous_one_alone() {
+    let (_bucket, endpoint) = serve();
+    let disk = Arc::new(crate::crash_tests::FaultFs::default());
+    let machine = crate::tests::mac_with_fs("S3 Full Disk", disk.clone());
+    let first = machine.engine.choose_s3(&form(&endpoint)).unwrap();
+    let before = s3_files(machine.data.path());
+    assert!(!before.is_empty());
+    disk.fail(true);
+    assert!(machine.engine.choose_s3(&form(&endpoint)).is_err());
+    machine.engine.set_folder("/somewhere/else");
+    disk.fail(false);
+    assert_eq!(machine.engine.published().folder, Some(first));
+    assert_eq!(s3_files(machine.data.path()), before);
 }

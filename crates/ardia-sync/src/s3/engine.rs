@@ -1,6 +1,7 @@
 use ardia_state::sync_api::{S3Form, S3Refusal, s3_location, s3_location_id};
 
 use super::{Problem, S3, S3Settings, Saved, secret_account};
+use crate::store::CommitError;
 use crate::{COMPUTER, SECRET_STORE, SyncEngine};
 
 impl SyncEngine {
@@ -34,12 +35,16 @@ impl SyncEngine {
     }
 
     pub fn choose_s3(&self, form: &S3Form) -> Result<String, S3Refusal> {
-        if self.doc.lock().enabled {
-            return Err(S3Refusal::new(
-                format!("Turn off sync on this {COMPUTER} before setting up S3 storage."),
-                &[],
-            ));
-        }
+        let previous = {
+            let doc = self.doc.lock();
+            if doc.enabled {
+                return Err(S3Refusal::new(
+                    format!("Turn off sync on this {COMPUTER} before setting up S3 storage."),
+                    &[],
+                ));
+            }
+            doc.folder.clone()
+        };
         let settings = S3Settings::from_form(form)?;
         S3::new(settings.clone(), form.secret_access_key.0.clone()).check()?;
         let id = ardia_state::sync_engine::sync_core::new_file_id()
@@ -50,22 +55,28 @@ impl SyncEngine {
         {
             return Err(S3Refusal::new(SECRET_STORE, &[]));
         }
-        if let Err(problem) = settings.save(&self.data_dir, &id) {
+        let chosen = s3_location(&id);
+        let saved = settings.save(&self.data_dir, &id).and_then(|()| {
+            self.move_location(previous, &chosen)
+                .map_err(|problem| match problem {
+                    CommitError::Invalid(_) => {
+                        "Sync settings changed while Ardia checked the bucket. Try again."
+                            .to_owned()
+                    }
+                    problem => {
+                        log::warn!("[sync] the S3 location couldn't be saved: {problem}");
+                        "Ardia couldn’t save this location. Try again.".to_owned()
+                    }
+                })
+        });
+        if let Err(problem) = saved {
             self.key_store.delete(&secret_account(&id));
+            if let Err(problem) = S3Settings::forget(&self.data_dir, &id) {
+                log::warn!("[sync] the unused S3 settings couldn't be removed: {problem}");
+            }
             return Err(S3Refusal::new(problem, &[]));
         }
-        let chosen = s3_location(&id);
-        self.set_folder(&chosen);
         ardia_telemetry::counts::count("sync_s3_connected");
         Ok(chosen)
-    }
-
-    pub(crate) fn forget_s3(&self, location: Option<&str>) {
-        if let Some(id) = location.and_then(s3_location_id) {
-            if let Err(problem) = S3Settings::forget(&self.data_dir, id) {
-                log::warn!("[sync] the S3 settings couldn't be removed: {problem}");
-            }
-            self.key_store.delete(&secret_account(id));
-        }
     }
 }

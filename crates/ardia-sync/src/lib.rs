@@ -86,7 +86,7 @@ pub use keys::phrase_entropy;
 use keys::{KeyState, KeyStore};
 use outside::EngineOutside;
 pub use store::Scopes;
-use store::{CommitError, Durable, RealFs, StoreHandle};
+use store::{CommitError, Durable, Effect, RealFs, StoreHandle};
 use vault::{ChainStatus, NewFolderError, Ubiquity, Vault};
 
 pub const CYCLE_MS: u64 = 15_000;
@@ -2324,6 +2324,14 @@ impl SyncEngine {
     }
 
     fn save_setting_alone(&self, op: &commits::DocOp) -> Result<(), CommitError> {
+        self.save_setting_with(op, &[])
+    }
+
+    fn save_setting_with(
+        &self,
+        op: &commits::DocOp,
+        effects: &[Effect],
+    ) -> Result<(), CommitError> {
         for attempt in 0..2 {
             let mut inner = self.inner.lock();
             inner
@@ -2337,6 +2345,7 @@ impl SyncEngine {
             } = &mut *inner;
             let step = Step {
                 doc_edit: Some(commits::DocEdit(op.clone())),
+                effects: effects.to_vec(),
                 ..Step::default()
             };
             match writer.commit(doc, scopes, Live::None, step) {
@@ -2454,7 +2463,45 @@ impl SyncEngine {
         )
     }
 
+    pub(crate) fn move_location(
+        &self,
+        previous: Option<String>,
+        path: &str,
+    ) -> Result<(), CommitError> {
+        let (from, to) = (previous.clone(), path.to_owned());
+        let op: commits::DocOp = Arc::new(move |doc: &mut SyncDoc| {
+            if doc.enabled || doc.folder != from {
+                return false;
+            }
+            doc.folder = Some(to.clone());
+            true
+        });
+        let effects: Vec<Effect> = previous
+            .as_deref()
+            .filter(|location| s3_location_id(location).is_some())
+            .and_then(|location| Effect::forget_remote(Some(location)))
+            .into_iter()
+            .collect();
+        self.save_setting_with(&op, &effects)?;
+        self.forget_remote(previous.as_deref());
+        self.doc_changed();
+        Ok(())
+    }
+
     pub fn set_folder(&self, path: &str) {
+        let current = {
+            let doc = self.doc.lock();
+            (!doc.enabled).then(|| doc.folder.clone()).flatten()
+        };
+        if current
+            .as_deref()
+            .is_some_and(|from| from != path && s3_location_id(from).is_some())
+        {
+            if let Err(problem) = self.move_location(current, path) {
+                log::warn!("[sync] the new sync location couldn't be saved: {problem}");
+            }
+            return;
+        }
         let mut previous = None;
         let changed = self.edit_doc(|doc, _| {
             if doc.enabled || doc.folder.as_deref() == Some(path) {

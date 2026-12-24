@@ -238,3 +238,23 @@ fn a_record_uploaded_during_a_removal_is_removed_too() {
     assert!(!bucket.uploading_late.load(Ordering::SeqCst));
     assert!(emptied(&bucket));
 }
+
+#[test]
+fn a_secret_the_keyring_keeps_after_a_move_goes_at_the_next_launch() {
+    let (_bucket, endpoint) = serve();
+    let (dir, locked) = (tmp(), Arc::new(AtomicBool::new(false)));
+    let engine = open(dir.path(), "s3-move-1", &locked);
+    let location = engine.choose_s3(&form(&endpoint)).unwrap();
+    let id = s3_location_id(&location).unwrap();
+    locked.store(true, Ordering::SeqCst);
+    engine.set_folder("/somewhere/else");
+    assert_eq!(
+        engine.published().folder.as_deref(),
+        Some("/somewhere/else")
+    );
+    assert!(keys_left(dir.path(), id));
+    engine.shutdown();
+    locked.store(false, Ordering::SeqCst);
+    let _again = open(dir.path(), "s3-move-2", &locked);
+    assert!(!keys_left(dir.path(), id));
+}
