@@ -318,6 +318,7 @@ fn a_truncated_listing_without_a_token_is_never_read_as_complete() {
         "<ListBucketResult><IsTruncated>false</IsTruncated><Contents>",
         "<ListBucketResult><IsTruncated>false</IsTruncated><Contents></ListBucketResult>",
         "<ListBucketResult><CommonPrefixes><Prefix>a/</Prefix></ListBucketResult>",
+        "<ListBucketResult><IsTruncated>true</ListBucketResult>",
     ] {
         assert_eq!(parse_page(cut_off), None, "{cut_off}");
     }
