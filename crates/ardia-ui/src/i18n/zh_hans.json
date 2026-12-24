@@ -2357,7 +2357,7 @@
  "Folder in the bucket (optional)": "存储桶中的文件夹（可选）",
  "Access key ID": "访问密钥 ID",
  "Secret access key": "秘密访问密钥",
- "Remove the shared sync from your S3 bucket? This stops sync on all devices. Your data on each device stays.": "要从你的 S3 存储桶中移除共享同步吗？这会停止所有设备上的同步。每台设备上的数据会保留。",
+ "Remove the shared sync from your S3 bucket? This stops sync on all devices. Uploads that were already in progress can leave encrypted files in the bucket. Your data on each device stays.": "要从你的 S3 存储桶中移除共享同步吗？这会停止所有设备上的同步。正在进行的上传可能会在存储桶中留下加密文件。每台设备上的数据会保留。",
  "Use Selection for Find": "用所选内容查找",
  "Use System Appearance": "使用系统外观",
  "Use Token…": "使用令牌…",

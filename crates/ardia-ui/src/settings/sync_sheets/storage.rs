@@ -4,7 +4,6 @@ use super::{
     COMPUTER, SyncSheet, ask, button, cmd, command, dialog_actions, reload_folder, sheet_title,
 };
 use crate::look::Palette;
-use crate::msg::Msg;
 use crate::primitives::controls::{ButtonKind, PushButton};
 use crate::primitives::sheets::Dialog;
 use crate::primitives::text_input::{InputEvent, TextInput, focus_input};
@@ -15,6 +14,13 @@ use crate::sync_api::{
     FolderInfo, S3Field, S3Form, S3Refusal, S3Secret, SyncAction, SyncAnswer, google_drive_account,
     s3_location_id,
 };
+
+const ENDPOINT: &str = "Endpoint";
+const REGION: &str = "Region";
+const BUCKET: &str = "Bucket";
+const PREFIX: &str = "Folder in the bucket (optional)";
+const ACCESS_KEY_ID: &str = "Access key ID";
+const SECRET_ACCESS_KEY: &str = "Secret access key";
 
 #[derive(Clone, Debug, Default)]
 pub struct S3Sheet {
@@ -51,27 +57,22 @@ impl S3Inputs {
         [
             (
                 S3Field::Endpoint,
-                "Endpoint",
+                ENDPOINT,
                 "sync-s3-endpoint",
                 &self.endpoint,
             ),
-            (S3Field::Region, "Region", "sync-s3-region", &self.region),
-            (S3Field::Bucket, "Bucket", "sync-s3-bucket", &self.bucket),
-            (
-                S3Field::Prefix,
-                "Folder in the bucket (optional)",
-                "sync-s3-prefix",
-                &self.prefix,
-            ),
+            (S3Field::Region, REGION, "sync-s3-region", &self.region),
+            (S3Field::Bucket, BUCKET, "sync-s3-bucket", &self.bucket),
+            (S3Field::Prefix, PREFIX, "sync-s3-prefix", &self.prefix),
             (
                 S3Field::AccessKeyId,
-                "Access key ID",
+                ACCESS_KEY_ID,
                 "sync-s3-key-id",
                 &self.access_key_id,
             ),
             (
                 S3Field::SecretAccessKey,
-                "Secret access key",
+                SECRET_ACCESS_KEY,
                 "sync-s3-secret",
                 &self.secret_access_key,
             ),
@@ -137,7 +138,7 @@ pub(super) fn remote_label(location: &str) -> Option<&'static str> {
 pub(super) fn delete_subtitle(folder: Option<&str>) -> String {
     match folder.and_then(remote_label) {
         Some("Google Drive") => "Remove the shared sync from Google Drive? This stops sync on all devices. Uploads that were already in progress can leave encrypted files in Drive. Your data on each device stays.".into(),
-        Some(_) => "Remove the shared sync from your S3 bucket? This stops sync on all devices. Your data on each device stays.".into(),
+        Some(_) => "Remove the shared sync from your S3 bucket? This stops sync on all devices. Uploads that were already in progress can leave encrypted files in the bucket. Your data on each device stays.".into(),
         None => super::delete_subtitle(),
     }
 }
@@ -213,8 +214,12 @@ fn inputs(
         return inputs;
     }
     let style = crate::primitives::text_input::text_field_style(&view.look);
-    let mut make = |placeholder: &'static str, secure: bool| {
-        let input = cx.new(|cx| TextInput::new(placeholder, cx).tab_to_next());
+    let mut make = |label: &'static str, placeholder: &'static str, secure: bool| {
+        let input = cx.new(|cx| {
+            TextInput::new(placeholder, cx)
+                .tab_to_next()
+                .labelled(label)
+        });
         input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_secure(secure, cx);
@@ -239,12 +244,16 @@ fn inputs(
         input
     };
     let inputs = S3Inputs {
-        endpoint: make("https://<account>.r2.cloudflarestorage.com", false),
-        region: make("auto", false),
-        bucket: make("ardia-sync", false),
-        prefix: make("laptop", false),
-        access_key_id: make("", false),
-        secret_access_key: make("", true),
+        endpoint: make(
+            ENDPOINT,
+            "https://<account>.r2.cloudflarestorage.com",
+            false,
+        ),
+        region: make(REGION, "auto", false),
+        bucket: make(BUCKET, "ardia-sync", false),
+        prefix: make(PREFIX, "laptop", false),
+        access_key_id: make(ACCESS_KEY_ID, "", false),
+        secret_access_key: make(SECRET_ACCESS_KEY, "", true),
     };
     view.sync.s3.inputs = Some(inputs.clone());
     inputs
@@ -263,11 +272,17 @@ pub(super) fn connect(view: &mut SettingsWindowView, cx: &mut Context<SettingsWi
     *busy = true;
     *refusal = None;
     cx.notify();
+    let generation = view.sync.sheet_generation;
     ask(
         view,
         SyncAction::ChooseS3(inputs.form(cx)),
         cx,
         move |view, answer, cx| {
+            if view.sync.sheet_generation != generation {
+                view.sync.seen = None;
+                reload_folder(view, cx);
+                return;
+            }
             let Some(SyncSheet::S3(S3Sheet { busy, refusal })) = view.sync.sheet.as_mut() else {
                 return;
             };
@@ -351,7 +366,7 @@ pub(super) fn sheet(view: &SettingsWindowView, state: S3Sheet, cx: &App) -> AnyE
                             .kind(ButtonKind::Primary)
                             .loading(state.busy)
                             .disabled(!filled)
-                            .on_click(view.emit.click(Msg::Command("s3Connect".into()))),
+                            .on_click(view.emit.click(command("s3Connect"))),
                     )
                     .into_any_element(),
             ],

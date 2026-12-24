@@ -204,7 +204,7 @@ fn the_s3_sheet_checks_the_bucket_and_closes_once_it_answers(cx: &mut TestAppCon
     assert!(handle.with_view(cx, |_, window, cx| {
         inputs.region.focus_handle(cx).is_focused(window)
     }));
-    run(cx, handle, "s3Connect");
+    click(cx, handle, "sync-s3-connect");
     assert!(
         !host
             .sync_actions()
@@ -227,7 +227,7 @@ fn the_s3_sheet_checks_the_bucket_and_closes_once_it_answers(cx: &mut TestAppCon
         "Your S3 storage refused these keys. Check the access key and secret.",
         &[S3Field::AccessKeyId, S3Field::SecretAccessKey],
     )));
-    run(cx, handle, "s3Connect");
+    click(cx, handle, "sync-s3-connect");
     assert_eq!(sheet(cx, handle), Some("s3"));
     assert!(shown(cx, handle, "sync-s3-error"));
     let marked = handle.read_view(cx, |view, _| {
@@ -250,6 +250,21 @@ fn the_s3_sheet_checks_the_bucket_and_closes_once_it_answers(cx: &mut TestAppCon
     let tree = handle
         .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
         .expect("an accessibility tree");
+    for label in [
+        "Endpoint",
+        "Region",
+        "Bucket",
+        "Folder in the bucket (optional)",
+        "Access key ID",
+        "Secret access key",
+    ] {
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some(label) && node.role() != gpui::accesskit::Role::Label
+            }),
+            "{label} names its field"
+        );
+    }
     let refused = "Your S3 storage refused these keys. Check the access key and secret.";
     let message = tree
         .nodes
@@ -266,7 +281,7 @@ fn the_s3_sheet_checks_the_bucket_and_closes_once_it_answers(cx: &mut TestAppCon
         writable: true,
         ..folder()
     })));
-    run(cx, handle, "s3Connect");
+    click(cx, handle, "sync-s3-connect");
     assert_eq!(sheet(cx, handle), None);
     let sent: Vec<_> = host
         .sync_actions()
@@ -281,6 +296,49 @@ fn the_s3_sheet_checks_the_bucket_and_closes_once_it_answers(cx: &mut TestAppCon
     assert_eq!(sent[1].secret_access_key.0.as_str(), "key-secret");
     assert!(!format!("{:?}", sent[1]).contains("key-secret"));
     assert!(cx.update(|cx| inputs.secret_access_key.read(cx).text().is_empty()));
+}
+
+#[gpui::test]
+fn an_answer_for_a_closed_s3_sheet_leaves_the_next_one_alone(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    run(cx, handle, "menu:useS3");
+    let inputs = handle
+        .read_view(cx, |view, _| view.sync.s3.inputs.clone())
+        .expect("inputs");
+    let fill = |secret: &str, cx: &mut gpui::App| {
+        for (input, text) in [
+            (&inputs.endpoint, "https://acct.r2.cloudflarestorage.com"),
+            (&inputs.region, "auto"),
+            (&inputs.bucket, "ardia-sync"),
+            (&inputs.access_key_id, "key-id"),
+            (&inputs.secret_access_key, secret),
+        ] {
+            input.update(cx, |input, cx| input.set_text(text, false, cx));
+        }
+    };
+    host.queue_sync_answer(SyncAnswer::Path(Some(
+        "ardia-s3:abcdefghijklmnopqrstuvwxyz".into(),
+    )));
+    handle.with_view(cx, |view, window, cx| {
+        fill("first", cx);
+        for command in ["s3Connect", "close", "menu:useS3"] {
+            let command = SharedString::from(format!("settings:sync:{command}"));
+            view.handle(Msg::Command(command), window, cx);
+        }
+        fill("second", cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        host.sync_actions()
+            .iter()
+            .any(|a| matches!(a, SyncAction::ChooseS3(_)))
+    );
+    assert_eq!(sheet(cx, handle), Some("s3"));
+    assert_eq!(
+        cx.update(|cx| inputs.secret_access_key.read(cx).text().to_owned()),
+        "second"
+    );
 }
 
 #[gpui::test]
