@@ -149,6 +149,7 @@ pub struct SyncEngine {
     remote_edits: Mutex<()>,
     folder_op: AtomicBool,
     drive_sign_in: AtomicBool,
+    location_change: Mutex<()>,
     quitting: Arc<AtomicBool>,
     folder_patience: Arc<FolderPatience>,
     memory: Arc<Mutex<AdapterMemory>>,
@@ -464,6 +465,7 @@ impl SyncEngine {
             remote_edits: Mutex::new(()),
             folder_op: AtomicBool::new(false),
             drive_sign_in: AtomicBool::new(false),
+            location_change: Mutex::new(()),
             folder_patience: FolderPatience::new(quitting.clone()),
             quitting,
             memory: Arc::new(Mutex::new(AdapterMemory::default())),
@@ -2468,27 +2470,32 @@ impl SyncEngine {
         previous: Option<String>,
         path: &str,
     ) -> Result<(), CommitError> {
-        let (from, to) = (previous.clone(), path.to_owned());
+        let _changing = self.location_change.lock();
+        self.move_location_from(previous, path)
+    }
+
+    fn move_location_from(&self, previous: Option<String>, path: &str) -> Result<(), CommitError> {
+        if self.doc.lock().folder != previous {
+            return Err(commits::no_longer_applies());
+        }
+        let effects: Vec<Effect> = Effect::forget_remote(previous.as_deref())
+            .into_iter()
+            .collect();
+        let to = path.to_owned();
         let op: commits::DocOp = Arc::new(move |doc: &mut SyncDoc| {
-            if doc.enabled || doc.folder != from {
+            if doc.enabled || doc.folder != previous {
                 return false;
             }
             doc.folder = Some(to.clone());
             true
         });
-        let effects: Vec<Effect> = previous
-            .as_deref()
-            .filter(|location| s3_location_id(location).is_some())
-            .and_then(|location| Effect::forget_remote(Some(location)))
-            .into_iter()
-            .collect();
         self.save_setting_with(&op, &effects)?;
-        self.forget_remote(previous.as_deref());
         self.doc_changed();
         Ok(())
     }
 
     pub fn set_folder(&self, path: &str) {
+        let _changing = self.location_change.lock();
         let current = {
             let doc = self.doc.lock();
             (!doc.enabled).then(|| doc.folder.clone()).flatten()
@@ -2497,7 +2504,7 @@ impl SyncEngine {
             .as_deref()
             .is_some_and(|from| from != path && s3_location_id(from).is_some())
         {
-            if let Err(problem) = self.move_location(current, path) {
+            if let Err(problem) = self.move_location_from(current, path) {
                 log::warn!("[sync] the new sync location couldn't be saved: {problem}");
             }
             return;

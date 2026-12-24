@@ -89,7 +89,7 @@ impl DocEdit {
     }
 }
 
-fn no_longer_applies() -> CommitError {
+pub fn no_longer_applies() -> CommitError {
     CommitError::Invalid("the sync setting no longer applies to what's saved".into())
 }
 

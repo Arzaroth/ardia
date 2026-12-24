@@ -520,6 +520,42 @@ fn a_location_chosen_during_the_bucket_check_wins_over_s3() {
 }
 
 #[test]
+fn a_location_still_being_saved_wins_over_s3() {
+    let (bucket, endpoint) = serve();
+    let machine = crate::tests::mac("S3 Unsaved");
+    let engine = machine.engine.clone();
+    *bucket.on_list.lock() = Some(Box::new(move || {
+        engine.doc.lock().folder = Some("/unsaved/elsewhere".into());
+    }));
+    let refusal = machine.engine.choose_s3(&form(&endpoint)).unwrap_err();
+    assert!(refusal.message.contains("changed"), "{}", refusal.message);
+    let folder = machine.engine.doc.lock().folder.clone();
+    assert_eq!(folder.as_deref(), Some("/unsaved/elsewhere"));
+    assert_eq!(s3_files(machine.data.path()), Vec::<String>::new());
+}
+
+#[test]
+fn the_previous_location_keeps_its_keys_until_the_disk_confirms_the_new_one() {
+    use ardia_state::sync_api::{google_drive_location, s3_location_id};
+    let (_bucket, endpoint) = serve();
+    let disk = Arc::new(crate::crash_tests::FaultFs::default());
+    let machine = crate::tests::mac_with_fs("S3 Unconfirmed", disk.clone());
+    let engine = &machine.engine;
+    let saved = |id: &str| S3Settings::load(machine.data.path(), id).unwrap().is_some();
+    let first = engine.choose_s3(&form(&endpoint)).unwrap();
+    disk.failing_dirs.store(true, Ordering::SeqCst);
+    let second = engine.choose_s3(&form(&endpoint)).unwrap();
+    let ids = [&first, &second].map(|location| s3_location_id(location).unwrap());
+    assert!(ids.into_iter().all(saved));
+    disk.failing_dirs.store(false, Ordering::SeqCst);
+    engine.set_folder(&google_drive_location("someone"));
+    assert!(!ids.into_iter().any(saved));
+    disk.failing_dirs.store(true, Ordering::SeqCst);
+    engine.choose_s3(&form(&endpoint)).unwrap();
+    assert_eq!(engine.pending_drive_cleanup().as_deref(), Some("someone"));
+}
+
+#[test]
 fn an_s3_location_that_cannot_be_saved_leaves_the_previous_one_alone() {
     let (_bucket, endpoint) = serve();
     let disk = Arc::new(crate::crash_tests::FaultFs::default());
