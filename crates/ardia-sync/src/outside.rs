@@ -194,17 +194,21 @@ impl EngineOutside {
     fn delete_s3_chain(&self, id: &str, keys: Arc<SyncKeys>) -> EffectOutcome {
         let (settings, secret) = match Saved::find(&self.data_dir, self.key_store.as_ref(), id) {
             Saved::Ready(settings, secret) => (settings, secret),
-            Saved::Locked => return EffectOutcome::Later,
+            Saved::Unreadable => return EffectOutcome::Later,
             Saved::Gone => {
                 log::warn!("[sync] S3 sync data can't be deleted without its keys, so it stays");
                 return EffectOutcome::Done;
             }
         };
-        let set_up_again = self
-            .active_s3()
-            .and_then(|id| S3Settings::load(&self.data_dir, &id))
-            .is_some_and(|active| active.same_place(&settings));
-        if set_up_again {
+        let active = match self.active_s3() {
+            Some(id) => S3Settings::load(&self.data_dir, &id),
+            None => Ok(None),
+        };
+        let Ok(active) = active else {
+            log::warn!("[sync] deleting S3 sync data waits for the current S3 settings");
+            return EffectOutcome::Later;
+        };
+        if active.is_some_and(|active| active.same_place(&settings)) {
             let Some(active) = self.keys.keys() else {
                 return EffectOutcome::Later;
             };
@@ -236,8 +240,13 @@ impl EngineOutside {
             log::warn!("[sync] the S3 keys couldn't be removed yet");
             return EffectOutcome::Later;
         }
-        S3Settings::forget(&self.data_dir, id);
-        EffectOutcome::Done
+        match S3Settings::forget(&self.data_dir, id) {
+            Ok(()) => EffectOutcome::Done,
+            Err(problem) => {
+                log::warn!("[sync] the S3 settings couldn't be removed yet: {problem}");
+                EffectOutcome::Later
+            }
+        }
     }
 
     fn create_profile(&self, profile: &str, details: &serde_json::Value) -> EffectOutcome {

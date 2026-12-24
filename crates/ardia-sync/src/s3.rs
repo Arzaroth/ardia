@@ -182,9 +182,15 @@ impl S3Settings {
         is_tag(id).then(|| data_dir.join(format!("sync-s3-{id}.json")))
     }
 
-    pub fn load(data_dir: &Path, id: &str) -> Option<Self> {
-        let bytes = std::fs::read(Self::path(data_dir, id)?).ok()?;
-        serde_json::from_slice(&bytes).ok()
+    pub fn load(data_dir: &Path, id: &str) -> std::io::Result<Option<Self>> {
+        let Some(path) = Self::path(data_dir, id) else {
+            return Ok(None);
+        };
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(problem) => Err(problem),
+        }
     }
 
     pub fn same_place(&self, other: &Self) -> bool {
@@ -201,9 +207,13 @@ impl S3Settings {
             .map_err(|e| e.to_string())
     }
 
-    pub fn forget(data_dir: &Path, id: &str) {
-        if let Some(path) = Self::path(data_dir, id) {
-            let _ = std::fs::remove_file(path);
+    pub fn forget(data_dir: &Path, id: &str) -> std::io::Result<()> {
+        let Some(path) = Self::path(data_dir, id) else {
+            return Ok(());
+        };
+        match std::fs::remove_file(path) {
+            Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => Err(problem),
+            _ => Ok(()),
         }
     }
 }
@@ -214,23 +224,28 @@ pub(super) fn secret_account(id: &str) -> String {
 
 pub(super) enum Saved {
     Ready(S3Settings, Zeroizing<String>),
-    Locked,
+    Unreadable,
     Gone,
 }
 
 impl Saved {
     pub fn find(data_dir: &Path, key_store: &dyn KeyStore, id: &str) -> Self {
-        let Some(settings) = S3Settings::load(data_dir, id) else {
-            return Saved::Gone;
+        let settings = match S3Settings::load(data_dir, id) {
+            Ok(Some(settings)) => settings,
+            Ok(None) => return Saved::Gone,
+            Err(problem) => {
+                log::warn!("[sync] the S3 settings couldn't be read: {problem}");
+                return Saved::Unreadable;
+            }
         };
         let account = secret_account(id);
         if !key_store.reachable(&account) {
-            return Saved::Locked;
+            return Saved::Unreadable;
         }
         match key_store.lookup(&account) {
             Err(problem) => {
                 log::warn!("[sync] the S3 keys couldn't be read: {problem}");
-                Saved::Locked
+                Saved::Unreadable
             }
             Ok(stored) => stored
                 .and_then(|secret| String::from_utf8(secret.to_vec()).ok())
@@ -329,7 +344,9 @@ impl S3 {
                 return Err(failure(&reply));
             }
             let page = parse_page(&String::from_utf8_lossy(&reply.body)).ok_or(Problem::Invalid)?;
-            let asked_for = |key: &String| key.starts_with(prefix);
+            let asked_for = |key: &String| {
+                key.starts_with(prefix) && !key.split('/').any(|part| matches!(part, "." | ".."))
+            };
             if !page.objects.iter().map(|o| &o.key).all(asked_for)
                 || !page.prefixes.iter().all(asked_for)
             {
@@ -508,6 +525,27 @@ fn failure(reply: &Reply) -> Problem {
     }
 }
 
+impl S3 {
+    fn remove_records(&self, chain: &str, marker: &str) -> Result<(), Problem> {
+        let mut keys: Vec<String> = self
+            .list(&self.chain_dir(chain), false)?
+            .objects
+            .into_iter()
+            .map(|object| object.key)
+            .collect();
+        keys.retain(|key| key != marker);
+        map_parallel_until(
+            &keys,
+            2,
+            DELETE_WORKERS,
+            |key| self.remove(key),
+            |removed| removed.is_err(),
+        )
+        .into_iter()
+        .collect()
+    }
+}
+
 impl RemoteStore for S3 {
     fn sealed_limit(&self) -> usize {
         SEALED_LIMIT
@@ -540,23 +578,9 @@ impl RemoteStore for S3 {
 
     fn delete_chain(&self, chain: &str) -> Result<(), RemoteError> {
         let marker = self.marker(chain);
-        let mut keys: Vec<String> = self
-            .list(&self.chain_dir(chain), false)?
-            .objects
-            .into_iter()
-            .map(|object| object.key)
-            .collect();
-        keys.retain(|key| *key != marker);
-        map_parallel_until(
-            &keys,
-            2,
-            DELETE_WORKERS,
-            |key| self.remove(key),
-            |removed| removed.is_err(),
-        )
-        .into_iter()
-        .collect::<Result<(), _>>()?;
-        Ok(self.remove(&marker)?)
+        self.remove_records(chain, &marker)?;
+        self.remove(&marker)?;
+        Ok(self.remove_records(chain, &marker)?)
     }
 
     fn scope(&self, chain: &str, scope: &str) -> Result<BTreeMap<String, Vec<Entry>>, RemoteError> {

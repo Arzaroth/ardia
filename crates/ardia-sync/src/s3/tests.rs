@@ -27,6 +27,7 @@ pub(super) struct Bucket {
     pub(super) failing_lists: AtomicBool,
     pub(super) refusing_deletes: AtomicBool,
     pub(super) ignoring_prefixes: AtomicBool,
+    pub(super) uploading_late: AtomicBool,
     requests: Mutex<Vec<String>>,
 }
 
@@ -155,6 +156,9 @@ fn answer(
         },
         "DELETE" if bucket.refusing_deletes.load(Ordering::SeqCst) => error(403, "AccessDenied"),
         "DELETE" => {
+            if bucket.uploading_late.swap(false, Ordering::SeqCst) {
+                objects.insert(format!("{key}-late"), b"sealed".to_vec());
+            }
             objects.remove(&key);
             (204, Vec::new())
         }
@@ -304,6 +308,18 @@ fn a_truncated_listing_without_a_token_is_never_read_as_complete() {
     let truncated = "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>";
     assert_eq!(parse_page(truncated), None);
     assert_eq!(parse_page("<html>captive portal</html>"), None);
+    for cut_off in [
+        "<ListBucketResult><IsTruncated>false</IsTruncated>",
+        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents>",
+        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents></ListBucketResult>",
+        "<ListBucketResult><CommonPrefixes><Prefix>a/</Prefix></ListBucketResult>",
+    ] {
+        assert_eq!(parse_page(cut_off), None, "{cut_off}");
+    }
+    assert_eq!(
+        parse_page("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>\n"),
+        Some(Default::default())
+    );
     let page = parse_page(
         "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a&amp;b&#x2F;c</Key>\
          <LastModified>2026-12-01T10:00:00.000Z</LastModified><Size>3</Size></Contents>\
@@ -444,7 +460,7 @@ fn choosing_s3_keeps_its_settings_until_another_location_replaces_them() {
     use ardia_state::sync_api::s3_location_id;
     let (bucket, endpoint) = serve();
     let machine = crate::tests::mac("S3 Choice");
-    let saved = |id: &str| S3Settings::load(machine.data.path(), id).is_some();
+    let saved = |id: &str| S3Settings::load(machine.data.path(), id).unwrap().is_some();
     let mut stranger = form(&endpoint);
     stranger.access_key_id = "someone-else".into();
     assert_eq!(
