@@ -7,7 +7,7 @@ impl SyncEngine {
     pub(crate) fn s3_store(&self, id: &str) -> S3 {
         match Saved::find(&self.data_dir, self.key_store.as_ref(), id) {
             Saved::Ready(settings, secret) => S3::new(settings, secret),
-            Saved::Locked | Saved::Gone => S3::without_keys(),
+            Saved::Unreadable | Saved::Gone => S3::without_keys(),
         }
     }
 
@@ -62,7 +62,9 @@ impl SyncEngine {
 
     pub(crate) fn forget_s3(&self, location: Option<&str>) {
         if let Some(id) = location.and_then(s3_location_id) {
-            S3Settings::forget(&self.data_dir, id);
+            if let Err(problem) = S3Settings::forget(&self.data_dir, id) {
+                log::warn!("[sync] the S3 settings couldn't be removed: {problem}");
+            }
             self.key_store.delete(&secret_account(id));
         }
     }
