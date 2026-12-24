@@ -272,12 +272,15 @@ deletes both. The bucket holder sees what a cloud folder's host sees: opaque nam
 
 A cycle spends at most 24 seconds on the bucket and starts no download in the last 13. Files it didn't
 get to stay pending, and the next cycle carries on from there, so joining a large sync over a slow
-connection takes a few cycles. Removing sync data deletes up to 16 objects at a time, the marker last.
+connection takes a few cycles. Removing sync data deletes the records, up to 16 at a time, then the
+marker, then anything another computer uploaded in the meantime. An upload that finishes after that stays
+in the bucket, encrypted. In a bucket that keeps old versions, a removal hides the files and the versions
+stay until the bucket's owner or a lifecycle rule deletes them.
 
 While the keyring is locked, S3 sync is offline and says so; it never counts as missing sync data.
 Turning sync off saves a `ForgetS3` step after `DeleteChain`. If the bucket can't be reached or the
 keyring is locked, both wait and run again later, at the latest when Ardia next starts, and the keys
-stay until the data is gone. A waiting removal leaves the data alone if this computer has joined it
+stay until the data is gone. Choosing another location saves the same step for the old one. A waiting removal leaves the data alone if this computer has joined it
 again since, at the same endpoint, bucket and folder with the same phrase.
 
 | Logical path | Object key | Content |
