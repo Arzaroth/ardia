@@ -17,9 +17,12 @@ pub(super) struct Page {
 pub(super) fn parse_page(xml: &str) -> Option<Page> {
     let whole = xml.contains("<ListBucketResult")
         && xml.trim_end().ends_with("</ListBucketResult>")
-        && ["Contents", "CommonPrefixes"].iter().all(|tag| {
-            xml.matches(&format!("<{tag}>")).count() == xml.matches(&format!("</{tag}>")).count()
-        });
+        && ["Contents", "CommonPrefixes", "IsTruncated"]
+            .iter()
+            .all(|tag| {
+                xml.matches(&format!("<{tag}>")).count()
+                    == xml.matches(&format!("</{tag}>")).count()
+            });
     if !whole {
         return None;
     }
