@@ -41,7 +41,7 @@ pub(super) fn parse_page(xml: &str) -> Option<Page> {
     for block in blocks(xml, "CommonPrefixes") {
         page.prefixes.push(text(block, "Prefix")?);
     }
-    let truncated = match text(xml, "IsTruncated").as_deref() {
+    let truncated = match blocks(xml, "IsTruncated").next() {
         Some("true") => true,
         Some("false") | None => false,
         Some(_) => return None,
