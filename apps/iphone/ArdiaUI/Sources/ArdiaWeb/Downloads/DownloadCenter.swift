@@ -205,11 +205,12 @@ public final class DownloadCenter: NSObject {
 
   public func cancel(_ id: UUID) {
     guard let entry = downloads.values.first(where: { $0.id == id }) else { return }
-    let partial = partialFiles.removeValue(forKey: id)
     let isPrivate = entry.isPrivate
     entry.download.cancel { [weak self] _ in
-      guard let partial else { return }
-      Task { @MainActor in self?.discardPartial(partial, isPrivate: isPrivate) }
+      Task { @MainActor in
+        guard let self, let partial = self.partialFiles.removeValue(forKey: id) else { return }
+        self.discardPartial(partial, isPrivate: isPrivate)
+      }
     }
     finish(id, phase: .failed(.cancelled))
   }
@@ -272,10 +273,12 @@ public final class DownloadCenter: NSObject {
     observer?.downloadChanged(items[index])
     switch phase {
     case .finished:
+      partialFiles[id] = nil
       let finished = now()
       items[index].finishedAt = finished
       lastFinishedAt = finished
     case .failed(let reason) where reason != .cancelled:
+      if let partial = partialFiles.removeValue(forKey: id) { discardPartial(partial, isPrivate: items[index].isPrivate) }
       unseenFailures += 1
       onFailure?(items[index].name, reason)
     default:
@@ -296,7 +299,8 @@ public final class DownloadCenter: NSObject {
       return nil
     }
     let unique = DownloadName.unique(name) { candidate in
-      FileManager.default.fileExists(atPath: directory.appending(path: candidate).path(percentEncoded: false))
+      let target = directory.appending(path: candidate)
+      return partialFiles.values.contains(target) || FileManager.default.fileExists(atPath: target.path(percentEncoded: false))
     }
     return directory.appending(path: unique)
   }
@@ -369,9 +373,6 @@ extension DownloadCenter: WKDownloadDelegate {
   public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
     guard let id = item(for: download) else { return }
     let error = error as NSError
-    let partial = partialFiles.removeValue(forKey: id)
-    let isPrivate = downloads[ObjectIdentifier(download)]?.isPrivate ?? false
-    if let partial { discardPartial(partial, isPrivate: isPrivate) }
     finish(id, phase: .failed(DownloadFailureReason.from(domain: error.domain, code: error.code)))
   }
 }

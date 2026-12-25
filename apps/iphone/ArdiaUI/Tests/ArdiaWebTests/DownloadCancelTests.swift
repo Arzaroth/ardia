@@ -186,6 +186,27 @@ import WebKit
     #expect(FileManager.default.fileExists(atPath: older.path(percentEncoded: false)))
   }
 
+  @Test func `two downloads with the same name get different paths and failing one keeps the other's file`() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-twin-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "photos.zip")
+    try Data(count: 512).write(to: source)
+    let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: nil)
+    let webView = WKWebView()
+    let first = await webView.startDownload(using: URLRequest(url: source))
+    let second = await webView.startDownload(using: URLRequest(url: source))
+    center.track(first, isPrivate: false)
+    center.track(second, isPrivate: false)
+    let response = URLResponse(url: source, mimeType: "application/zip", expectedContentLength: 512, textEncodingName: nil)
+    let one = try #require(await center.download(first, decideDestinationUsing: response, suggestedFilename: "photos.zip"))
+    let two = try #require(await center.download(second, decideDestinationUsing: response, suggestedFilename: "photos.zip"))
+    #expect(one != two)
+    try Data(count: 100).write(to: one)
+    center.download(second, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
+    #expect(FileManager.default.fileExists(atPath: one.path(percentEncoded: false)))
+  }
+
   @Test func `a cancelled download deletes its partial file once WebKit has stopped`() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-cancel-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
