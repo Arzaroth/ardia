@@ -59,6 +59,10 @@ impl Writer {
         Ok(true)
     }
 
+    pub(crate) fn saves_nothing_before_a_setup(&self) -> bool {
+        self.store.is_none() && matches!(self.problem, Some(OpenError::Oversized(_)))
+    }
+
     pub(super) fn settle_past_oversized(&mut self, saved: bool) {
         if !matches!(self.problem, Some(OpenError::Oversized(_))) {
             return;
