@@ -18,6 +18,9 @@ impl SyncEngine {
     }
 
     fn move_location_from(&self, previous: Option<String>, path: &str) -> Result<(), CommitError> {
+        if self.move_unsaved_location(&previous, path)? {
+            return Ok(());
+        }
         if self.doc.lock().folder != previous {
             return Err(commits::no_longer_applies());
         }
@@ -35,6 +38,30 @@ impl SyncEngine {
         self.save_setting_with(&op, &effects)?;
         self.doc_changed();
         Ok(())
+    }
+
+    fn move_unsaved_location(
+        &self,
+        previous: &Option<String>,
+        path: &str,
+    ) -> Result<bool, CommitError> {
+        {
+            let inner = self.inner.lock();
+            if !inner.writer.saves_nothing_before_a_setup() {
+                return Ok(false);
+            }
+            let mut doc = inner.doc.lock();
+            if doc.enabled || doc.folder != *previous {
+                return Err(commits::no_longer_applies());
+            }
+            doc.folder = Some(path.to_owned());
+        }
+        self.forget_remote(previous.as_deref());
+        if let Some(id) = previous.as_deref().and_then(s3_location_id) {
+            self.discard_s3(id);
+        }
+        self.publish(None);
+        Ok(true)
     }
 
     pub fn set_folder(&self, path: &str) {

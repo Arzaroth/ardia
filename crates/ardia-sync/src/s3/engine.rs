@@ -34,6 +34,13 @@ impl SyncEngine {
         Ok(())
     }
 
+    pub(crate) fn discard_s3(&self, id: &str) {
+        self.key_store.delete(&secret_account(id));
+        if let Err(problem) = S3Settings::forget(&self.data_dir, id) {
+            log::warn!("[sync] the unused S3 settings couldn't be removed: {problem}");
+        }
+    }
+
     pub fn choose_s3(&self, form: &S3Form) -> Result<String, S3Refusal> {
         let previous = {
             let doc = self.doc.lock();
@@ -70,10 +77,7 @@ impl SyncEngine {
                 })
         });
         if let Err(problem) = saved {
-            self.key_store.delete(&secret_account(&id));
-            if let Err(problem) = S3Settings::forget(&self.data_dir, &id) {
-                log::warn!("[sync] the unused S3 settings couldn't be removed: {problem}");
-            }
+            self.discard_s3(&id);
             return Err(S3Refusal::new(problem, &[]));
         }
         ardia_telemetry::counts::count("sync_s3_connected");
