@@ -831,6 +831,18 @@ struct SearchGeometryTests {
     #expect(!SearchMorph.reselectsOnLanding(landed: true, editsPage: true, opened: "", typed: ""))
   }
 
+  @Test func `only a selection the person changed after the first select all counts as a move`() {
+    var watch = CursorWatch()
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.arm()
+    watch.selectionChanged(coversText: true, ours: false)
+    watch.selectionChanged(coversText: false, ours: true)
+    #expect(!watch.moved)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(watch.moved)
+  }
+
   @Test func `clear and voice accessories share one slot width and center distance to incognito`() throws {
     #expect(SearchGeometry.accessorySlot == HitTarget.minimum)
     #expect(SearchGeometry.accessoryLead == Spacing.small)

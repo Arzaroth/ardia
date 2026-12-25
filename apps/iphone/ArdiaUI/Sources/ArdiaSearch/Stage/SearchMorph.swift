@@ -210,3 +210,15 @@ struct MorphRise: ViewModifier, Animatable {
       .opacity(rise.opacity)
   }
 }
+
+struct CursorWatch: Equatable {
+  private(set) var armed = false
+  private(set) var moved = false
+
+  mutating func arm() { armed = true }
+
+  mutating func selectionChanged(coversText: Bool, ours: Bool) {
+    guard armed, !ours, !coversText else { return }
+    moved = true
+  }
+}
