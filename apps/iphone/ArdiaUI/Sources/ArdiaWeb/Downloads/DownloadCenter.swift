@@ -33,6 +33,7 @@ public final class DownloadCenter: NSObject {
   @ObservationIgnored public var observer: (any DownloadObserving)?
   @ObservationIgnored private var downloads: [ObjectIdentifier: (id: UUID, download: WKDownload, isPrivate: Bool)] = [:]
   @ObservationIgnored private var unconfirmed: [UUID: (item: Item, confirm: Confirmation)] = [:]
+  @ObservationIgnored private var partialFiles: [UUID: URL] = [:]
   @ObservationIgnored private var progressWatches: [UUID: [NSKeyValueObservation]] = [:]
   @ObservationIgnored private let directory: URL?
   @ObservationIgnored private let privateRoot: URL?
@@ -204,8 +205,21 @@ public final class DownloadCenter: NSObject {
 
   public func cancel(_ id: UUID) {
     guard let entry = downloads.values.first(where: { $0.id == id }) else { return }
-    entry.download.cancel { _ in }
+    let partial = partialFiles.removeValue(forKey: id)
+    let isPrivate = entry.isPrivate
+    entry.download.cancel { [weak self] _ in
+      guard let partial else { return }
+      Task { @MainActor in self?.discardPartial(partial, isPrivate: isPrivate) }
+    }
     finish(id, phase: .failed(.cancelled))
+  }
+
+  private func discardPartial(_ file: URL, isPrivate: Bool) {
+    if isPrivate {
+      discard(file)
+    } else {
+      try? FileManager.default.removeItem(at: file)
+    }
   }
 
   @discardableResult
@@ -321,6 +335,7 @@ extension DownloadCenter: WKDownloadDelegate {
     if let index = items.firstIndex(where: { $0.id == id }) {
       items[index].name = url.lastPathComponent
       observer?.downloadChanged(items[index])
+      partialFiles[id] = url
     }
     return url
   }
@@ -343,6 +358,7 @@ extension DownloadCenter: WKDownloadDelegate {
     if let index = items.firstIndex(where: { $0.id == id }), final.completedUnitCount > items[index].received {
       items[index].received = final.completedUnitCount
     }
+    partialFiles[id] = nil
     guard let item = items.first(where: { $0.id == id }), let directory = folder(isPrivate: item.isPrivate) else { return }
     let file = directory.appending(path: item.name)
     let protection: FileProtectionType = item.isPrivate ? .complete : .completeUntilFirstUserAuthentication
@@ -353,6 +369,9 @@ extension DownloadCenter: WKDownloadDelegate {
   public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
     guard let id = item(for: download) else { return }
     let error = error as NSError
+    let partial = partialFiles.removeValue(forKey: id)
+    let isPrivate = downloads[ObjectIdentifier(download)]?.isPrivate ?? false
+    if let partial { discardPartial(partial, isPrivate: isPrivate) }
     finish(id, phase: .failed(DownloadFailureReason.from(domain: error.domain, code: error.code)))
   }
 }

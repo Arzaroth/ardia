@@ -164,6 +164,50 @@ import WebKit
     #expect(center.retryURL(for: id.uuidString.lowercased()) == nil)
   }
 
+  @Test func `a failed download deletes the partial file it created and leaves other files alone`() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "holiday-photos.zip")
+    try Data(count: 512).write(to: source)
+    let downloads = folder.appending(path: "Downloads", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+    let older = downloads.appending(path: "holiday-photos.zip")
+    try Data(count: 8).write(to: older)
+    let center = DownloadCenter(directory: downloads, privateRoot: nil)
+    let download = await WKWebView().startDownload(using: URLRequest(url: source))
+    center.track(download, isPrivate: false)
+    let response = URLResponse(url: source, mimeType: "application/zip", expectedContentLength: 512, textEncodingName: nil)
+    let target = try #require(await center.download(download, decideDestinationUsing: response, suggestedFilename: "holiday-photos.zip"))
+    #expect(target != older)
+    try Data(count: 100).write(to: target)
+    center.download(download, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
+    #expect(!FileManager.default.fileExists(atPath: target.path(percentEncoded: false)))
+    #expect(FileManager.default.fileExists(atPath: older.path(percentEncoded: false)))
+  }
+
+  @Test func `a cancelled download deletes its partial file once WebKit has stopped`() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-cancel-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "big.bin")
+    try Data(count: 512).write(to: source)
+    let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: nil)
+    let download = await WKWebView().startDownload(using: URLRequest(url: source))
+    center.track(download, isPrivate: false)
+    let id = try #require(center.items.first?.id)
+    let response = URLResponse(url: source, mimeType: "application/octet-stream", expectedContentLength: 512, textEncodingName: nil)
+    let target = try #require(await center.download(download, decideDestinationUsing: response, suggestedFilename: "big.bin"))
+    try Data(count: 100).write(to: target)
+    center.cancel(id)
+    for _ in 0..<100 where FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(!FileManager.default.fileExists(atPath: target.path(percentEncoded: false)))
+    center.download(download, didFailWithError: URLError(.cancelled), resumeData: nil)
+    #expect(center.items.first?.phase == .failed(.cancelled))
+  }
+
   @Test func `a normal download lands in Downloads and outlives the end of Incognito`() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-normal-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
