@@ -144,7 +144,7 @@ struct SearchTextField: UIViewRepresentable {
 
     @MainActor func selectAll(_ field: UITextField) {
       field.selectAll(nil)
-      cursor.arm()
+      cursor.arm(focused: field.isFirstResponder)
     }
 
     func textFieldDidChangeSelection(_ field: UITextField) {
@@ -160,7 +160,11 @@ struct SearchTextField: UIViewRepresentable {
     }
 
     func textFieldDidBeginEditing(_ field: UITextField) {
-      guard selectsAllOnFocus, !selectedAllOnce, !(field.text ?? "").isEmpty else { return }
+      cursor.focusBegan()
+      guard selectsAllOnFocus, !selectedAllOnce, !(field.text ?? "").isEmpty else {
+        Task { @MainActor in self.cursor.arm(focused: field.isFirstResponder) }
+        return
+      }
       selectedAllOnce = true
       Task { @MainActor in self.selectAll(field) }
     }
