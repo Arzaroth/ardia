@@ -373,6 +373,9 @@ extension DownloadCenter: WKDownloadDelegate {
   public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
     guard let id = item(for: download) else { return }
     let error = error as NSError
+    if let partial = partialFiles.removeValue(forKey: id) {
+      discardPartial(partial, isPrivate: items.first(where: { $0.id == id })?.isPrivate ?? false)
+    }
     finish(id, phase: .failed(DownloadFailureReason.from(domain: error.domain, code: error.code)))
   }
 }

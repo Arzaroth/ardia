@@ -193,11 +193,12 @@ import WebKit
     let source = folder.appending(path: "photos.zip")
     try Data(count: 512).write(to: source)
     let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: nil)
-    let webView = WKWebView()
-    let first = await webView.startDownload(using: URLRequest(url: source))
-    let second = await webView.startDownload(using: URLRequest(url: source))
+    let first = await WKWebView().startDownload(using: URLRequest(url: source))
+    let second = await WKWebView().startDownload(using: URLRequest(url: source))
     center.track(first, isPrivate: false)
     center.track(second, isPrivate: false)
+    first.delegate = nil
+    second.delegate = nil
     let response = URLResponse(url: source, mimeType: "application/zip", expectedContentLength: 512, textEncodingName: nil)
     let one = try #require(await center.download(first, decideDestinationUsing: response, suggestedFilename: "photos.zip"))
     let two = try #require(await center.download(second, decideDestinationUsing: response, suggestedFilename: "photos.zip"))
@@ -205,6 +206,24 @@ import WebKit
     try Data(count: 100).write(to: one)
     center.download(second, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
     #expect(FileManager.default.fileExists(atPath: one.path(percentEncoded: false)))
+  }
+
+  @Test func `a download WebKit cancels on its own loses its partial file and frees its name`() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-own-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "own.bin")
+    try Data(count: 512).write(to: source)
+    let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: nil)
+    let download = await WKWebView().startDownload(using: URLRequest(url: source))
+    center.track(download, isPrivate: false)
+    download.delegate = nil
+    let response = URLResponse(url: source, mimeType: "application/octet-stream", expectedContentLength: 512, textEncodingName: nil)
+    let target = try #require(await center.download(download, decideDestinationUsing: response, suggestedFilename: "own.bin"))
+    try Data(count: 100).write(to: target)
+    center.download(download, didFailWithError: URLError(.cancelled), resumeData: nil)
+    #expect(!FileManager.default.fileExists(atPath: target.path(percentEncoded: false)))
+    #expect(center.destination(for: "own.bin", isPrivate: false) == target)
   }
 
   @Test func `a cancelled download deletes its partial file once WebKit has stopped`() async throws {
