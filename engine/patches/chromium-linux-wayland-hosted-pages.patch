@@ -1666,6 +1666,17 @@ new file mode 100644
  }
  
  const Metrics& WaylandOutput::GetMetrics() const {
+--- a/ui/ozone/platform/wayland/host/wayland_popup.cc
++++ b/ui/ozone/platform/wayland/host/wayland_popup.cc
+@@ -142,7 +142,7 @@
+   }
+ 
+   if (!CreateShellPopup() && weak_this) {
+-    Close();
++    OnCloseRequest();
+     return;
+   }
+   if (!weak_this) {
 --- a/ui/ozone/platform/wayland/host/wayland_surface.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_surface.cc
 @@ -42,6 +42,7 @@

@@ -154,6 +154,16 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('host_xdg_surface()', popup)
 
 
+    def test_a_refused_popup_closes_through_its_widget_so_the_browser_keeps_running(self):
+        popup = '\n'.join(line for line in file_sections(PATCH.read_text())[
+            'ui/ozone/platform/wayland/host/wayland_popup.cc'] if not line.startswith('@@'))
+        self.assertIn('   if (!CreateShellPopup() && weak_this) {\n-    Close();\n+    OnCloseRequest();\n     return;', popup)
+        for patch in PATCH.parent.glob('*.patch'):
+            for path, lines in file_sections(patch.read_text()).items():
+                if path.startswith('ui/ozone/platform/wayland/host/'):
+                    added = '\n'.join(line[1:] for line in lines if line.startswith('+'))
+                    self.assertNotRegex(added, r'(?<![.\w>:])Close\s*\(\s*\)\s*;', f'{patch.name}: {path}')
+
     def test_the_shared_libwayland_links_one_exported_copy_of_its_sources(self):
         gn = added_lines(PATCH.read_text(), 'third_party/wayland/BUILD.gn')
         shared = gn[gn.index('shared_library("wayland_client_shared")'):]
