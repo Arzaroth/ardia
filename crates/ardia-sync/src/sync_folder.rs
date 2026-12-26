@@ -6,8 +6,8 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::{FileMeta, Listing, Overview, Transport, TransportError};
+use ardia_state::sync_engine::{IndexMap, Millis};
 use parking_lot::Mutex;
 
 use crate::host::QUIT_CHECK;
@@ -199,6 +199,10 @@ impl Transport for SyncFolder {
 
     fn part_bytes(&self) -> u64 {
         self.vault.part_bytes()
+    }
+
+    fn removal_wait(&self, usual: Millis) -> Millis {
+        self.vault.removal_wait(usual)
     }
 
     fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {

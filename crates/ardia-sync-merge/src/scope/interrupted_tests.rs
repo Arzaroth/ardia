@@ -151,6 +151,8 @@ fn a_lost_file_holds_back_changes_for_a_day_at_most_and_other_waiting_files_neve
         let (done, applied) = round_at(&mut device, &shelf, NOW + DAY + 1);
         assert_eq!((done, applied.len()), (true, 1), "{now:?}");
         assert!(device.state.unapplied.is_empty());
+        assert!(!shelf.removed.borrow().is_empty());
+        assert!(!shelf.removed.borrow().contains(&id), "it was never read");
 
         let ordinary = Shelf::whole(&files());
         ordinary.put(&id, now);

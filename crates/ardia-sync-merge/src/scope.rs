@@ -16,6 +16,7 @@ mod drops;
 mod extraction;
 mod interrupted;
 mod parts;
+mod superseded;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
@@ -638,6 +639,10 @@ pub trait Transport {
 
     fn part_bytes(&self) -> u64 {
         PART_BYTES
+    }
+
+    fn removal_wait(&self, usual: Millis) -> Millis {
+        usual
     }
 
     fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
@@ -1619,7 +1624,6 @@ pub fn retired_by(
     vv: &BTreeMap<String, u64>,
     now: Millis,
     prune_grace: Millis,
-    with_snapshots: bool,
 ) -> Vec<String> {
     files
         .iter()
@@ -1629,9 +1633,7 @@ pub fn retired_by(
             }
             match f.k {
                 FileKind::Log => covered(vv, (&f.d, f.s.unwrap_or(u64::MAX))),
-                FileKind::Snapshot => {
-                    with_snapshots && dominates(vv, f.vv.as_ref().unwrap_or(&BTreeMap::new()))
-                }
+                FileKind::Snapshot => dominates(vv, f.vv.as_ref().unwrap_or(&BTreeMap::new())),
                 FileKind::Bad => false,
             }
         })
@@ -1696,17 +1698,9 @@ pub fn compact(
     force: bool,
 ) -> Result<bool, TransportError> {
     if !force && !compaction_due(state, now, options) {
-        if let Some((id, own)) = newest_snapshot(&state.files, Some(device)) {
-            let ids = retired_by(
-                &state.files,
-                id,
-                own.vv.as_ref().unwrap_or(&BTreeMap::new()),
-                now,
-                options.prune_grace,
-                false,
-            );
-            let _ = prune(state, transport, scope, ids);
-        }
+        let wait = transport.removal_wait(options.prune_grace);
+        let ids = superseded::files(&state.files, now, wait);
+        let _ = prune(state, transport, scope, ids);
         return Ok(false);
     }
     flush(state, transport, scope, device, &|| now, options)?;
@@ -1772,7 +1766,8 @@ pub fn compact(
         },
     );
     state.snapshot_at = now;
-    let ids = retired_by(&state.files, &id, &vv, now, options.prune_grace, true);
+    let wait = transport.removal_wait(options.prune_grace);
+    let ids = retired_by(&state.files, &id, &vv, now, wait);
     prune(state, transport, scope, ids)?;
     Ok(true)
 }

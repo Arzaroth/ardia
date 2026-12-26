@@ -115,6 +115,7 @@ pub(in crate::scope) struct Shelf {
     trouble: Cell<Option<(usize, Trouble)>>,
     pub(in crate::scope) away: RefCell<HashSet<String>>,
     pub(in crate::scope) gone: RefCell<HashSet<String>>,
+    pub(in crate::scope) removed: RefCell<HashSet<String>>,
     pub(in crate::scope) leaves: Cell<Option<String>>,
     pub(in crate::scope) never_twice: Cell<bool>,
     pub(in crate::scope) fails: Cell<bool>,
@@ -129,6 +130,7 @@ impl Shelf {
             trouble: Cell::new(None),
             away: RefCell::default(),
             gone: RefCell::default(),
+            removed: RefCell::default(),
             leaves: Cell::new(None),
             never_twice: Cell::new(false),
             fails: Cell::new(false),
@@ -149,16 +151,18 @@ impl Transport for Shelf {
         unreachable!()
     }
 
-    fn remove(&self, _: &str, _: &[String]) -> Result<(), TransportError> {
-        unreachable!()
+    fn remove(&self, _: &str, ids: &[String]) -> Result<(), TransportError> {
+        self.removed.borrow_mut().extend(ids.iter().cloned());
+        Ok(())
     }
 
     fn read(&self, _: &str, known: &[String]) -> Result<Listing, TransportError> {
         if self.fails.get() {
             return Err(TransportError::Failed("away".into()));
         }
-        let gone = self.gone.borrow();
-        let listed = self.files.iter().filter(|(id, _)| !gone.contains(id));
+        let (gone, removed) = (self.gone.borrow(), self.removed.borrow());
+        let listed = self.files.iter();
+        let listed = listed.filter(|(id, _)| !gone.contains(id) && !removed.contains(id));
         let new = listed.clone().filter(|(id, _)| !known.contains(id));
         let away = self.away.borrow();
         let (away, here): (Vec<_>, Vec<_>) = new.cloned().partition(|(id, _)| away.contains(id));

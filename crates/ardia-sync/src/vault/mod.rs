@@ -21,7 +21,7 @@ use std::sync::Arc;
 use ardia_fs::{beneath::Folder, file_coordination};
 use ardia_state::sync_engine::scope::{FileMeta, Outline, Overview, PART_BYTES};
 use ardia_state::sync_engine::sync_core::{SyncKeys, is_tag, vault};
-use ardia_state::sync_engine::{IndexMap, Listing, Transport, TransportError};
+use ardia_state::sync_engine::{IndexMap, Listing, Millis, Transport, TransportError};
 
 pub const ICLOUD_SUFFIX: &str = ".icloud";
 pub const LEGACY_FOLDER_NAME: &str = "Netnyahoo Sync";
@@ -125,6 +125,7 @@ pub struct Vault {
     ubiquity: Arc<dyn Ubiquity>,
     sealed_limit: usize,
     part_bytes: u64,
+    fills_the_trash: bool,
     drive: Option<Drive>,
     rejected: Arc<Rejected>,
 }
@@ -137,6 +138,7 @@ impl Vault {
             ubiquity,
             sealed_limit: MAX_SEALED_FILE_BYTES,
             part_bytes: PART_BYTES,
+            fills_the_trash: crate::host::removing_fills_the_trash(folder),
             drive: None,
             rejected: Arc::default(),
         }
@@ -149,6 +151,7 @@ impl Vault {
             ubiquity: Arc::new(PlainFolders),
             sealed_limit: MEDIA_LIMIT,
             part_bytes: PART_BYTES,
+            fills_the_trash: false,
             drive: Some(Drive::new(credentials)),
             rejected: Arc::default(),
         }
@@ -168,6 +171,12 @@ impl Vault {
     #[cfg(test)]
     pub fn with_sealed_limit(mut self, limit: usize) -> Self {
         self.sealed_limit = limit;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn filling_the_trash(mut self) -> Self {
+        self.fills_the_trash = true;
         self
     }
 
@@ -526,6 +535,10 @@ impl Transport for Vault {
 
     fn part_bytes(&self) -> u64 {
         self.part_bytes
+    }
+
+    fn removal_wait(&self, usual: Millis) -> Millis {
+        crate::policy::removal_wait(self.fills_the_trash, usual)
     }
 
     fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
