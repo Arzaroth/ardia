@@ -2278,3 +2278,116 @@ fn known_sharing_losses_stay_fixed() {
         .collect();
     assert!(losing.is_empty(), "{losing:#?}");
 }
+
+#[test]
+fn a_page_that_can_still_be_reached_is_not_reported_as_lost() {
+    type Forget = fn(&mut BrowserState);
+    let window = || Op::OpenWindow(0, false);
+    let page = |w, background| Op::NewTab(w, true, None, background);
+    let empty_list: Forget = |s| Arc::make_mut(&mut s.closed).tabs.clear();
+    let cases: [(&str, &str, Forget, Vec<Op>); 4] = [
+        (
+            "moving a pin onto a copy that is at its pinned address",
+            "tab-test-2",
+            |s| {
+                for tab in Arc::make_mut(&mut s.tabs).values_mut() {
+                    Arc::make_mut(tab).pinned_url = Some("https://moved.example/".into());
+                }
+            },
+            vec![
+                Op::Activate(0),
+                Op::Pin(0, 1),
+                Op::Navigate(0),
+                Op::Commit(0, false),
+                Op::Close(vec![0], false),
+                window(),
+                Op::Commit(27, false),
+                Op::Close(vec![106], false),
+                Op::Move(29, 182, 0),
+            ],
+        ),
+        (
+            "closing a window after the page was listed by the pin's other copy",
+            "tab-test-c",
+            empty_list,
+            vec![
+                Op::OpenWindow(2, false),
+                Op::Close(vec![31], false),
+                Op::NewTab(1, false, None, false),
+                page(0, false),
+                Op::DropPinnedRows(vec![189], None),
+                Op::MoveGroupToProfile(0, 0, false),
+                Op::Group(vec![92, 21, 16]),
+                Op::ArrangeTabs(0, vec![29, 69]),
+                Op::NewNestedGroup(0),
+                Op::ClosePeek(0),
+                Op::TearOff(vec![250]),
+                Op::Close(vec![204], false),
+                Op::SplitPane(32, 0),
+                Op::GroupTabs(vec![173, 91], false),
+                Op::PinnedUrl(113, true),
+                Op::CloseWindow(84),
+            ],
+        ),
+        (
+            "closing a tab after the page was listed by the pin's other copy",
+            "tab-test-9",
+            empty_list,
+            vec![
+                Op::Pin(0, 1),
+                window(),
+                Op::Commit(42, false),
+                page(62, true),
+                window(),
+                Op::PinnedUrl(215, true),
+                Op::Activate(38),
+                Op::Navigate(92),
+                Op::Close(vec![6], false),
+                Op::Close(vec![255], true),
+                Op::Close(vec![126], true),
+            ],
+        ),
+        (
+            "a shared tab that went on to its next page in one window",
+            "tab-test-2",
+            |s| {
+                let tabs = Arc::make_mut(&mut s.tabs);
+                let tab = tabs.get_mut(&TabId::new("tab-test-2")).unwrap();
+                Arc::make_mut(tab).url = "https://elsewhere.example/".into();
+            },
+            vec![
+                Op::Navigate(2),
+                window(),
+                Op::Navigate(115),
+                Op::Settings(4),
+                Op::Activate(146),
+                Op::Activate(13),
+                Op::Sleep(200),
+                Op::Commit(26, false),
+                Op::Pin(125, 1),
+            ],
+        ),
+    ];
+    for (name, page, forget, ops) in cases {
+        let checked = keeps_the_state_consistent(&ops);
+        assert!(checked.is_ok(), "{name}: {checked:?}");
+        let mut w = World::new();
+        w.open();
+        let (last, earlier) = ops.split_last().unwrap();
+        for op in earlier {
+            if let Some(action) = action(&w.state, op) {
+                let _ = w.try_act(action);
+            }
+        }
+        let before = w.state.clone();
+        let last = action(&before, last).unwrap();
+        w.act(last.clone());
+        forget(&mut w.state);
+        let lost = lost_for_good(&before, &last, &w.state, w.now);
+        assert_eq!(
+            lost,
+            [TabId::new(page)],
+            "{name}: a page that is gone is lost"
+        );
+    }
+}
