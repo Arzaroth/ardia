@@ -571,3 +571,33 @@ fn an_s3_location_that_cannot_be_saved_leaves_the_previous_one_alone() {
     assert_eq!(machine.engine.published().folder, Some(first));
     assert_eq!(s3_files(machine.data.path()), before);
 }
+
+#[test]
+fn local_files_stay_out_of_a_bucket() {
+    use crate::local_files::{LocalFiles, Received, Refusal};
+    let (bucket, endpoint) = serve();
+    let [home, data, folder] = std::array::from_fn(|_| crate::tests::tmp());
+    let notes = home.path().join("notes.txt");
+    std::fs::write(&notes, b"plain words").unwrap();
+    let url = url::Url::from_file_path(&notes).unwrap().to_string();
+    let keys = Arc::new(SyncKeys::new(&[7; 32]));
+    let plain = Arc::new(crate::vault::PlainFolders);
+    let local = Vault::new(folder.path(), keys.clone(), plain);
+    let remote = Vault::remote(keys, Box::new(store(&endpoint)));
+    let [in_folder, in_bucket] = [&local, &remote].map(|vault| {
+        vault.create_chain().unwrap();
+        LocalFiles {
+            vault,
+            data_dir: data.path(),
+            home: Some(home.path().to_owned()),
+        }
+    });
+    let record = in_folder.send("p:one", &url).unwrap();
+    let before = bucket.objects.lock().len();
+    assert_eq!(in_bucket.send("p:one", &url), Err(Refusal::TryLater));
+    assert_eq!(bucket.objects.lock().len(), before);
+    assert!(matches!(
+        in_bucket.receive("p:one", &record),
+        Received::Waiting
+    ));
+}
