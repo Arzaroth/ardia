@@ -927,7 +927,7 @@ async function compositedStart(t, compositorBody, launcherBody, options) {
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
   });
-  const ended = once(child, "exit").then(([code, signal]) => ({ code, signal, stderr }));
+  const ended = once(child, "close").then(([code, signal]) => ({ code, signal, stderr }));
   t.after(() => child.kill("SIGKILL"));
   return { child, ended, ...setup };
 }
@@ -1009,6 +1009,29 @@ test("a compositor that exits while the launcher runs stops the launcher and fai
   assert.equal(code, 71, stderr);
   assert.match(stderr, /xcompmgr exited while the command ran/);
   assert.equal(alive(launcher), false, "the launcher outlived its compositor");
+});
+
+function blockUntilEnded(pid) {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const until = Date.now() + 10_000; Date.now() < until; Atomics.wait(pause, 0, 0, 1)) {
+    if (/^\d+ \(.*\) Z /s.test(readFileSync(`/proc/${pid}/stat`, "utf8"))) return;
+  }
+  throw new Error(`process ${pid} never ended`);
+}
+
+test("the wrapper's last message is read even when its end is noticed first", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
+  const waitsToBeTold = ": > OWNED\nwhile kill -0 $PPID && [ ! -e LAUNCHED.go ]; do sleep 0.02; done";
+  const run = await compositedStart(t, waitsToBeTold, "echo $$ > LAUNCHED\nexec sleep 30");
+  await appears(run.launched);
+  const other = spawn("sh", ["-c", "echo ready"], { stdio: ["ignore", "pipe", "ignore"] });
+  other.stdout.once("data", () => {
+    writeFileSync(`${run.launched}.go`, "");
+    blockUntilEnded(run.child.pid);
+  });
+  blockUntilEnded(other.pid);
+  const { code, stderr } = await endsWithin(run.ended, 8000);
+  assert.equal(code, 71, stderr);
+  assert.match(stderr, /xcompmgr exited while the command ran/);
 });
 
 test("a signal during startup ends the wrapper and stops the compositor it started", async (t) => {

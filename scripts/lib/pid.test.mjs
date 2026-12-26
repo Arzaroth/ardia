@@ -57,7 +57,7 @@ test("groupAlive counts a group whose only members are exited but unreaped as go
       if (printed.includes("\n")) resolve(Number(printed));
     });
     parent.once("error", reject);
-    parent.once("exit", (code) => reject(new Error(`perl exited ${code} before printing its child's pid`)));
+    parent.once("close", (code) => reject(new Error(`perl exited ${code} before printing its child's pid`)));
   });
   for (const end = Date.now() + 5000; Date.now() < end && (signalState(-zombie) === "gone" || groupAlive(zombie)); ) await new Promise((r) => setTimeout(r, 20));
   assert.notEqual(signalState(-zombie), "gone");
@@ -143,7 +143,7 @@ test("groupAlive returns true when the process-group leader is a zombie but a ch
       }
     });
     parent.once("error", failAll);
-    parent.once("exit", (code, signal) => failAll(new Error(`perl exited (${code ?? signal}) unexpectedly`)));
+    parent.once("close", (code, signal) => failAll(new Error(`perl exited (${code ?? signal}) unexpectedly`)));
     return () => {
       if (queued.length) return Promise.resolve(queued.shift());
       if (failure) return Promise.reject(failure);

@@ -468,12 +468,12 @@ test("stopping a --host run stops the command on that Mac, even right as it star
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    const exited = new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+    const closed = new Promise((resolve) => child.once("close", (code) => resolve(code)));
     const started = Date.now();
     while (!ready(stdout, stderr) && Date.now() - started < 20_000) await new Promise((r) => setTimeout(r, 20));
     assert.equal(ready(stdout, stderr), true, `${label}: ${stderr}`);
     child.kill("SIGTERM");
-    assert.equal(await exited, 143, `${label}: ${stderr}`);
+    assert.equal(await closed, 143, `${label}: ${stderr}`);
     assert.match(stderr, /stopping it on mini9/, label);
     if (label === "once the command runs") assert.equal(existsSync(marker), true, "the running command got the stop signal");
     const left = remoteLeftovers(home);
