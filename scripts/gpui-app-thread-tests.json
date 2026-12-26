@@ -46,11 +46,17 @@
       "the_pages_escape_closes_little_ardia_without_waiting_on_a_busy_bridge"
     ],
     "crates/ardia-app/src/shell/menu/tests.rs": [
+      "a_page_load_installs_no_hosted_menu_and_greys_stop_when_asked",
       "a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen",
       "a_pump_coalesces_tab_switches_into_the_final_tabs_menu",
+      "bookmarks_bar_items_are_grey_while_a_private_window_is_in_front",
+      "greying_that_failed_is_sent_again_on_the_next_sync",
+      "hosted_greying_answers_as_it_did_when_every_mark_was_stored",
       "hosted_menu_coalesces_switches_and_reuses_only_current_shortcuts",
       "hosted_menu_restores_option_shortcuts_when_no_page_can_receive_keys",
+      "one_place_stands_for_every_bookmark_folder",
       "opening_during_the_pump_leaves_menu_sync_for_the_next_turn",
+      "reader_turns_on_in_the_menu_when_only_the_page_check_changed",
       "sync_menu_defers_while_native_menu_tracks_and_flushes_after_end",
       "sync_menu_skips_scroll_progress_ticks_and_updates_on_real_changes"
     ],

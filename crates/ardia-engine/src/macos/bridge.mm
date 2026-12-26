@@ -4168,6 +4168,36 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_install(const char *json) {
   });
 }
 
+namespace {
+
+NSMenu *SubmenuTitled(NSMenu *menu, NSString *title) {
+  for (NSMenuItem *item in menu.itemArray)
+    if (item.submenu && [item.title isEqual:title]) return item.submenu;
+  return nil;
+}
+
+void SetEnabled(NSMenu *menu, NSDictionary *change, bool every, bool enabled) {
+  for (NSMenuItem *item in menu.itemArray) {
+    if (every && item.submenu) SetEnabled(item.submenu, change, every, enabled);
+    NSDictionary *command = item.target == MenuTarget() && [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
+    if ([command[@"command"] isEqual:change[@"command"]] && (every || [command[@"arg"] isEqual:change[@"arg"]])) item.enabled = enabled;
+  }
+}
+
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_menu_set_enabled(const char *json) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
+    for (NSDictionary *change in List(Parse(json), @"items")) {
+      NSMenu *menu = NSApp.mainMenu;
+      for (NSString *title in List(change, @"menu")) menu = SubmenuTitled(menu, title);
+      SetEnabled(menu, change, Flag(change, @"every"), Flag(change, @"enabled"));
+    }
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 namespace app_delegate {
 
 NSMenu *gDockMenu = nil;
