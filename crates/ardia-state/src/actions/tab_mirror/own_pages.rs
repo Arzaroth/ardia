@@ -66,11 +66,14 @@ impl Tx<'_> {
         let mut families: IndexMap<String, Vec<Arc<Tab>>> = IndexMap::new();
         for (profile, windows) in by_profile {
             for w in windows.iter().filter_map(|id| self.s.windows.get(id)) {
-                for item in list_section_with(self.s, w, profile, &member).items {
-                    families
-                        .entry(family_key(&item.tab))
-                        .or_default()
-                        .push(item.tab);
+                let listed = w.tab_ids.iter().filter_map(|id| self.s.tabs.get(id));
+                for tab in listed.filter(|t| t.profile_id == *profile) {
+                    if member.is_regular_tab(tab) {
+                        families
+                            .entry(family_key(tab))
+                            .or_default()
+                            .push(Arc::clone(tab));
+                    }
                 }
             }
         }
