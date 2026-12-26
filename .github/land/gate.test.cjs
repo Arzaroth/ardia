@@ -186,7 +186,7 @@ test("a stale greptile-waived label is harmless: it neither blocks nor waives Co
 });
 
 test("Land evaluates every repository shard in the same Checks suite", () => {
-  const shards = [1, 2, 3, 4].map((n) => run("Checks", `repository, vouch and stale tests (${n}/4)`, { suiteId: 1 }));
+  const shards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => run("Checks", `repository, vouch and stale tests (${n}/10)`, { suiteId: 1 }));
   const contexts = [conventions(), coderabbit(), greptile(), ...shards];
   assert.equal(evalGate({ contexts }).state, "success");
   for (const shard of shards) {

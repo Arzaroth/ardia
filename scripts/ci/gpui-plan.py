@@ -1,5 +1,6 @@
 import argparse
 from fnmatch import fnmatchcase
+import functools
 import json
 import os
 from pathlib import Path
@@ -242,16 +243,17 @@ def platform_path(path):
     return None
 
 
+@functools.lru_cache(maxsize=None)
+def path_in(root, path):
+    return Path(path).relative_to(root).as_posix() if path and Path(path).is_relative_to(root) else None
+
+
 def reverse_closure(packages, touched):
     scoped = set(touched)
     while True:
         dependents = {
             path for path, package in packages.items()
-            if any(
-                dependency.get("path") and Path(dependency["path"]).is_relative_to(ROOT)
-                and Path(dependency["path"]).relative_to(ROOT).as_posix() in scoped
-                for dependency in package["dependencies"]
-            )
+            if any(path_in(ROOT, dependency.get("path")) in scoped for dependency in package["dependencies"])
         }
         if dependents <= scoped:
             return scoped

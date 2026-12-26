@@ -4,7 +4,7 @@ import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, globToRegExp, namedPaths, knownIssueNotices, macSkipLeftOut, macTestFiles, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
+import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
 import "../lib/scratch-git.mjs";
@@ -12,7 +12,7 @@ import "../lib/scratch-git.mjs";
 const YAML = requirePackage("yaml");
 
 const allGlobs = readRootTestGlobs();
-const fullShards = [1, 2, 3, 4];
+const fullShards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 test("Checks scopes a local merge and push without a PR files API or a second checkout", (t) => {
   const changes = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs.changes;
@@ -114,7 +114,7 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: vault, forced: true }, all, merge);
 });
 
-test("full runs and unavailable file lists plan four shards", () => {
+test("full runs and unavailable file lists plan ten shards", () => {
   for (const input of [
     { eventName: "push" },
     { eventName: "pull_request", fullCi: "true", changedFiles: ["apps/site/index.ts"] },
@@ -140,18 +140,25 @@ test("a PR changing any file the pipefail lint scans runs that lint, wherever th
   }
 });
 
-test("scoped PRs use one shard for small subsets and two for larger or slow subsets", () => {
-  const files = Array.from({ length: 20 }, (_, i) => `test-${i}.test.mjs`);
-  assert.deepEqual(chooseShards({ full: false, files }), [1]);
-  assert.deepEqual(chooseShards({ full: false, files: [...files, "extra.test.mjs"] }), [1, 2]);
-  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/agent/run.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui.test.mjs"];
-  assert.deepEqual(chooseShards({ full: false, files: slow }), [1, 2]);
-  assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/linux/smoke-gpui-wayland-input.test.mjs"] }), [1, 2]);
+test("a scoped PR gets as many shards as its estimated seconds need, whatever its file count", () => {
+  const plan = (files, penalty = 0) => chooseShards({ full: false, files, penalty }).length;
+  const small = Array.from({ length: 40 }, (_, i) => `test-${i}.test.mjs`);
+  assert.equal(plan([]), 1);
+  assert.equal(plan(small), 1);
+  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/agent/run.test.mjs"];
+  assert.equal(plan(slow), 2);
+  assert.equal(plan([slow[0]]), 1);
+  assert.equal(plan([slow[0]], shardOnePenalty({ RUN_DOCS: "true" })), 2);
+  const agentAndRelease = globSync(["scripts/agent/*.test.mjs", "scripts/release/*.test.mjs", "scripts/ci/*.test.mjs"]);
+  assert.ok(plan(agentAndRelease) >= 4, String(plan(agentAndRelease)));
+  assert.deepEqual(chooseShards({ full: false, files: globSync(allGlobs) }), fullShards);
 });
 
 test("every root test lands exactly once with balanced work including shard one's extra steps", () => {
   const files = globSync(allGlobs).sort();
   assert.ok(files.length > 100);
+  const units = testUnits(files);
+  const weigh = (buckets, penalty) => buckets.map((bucket, index) => bucket.files.reduce((sum, unit) => sum + fileWeight(unit), index === 0 ? penalty : 0));
   for (const [env, expected] of [
     [{}, 12],
     [{ RUN_DOCS: "true" }, 48],
@@ -160,45 +167,70 @@ test("every root test lands exactly once with balanced work including shard one'
   ]) {
     const penalty = shardOnePenalty(env);
     assert.equal(penalty, expected);
-    const buckets = partitionFiles(files, fullShards.length, penalty);
-    assert.equal(buckets.length, 4);
     for (const size of fullShards) {
-      const shards = partitionFiles(files, size, penalty);
-      assert.deepEqual(shards.flatMap((bucket) => bucket.files).sort(), files);
+      const shards = partitionFiles(units, size, penalty);
+      assert.equal(shards.length, size);
+      assert.deepEqual(shards.flatMap((bucket) => bucket.files).sort(), units.toSorted());
+      const weights = weigh(shards, penalty);
+      assert.ok(Math.max(...weights) - Math.min(...weights) <= 1, weights.join(", "));
+      const fillers = shards.map((bucket, index) => bucket.files.filter(fillsARunner).length + Number(index === 0 && penalty > 12));
+      assert.ok(Math.max(...fillers) - Math.min(...fillers) <= 1, `suites that run four scenarios at once share a runner, or join shard one's docs and pin checks, as little as they can: ${fillers.join(", ")}`);
     }
-    assert.deepEqual(buckets.flatMap((bucket) => bucket.files).sort(), files);
-    assert.deepEqual(partitionFiles(files.toReversed(), 4, penalty), buckets);
-    const weights = buckets.map((bucket, index) => bucket.files.reduce((sum, file) => sum + fileWeight(file), index === 0 ? penalty : 0));
-    assert.ok(Math.max(...weights) - Math.min(...weights) <= 1, weights.join(", "));
-    assert.ok(!buckets[0].files.includes("scripts/linux/crash-report-test.test.mjs"));
-    if (expected === 12) {
-      const slowest = files.toSorted((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b)).slice(0, 4);
-      for (const bucket of buckets) assert.ok(slowest.includes(bucket.files[0]));
-      for (const file of ["scripts/linux/crash-report-test.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/ci/workflow-paths.test.mjs", "scripts/release/signed-carryover.test.mjs"]) {
-        assert.ok(slowest.includes(file), file);
-      }
-      assert.ok(fileWeight("scripts/agent/run.test.mjs") <= 55);
-      assert.ok(fileWeight("scripts/release/signed-carryover.test.mjs") <= 60);
-      assert.ok(fileWeight("scripts/agent/kill-while-deleting.test.mjs") >= 30);
-      assert.notEqual(
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/crash-report-test.test.mjs")),
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/smoke-gpui-wayland.test.mjs")),
-      );
-      assert.notEqual(
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/ci/workflow-paths.test.mjs")),
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/release/signed-carryover.test.mjs")),
-      );
-    }
+    assert.deepEqual(partitionFiles(units.toReversed(), 10, penalty), partitionFiles(units, 10, penalty));
+  }
+  assert.ok(Math.max(...units.map(fileWeight)) <= 30, "a file longer than a shard's whole budget needs an entry in TEST_PARTS, or no shard count helps");
+});
+
+test("a split file keeps its weight and becomes every part of itself once", () => {
+  const files = globSync(allGlobs).sort();
+  const units = testUnits(files);
+  assert.deepEqual([...new Set(units.map((unit) => unit.split("#")[0]))], files);
+  const split = files.filter((file) => testUnits([file]).length > 1);
+  assert.ok(split.includes("scripts/agent/run.test.mjs"));
+  for (const file of split) {
+    const parts = testUnits([file]);
+    assert.deepEqual(parts, parts.map((_, index) => `${file}#${index + 1}/${parts.length}`));
+    assert.ok(Math.abs(parts.reduce((sum, unit) => sum + fileWeight(unit), 0) - fileWeight(file)) < 1e-9);
   }
 });
 
-test("Checks forwards the planned matrix and falls back to four free runners", () => {
+test("the parts of a file run each of its tests exactly once, in groups and with either import, and refuse a file with too few", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-parts-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const file = join(cwd, "a.test.mjs");
+  const ran = join(cwd, "ran");
+  const body = `
+import { appendFileSync } from "node:fs";
+const mark = (name) => () => appendFileSync(${JSON.stringify(ran)}, name + "\\n");
+test.after(mark("clean-up"));
+for (const name of ["a", "b", "c"]) test(name, mark(name));
+describe("group", { concurrency: 2 }, () => { for (const name of ["d", "e", "f", "g"]) test(name, mark(name)); });
+test("nested", async (t) => { await t.test("inner", mark("inner")); });
+`;
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const run = (part) => spawnSync(process.execPath, ["--no-warnings", "--import", new URL("./root-test-part.mjs", import.meta.url).href, "--test", file], { cwd, env: { ...env, ROOT_TEST_PART: part }, encoding: "utf8" });
+  for (const head of ['import test, { describe } from "node:test";', 'import { describe, test } from "node:test";']) {
+    writeFileSync(file, head + body);
+    writeFileSync(ran, "");
+    for (const part of ["1/3", "2/3", "3/3"]) assert.equal(run(part).status, 0, part);
+    const marks = readFileSync(ran, "utf8").trim().split("\n");
+    assert.deepEqual(marks.filter((name) => name !== "clean-up").sort(), ["a", "b", "c", "d", "e", "f", "g", "inner"]);
+    assert.equal(marks.filter((name) => name === "clean-up").length, 3, "each part cleans up after itself");
+  }
+  const tooFew = run("1/9");
+  assert.equal(tooFew.status, 1);
+  assert.match(tooFew.stdout, /registers 8 tests, too few for 9 parts/);
+});
+
+test("Checks forwards every matrix the planner can pick and falls back to ten free runners", () => {
   const { changes, repo } = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs;
-  assert.equal(
-    changes.outputs.repo_shards,
-    "${{ steps.shard-plan.outcome == 'success' && ((steps.shard-plan.outputs.repo_shards == '[1]' && '[1]') || (steps.shard-plan.outputs.repo_shards == '[1,2]' && '[1, 2]') || (steps.shard-plan.outputs.repo_shards == '[1,2,3]' && '[1, 2, 3]') || '[1, 2, 3, 4]') || '[1, 2, 3, 4]' }}",
-  );
-  assert.equal(repo.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.repo_shards || '[1, 2, 3, 4]') }}");
+  const [, allowed, fallback] = changes.outputs.repo_shards.match(/^\$\{\{ steps\.shard-plan\.outcome == 'success' && contains\(fromJSON\('(.+?)'\), steps\.shard-plan\.outputs\.repo_shards\) && steps\.shard-plan\.outputs\.repo_shards \|\| '(.+?)' \}\}$/);
+  assert.deepEqual(JSON.parse(allowed), fullShards.map((count) => JSON.stringify(fullShards.slice(0, count))));
+  assert.deepEqual(JSON.parse(fallback), fullShards);
+  assert.equal(repo.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.repo_shards || '[1,2,3,4,5,6,7,8,9,10]') }}");
+  const plan = changes.steps.find((step) => step.id === "shard-plan");
+  assert.equal(plan.env.RUN_DOCS, "${{ steps.filter.outputs.docs }}");
+  assert.equal(plan.env.RUN_PIN, "${{ steps.filter.outputs.pin }}");
   assert.equal(repo["runs-on"], "ubuntu-24.04");
   assert.equal(repo.name, "repository, vouch and stale tests (${{ matrix.shard }}/${{ strategy.job-total }})");
   const { env } = repo.steps.find((step) => step.run?.includes("node scripts/ci/select-root-tests.mjs --run"));

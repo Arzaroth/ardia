@@ -413,7 +413,7 @@ test("desktop workflows explicitly filter blobs for every sparse checkout", () =
     for (const [id, job] of Object.entries(jobs)) {
       for (const step of job.steps ?? []) {
         if (!step.uses?.startsWith("actions/checkout@") || !step.with?.["sparse-checkout"]) continue;
-        assert.equal(step.with.filter, "blob:none", `${name} ${id}`);
+        assert.match(step.with.filter, /^blob:(none|limit=\d+k)$/, `${name} ${id}`);
       }
     }
   }
@@ -5922,7 +5922,7 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   const checker = steps.find((step) => step.name === "Checker tests");
   assert.equal(checker.if, "steps.since.outputs.run_checker_tests == 'true'");
   const checksRepo = YAML.parse(workflow("checks.yml")).jobs.repo.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
-  assert.equal(checksRepo.filter, "blob:none");
+  assert.equal(checksRepo.filter, "blob:limit=300k");
   const conv = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   assert.equal(conv.filter, "blob:none");
 });
