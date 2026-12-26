@@ -168,7 +168,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         log::warn!("the last starts didn't finish, so the session opens with its tabs unloaded");
     }
     if let Some(problem) = problem {
-        log::warn!("couldn't bring back the session the launch guard set aside: {problem}");
+        log::warn!("couldn't fully bring back the session the launch guard set aside: {problem}");
     }
     if let SessionSource::Backup { age_days, .. } = &report.source {
         RESTORED_BACKUP_DAYS.store(*age_days, std::sync::atomic::Ordering::Relaxed);

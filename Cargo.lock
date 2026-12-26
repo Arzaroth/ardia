@@ -714,6 +714,7 @@ version = "0.3.0"
 dependencies = [
  "arc-swap",
  "ardia-browsing-core",
+ "ardia-fs",
  "ardia-import-core",
  "ardia-mobile-store",
  "ardia-omnibox",
