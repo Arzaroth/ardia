@@ -623,7 +623,8 @@ fn retire_ready_clears_only_ready_phase_and_stale_desktop_sessions_are_rejected(
         .begin(
             "updater-session-test-1",
             "failed",
-            move || {
+            false,
+            move |_| {
                 let id = probe1.active_session();
                 tx1.send(id).unwrap();
                 done1_rx.recv().unwrap();
@@ -649,7 +650,8 @@ fn retire_ready_clears_only_ready_phase_and_stale_desktop_sessions_are_rejected(
         .begin(
             "updater-session-test-2",
             "failed",
-            move || {
+            false,
+            move |_| {
                 let id = probe2.active_session();
                 tx2.send(id).unwrap();
                 done2_rx.recv().unwrap();

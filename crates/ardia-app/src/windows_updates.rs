@@ -10,7 +10,8 @@ use ardia_ui::host::UpdateChannel;
 use ardia_update_core::{
     Channel, MAX_WINDOWS_BUILD, MAX_WINDOWS_MANIFEST_BYTES, PUBLIC_KEY_BYTES, SHA256_BYTES,
     SIGNATURE_BYTES, UpdateError, Version, WINDOWS_PUBLISHED_UNDER, WINDOWS_UPDATE_PUBLIC_KEY,
-    WindowsCpu, is_valid_windows_published_under, is_valid_windows_version, verify_windows_update,
+    WindowsCpu, is_valid_windows_published_under, is_valid_windows_version,
+    verify_windows_manifest, verify_windows_update,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -233,6 +234,10 @@ pub fn open_envelope(envelope: &[u8]) -> Result<(&[u8], &[u8]), Failure> {
     Ok((manifest, signature))
 }
 
+fn is_newer(offered: (&str, u64), than: (&str, u64)) -> Result<bool, UpdateError> {
+    Ok(Version::parse(offered.0)? > Version::parse(than.0)? && offered.1 > than.1)
+}
+
 pub fn verify_offer(
     feed: &Feed,
     manifest: &[u8],
@@ -240,7 +245,7 @@ pub fn verify_offer(
     install: &Install,
     channel: UpdateChannel,
 ) -> Result<Checked, Failure> {
-    let update = match verify_windows_update::<RustCrypto>(
+    let update = verify_windows_update::<RustCrypto>(
         &feed.key,
         manifest,
         signature,
@@ -248,16 +253,27 @@ pub fn verify_offer(
         install.cpu,
         install.build,
         core_channel(channel),
-    ) {
-        Ok(update) => update,
+    );
+    let offered = match &update {
+        Ok(update) => Ok((update.version, update.build)),
         Err(UpdateError::NotNewer) => return Ok(UP_TO_DATE),
-        Err(error) => return Err(Failure::Refused(error)),
+        Err(UpdateError::Kind) => verify_windows_manifest::<RustCrypto>(
+            &feed.key,
+            manifest,
+            signature,
+            &feed.published_under,
+        )
+        .map(|other_cpu| (other_cpu.version, other_cpu.build)),
+        Err(error) => Err(*error),
     };
-    let offered = Version::parse(update.version).map_err(Failure::Refused)?;
-    let installed = Version::parse(&install.version).map_err(Failure::Refused)?;
-    if offered <= installed {
-        return Err(Failure::Refused(UpdateError::NotNewer));
+    let running = (install.version.as_str(), install.build);
+    if !offered
+        .and_then(|offered| is_newer(offered, running))
+        .map_err(Failure::Refused)?
+    {
+        return Ok(UP_TO_DATE);
     }
+    let update = update.map_err(Failure::Refused)?;
     Ok(Checked::Offer(Offer {
         version: update.version.to_owned(),
         build: update.build,
@@ -349,7 +365,7 @@ pub fn check(
         MAX_ENVELOPE_BYTES,
     )?;
     if status == 404 {
-        return Ok(UP_TO_DATE);
+        return Ok(Checked::Missing);
     }
     if !(200..300).contains(&status) {
         return Err(Failure::Status(status));
@@ -727,8 +743,10 @@ impl UpdateInstaller for WindowsInstaller {
         &ready.offer
     }
 
-    fn same_release(staged: &Offer, offered: &Offer) -> bool {
-        staged.build == offered.build
+    fn replaces(offered: &Offer, staged: &Offer) -> bool {
+        let offered = (offered.version.as_str(), offered.build);
+        let staged = (staged.version.as_str(), staged.build);
+        offered == staged || is_newer(offered, staged).unwrap_or(false)
     }
 }
 
@@ -1008,19 +1026,49 @@ pub(crate) mod tests {
         ));
         assert_eq!(
             offered("0.2.51-nightly.2", 7500, &nightly_4),
-            Err(Failure::Refused(UpdateError::NotNewer)),
-            "a lower version is refused whatever its build"
+            Ok(UP_TO_DATE),
+            "a lower version is never offered whatever its build"
         );
         assert_eq!(
             offered("0.2.51-nightly.4", 7500, &nightly_4),
-            Err(Failure::Refused(UpdateError::NotNewer)),
-            "the same version under a higher build is refused"
+            Ok(UP_TO_DATE),
+            "the same version under a higher build is never offered"
         );
         assert_eq!(
             offered("0.2.52", 7300, &nightly_4),
             Ok(UP_TO_DATE),
             "a newer version under a build that isn't newer is never offered"
         );
+    }
+
+    #[test]
+    fn a_feed_for_another_cpu_only_fails_the_check_when_its_release_is_newer() {
+        for (cpu, listed) in [(WindowsCpu::Arm64, "x64"), (WindowsCpu::X64, "arm64")] {
+            let running = Install {
+                cpu,
+                ..installed_at("0.2.51-nightly.3", 7300)
+            };
+            for (version, expected) in [
+                ("0.2.51-nightly.3", Ok(UP_TO_DATE)),
+                ("0.2.51-nightly.4", Err(Failure::Refused(UpdateError::Kind))),
+            ] {
+                let manifest = String::from_utf8(manifest(version, 7400, b"installer"))
+                    .unwrap()
+                    .replace("x64", listed)
+                    .into_bytes();
+                assert_eq!(
+                    verify_offer(
+                        &test_feed(),
+                        &manifest,
+                        &signed(&manifest),
+                        &running,
+                        UpdateChannel::Nightly,
+                    ),
+                    expected,
+                    "{version} for {listed} only"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1047,8 +1095,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             check(&*transport, &feed, &installed(7300), UpdateChannel::Stable),
-            Ok(UP_TO_DATE),
-            "a channel with no Windows feed yet is up to date"
+            Ok(Checked::Missing)
         );
         let failing = StubTransport::new(Box::new(|_, _, _| reply(503, b"")));
         assert_eq!(
@@ -1271,6 +1318,26 @@ pub(crate) mod tests {
         channel: UpdateChannel,
         fetch_installer: bool,
     ) -> Session {
+        run_session_over(
+            None,
+            transport,
+            feed,
+            install,
+            downloads,
+            channel,
+            fetch_installer,
+        )
+    }
+
+    fn run_session_over(
+        staged: Option<&Ready>,
+        transport: &dyn Transport,
+        feed: &Feed,
+        install: &Install,
+        downloads: &Path,
+        channel: UpdateChannel,
+        fetch_installer: bool,
+    ) -> Session {
         let installer = WindowsInstaller {
             install: install.clone(),
             feed: feed.clone(),
@@ -1278,9 +1345,9 @@ pub(crate) mod tests {
         lifecycle::run_session(
             &installer,
             transport,
-            install,
+            installer.check(transport, install, channel),
+            staged,
             downloads,
-            channel,
             fetch_installer,
             &mut |_, _, _| {},
         )
@@ -1299,6 +1366,37 @@ pub(crate) mod tests {
             panic!("the session downloads the offer");
         };
         ready
+    }
+
+    #[test]
+    fn an_offer_replaces_a_staged_installer_only_with_a_newer_build_and_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let staged = ready_in(folder.path());
+        let running = installed_at("0.2.51-nightly.1", 7100);
+        for (version, build, replaces) in [
+            ("0.2.51-nightly.3", 7500, false),
+            ("0.2.51-nightly.4", 7500, false),
+            ("0.2.51-nightly.5", 7300, false),
+            ("0.2.51-nightly.3", 7300, false),
+            ("0.2.51-nightly.4", 7400, true),
+            ("0.2.51-nightly.5", 7500, true),
+        ] {
+            let session = run_session_over(
+                Some(&staged),
+                &*serving(release(version, build, b"installer")),
+                &test_feed(),
+                &running,
+                tempfile::tempdir().unwrap().path(),
+                UpdateChannel::Nightly,
+                true,
+            );
+            let replaced = match session {
+                Session::Ready(ready) => ready.offer.build == build,
+                Session::Found(_) => false,
+                other => panic!("{version} ({build}): {other:?}"),
+            };
+            assert_eq!(replaced, replaces, "{version} ({build})");
+        }
     }
 
     #[test]
@@ -1435,5 +1533,62 @@ pub(crate) mod tests {
         );
         backend.forget_ready_of(UpdateChannel::Nightly, 7400);
         assert_eq!(backend.ready(UpdateChannel::Nightly), None);
+    }
+
+    #[test]
+    fn only_a_feed_that_can_be_read_withdraws_the_downloaded_installer() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = Arc::new(Mutex::new(release("0.2.51-nightly.4", 7400, b"installer")));
+        let served = files.clone();
+        let transport = StubTransport::new(Box::new(move |_, url, _| {
+            served
+                .lock()
+                .iter()
+                .find(|(path, _)| path == url)
+                .map_or_else(|| reply(404, b""), |(_, reply)| reply.clone())
+        }));
+        let backend = Backend::new(
+            installed(7300),
+            test_feed(),
+            folder.path().to_path_buf(),
+            transport,
+        );
+        let run = |channel| {
+            let (done, wait) = std::sync::mpsc::channel();
+            assert!(backend.begin(channel, true, move |_, session| {
+                done.send(session).ok();
+            }));
+            wait.recv_timeout(Duration::from_secs(10)).unwrap()
+        };
+        assert!(matches!(run(UpdateChannel::Nightly), Session::Ready(_)));
+        *files.lock() = release(&installed(7300).version, 7600, b"rebuilt");
+        assert_eq!(
+            run(UpdateChannel::Nightly),
+            Session::UpToDate {
+                newer_than_latest: false
+            },
+            "the running version published again means the newer one was withdrawn"
+        );
+        assert_eq!(backend.ready(UpdateChannel::Nightly), None);
+        *files.lock() = release("0.2.51-nightly.4", 7400, b"installer");
+        assert!(matches!(run(UpdateChannel::Nightly), Session::Ready(_)));
+        files.lock().clear();
+        assert_eq!(
+            run(UpdateChannel::Nightly),
+            Session::Failed(Failure::Status(404))
+        );
+        assert_eq!(
+            backend
+                .ready(UpdateChannel::Nightly)
+                .map(|ready| ready.offer.build),
+            Some(7400)
+        );
+        assert_eq!(
+            run(UpdateChannel::Stable),
+            Session::UpToDate {
+                newer_than_latest: false
+            },
+            "a channel with no Windows feed yet is up to date"
+        );
     }
 }

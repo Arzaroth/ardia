@@ -16,8 +16,7 @@
       "note_update_at_quit",
       "on_channel_switched",
       "on_found_install_after",
-      "on_held_update_dropped",
-      "should_count_download"
+      "on_held_update_dropped"
     ],
     "crates/ardia-engine/src/lib.rs::BrowserEngine": [
       "activate_tab",

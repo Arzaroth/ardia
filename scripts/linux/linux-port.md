@@ -1290,11 +1290,18 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
     (`nix`) write. The tarball, `.deb`, AppImage and the Flathub manifest ship none. The `.rpm` and bundle builds fail
     without `libardia_app.so`. An unknown or missing marker gets generic package manager instructions.
   - **`.deb`, tarball and AppImage: like the Mac.** With "Download updates automatically" on (the default), a
-    scheduled check downloads the package the manifest names for this kind into `<data folder>/Updates/<V>/` beside
+    scheduled check downloads the package the manifest names for this kind into
+    `<data folder>/Updates/<V>+<first 16 hex digits of the manifest's SHA-256>/` beside
     the manifest and its signature (a 0700 folder, files streamed to a `.partial` with create_new and mode 0600,
-    refused past the signed size, renamed only at the signed size and SHA-256; other version folders are pruned, and
-    a package already there is kept). Then the Update button lights with "Relaunch to update to <V>". Clicking it, or
-    Update when it isn't downloaded yet (which downloads first), runs
+    refused past the signed size, renamed only at the signed size and SHA-256; folders of other releases are pruned, and
+    a package already there is kept). Then the Update button lights with "Relaunch to update to <V>". Clicking it reads
+    the feed again for at most 5 s (#16187, Windows too): a newer release is downloaded and installed instead, and the
+    package already there installs when the read or that download fails. A click during a running check joins it and
+    gives that read the same 5 s; no check replaces an answer a click still waits for. A feed that offers nothing newer
+    than the running version drops the package; an offer that isn't downloaded, or has no package for this kind, never
+    does, and the button keeps naming the package it has. A channel switch, Check Now during the read, or a quit drops the click,
+    also when that quit is then cancelled. The click, or
+    Update when it isn't downloaded yet (which downloads first), then runs
     `pkexec --disable-internal-agent <helper> install <folder>` for a `.deb` or tarball, or the helper as the user with
     `APPIMAGE` and `APPDIR` for an AppImage, with a 10 min deadline, reading only its last line as the engine does. The
     helper verifies everything again as root (Self-update helper). No check or second install runs while it does.
@@ -1367,7 +1374,7 @@ longer reached from the GPUI app.
     `failed`. `ready` lasts until the restart: no newer run starts after it.
   - `update(version)` starts a run unless one is busy or an update is ready, and answers the status at once. The run
     downloads the installed CPU’s manifest, its `.sig` and the package the manifest names for this kind from the `v<V>`
-    release into `<user data dir>/Updates/<V>/` (cookieless, no cache, traffic annotation `ardia_linux_update_download`;
+    release into its own folder in `<user data dir>/Updates/` (cookieless, no cache, traffic annotation `ardia_linux_update_download`;
     `Updates` must be a real directory, and only version folders in it are pruned). Redirects go only to https on
     github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. Caps: 4096 bytes for the
     manifest, 64 for the signature, the manifest's size (at most 512 MiB) for the package, and the package size plus
