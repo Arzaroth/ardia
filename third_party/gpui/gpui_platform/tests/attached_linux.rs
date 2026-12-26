@@ -429,6 +429,7 @@ mod linux_host {
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+        a_key_grab_never_activates_the_window_under_the_pointer(&host, &platform, &engine);
         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
@@ -2460,6 +2461,54 @@ mod linux_host {
         engine.destroy_window(other_app).unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_key_grab_never_activates_the_window_under_the_pointer(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        if window_manager_gives_out_keys(engine) {
+            eprintln!("attached_linux: key grab skipped, a window manager gives out the keys");
+            return;
+        }
+        let key: u8 = 38;
+        let root = engine.setup().roots[0].root;
+        let (window, xid) = open_window(platform, 9210);
+        host.pump_until(|| is_viewable(engine, xid), "the window to map");
+        let app = create_page(engine);
+        let place = xproto::ConfigureWindowAux::new().x(1000).y(700);
+        engine.configure_window(app, &place).unwrap();
+        engine.map_window(app).unwrap();
+        focus_window(host, engine, app);
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((100, 100)));
+        host.pump_for(Duration::from_millis(50));
+        let turns = Rc::new(RefCell::new(Vec::new()));
+        let turned = turns.clone();
+        window.on_active_status_change(Box::new(move |active| turned.borrow_mut().push(active)));
+
+        let (any, grab) = (xproto::ModMask::ANY, xproto::GrabMode::ASYNC);
+        let shortcut = engine.grab_key(false, root, any, key, grab, grab).unwrap();
+        shortcut.check().unwrap();
+        let press_and_release = |during_the_grab: &dyn Fn()| {
+            fake_pointer(engine, xproto::KEY_PRESS_EVENT, key, None);
+            during_the_grab();
+            host.pump_for(Duration::from_millis(50));
+            fake_pointer(engine, xproto::KEY_RELEASE_EVENT, key, None);
+            host.pump_for(Duration::from_millis(50));
+        };
+        press_and_release(&|| {});
+        assert!(
+            turns.borrow().is_empty(),
+            "another app still has the keyboard"
+        );
+        press_and_release(&|| focus_window(host, engine, xid));
+        assert_eq!(turns.borrow().last(), Some(&true), "focus moved for real");
+        press_and_release(&|| focus_window(host, engine, app));
+        assert_eq!(turns.borrow().last(), Some(&false), "and moved back");
+        engine.ungrab_key(key, root, any).unwrap();
+        engine.destroy_window(app).unwrap();
+        engine.sync().unwrap();
     }
 
     fn a_popup_borrows_the_keyboard_from_another_app(

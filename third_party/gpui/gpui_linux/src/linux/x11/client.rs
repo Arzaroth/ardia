@@ -1421,10 +1421,10 @@ impl X11Client {
             }
             Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) | Event::FocusOut(event)
-                if matches!(
-                    event.mode,
-                    xproto::NotifyMode::GRAB | xproto::NotifyMode::UNGRAB
-                ) && self.0.borrow().is_popup(event.event) => {}
+                if crate::fast::x11_focus::is_only_a_grab(
+                    &event,
+                    self.0.borrow().is_popup(event.event),
+                ) => {}
             Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
