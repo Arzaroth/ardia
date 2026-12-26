@@ -270,14 +270,46 @@ function runKey(run) {
   return `${run.workflow}\u0000${run.event}`;
 }
 
-function withoutReplacedDrafts(contexts) {
+function skippedSuites(contexts, suites = []) {
+  const ranSuites = new Set();
+  for (const context of contexts) {
+    if (!context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.suiteId) continue;
+    if (context.status !== "COMPLETED" || context.conclusion !== "SKIPPED") ranSuites.add(context.suiteId);
+  }
+  return new Set(
+    suites
+      .filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && suite.status === "COMPLETED" && suite.conclusion === "SKIPPED" && !ranSuites.has(suite.id))
+      .map((suite) => suite.id),
+  );
+}
+
+function withoutIgnoredSkips(contexts, suites = []) {
+  const skipped = skippedSuites(contexts, suites);
+  if (!skipped.size) return contexts;
+  const activeKeys = new Set();
+  for (const context of contexts) {
+    if (context && context.kind === "check" && context.app === ACTIONS_APP && context.workflow && !skipped.has(context.suiteId)) {
+      activeKeys.add(runKey(context));
+    }
+  }
+  for (const suite of suites) {
+    if (suite && suite.app === ACTIONS_APP && suite.hasRun && suite.workflow && !skipped.has(suite.id)) {
+      activeKeys.add(runKey(suite));
+    }
+  }
+  return contexts.filter((context) => !context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow || !skipped.has(context.suiteId) || !activeKeys.has(runKey(context)));
+}
+
+function withoutReplacedDrafts(contexts, suites = []) {
   const drafts = draftSuites(contexts);
-  const ready = new Set(contexts.filter((context) => context && context.kind === "check" && context.workflow && !drafts.has(context.suiteId)).map(runKey));
+  const skipped = skippedSuites(contexts, suites);
+  const ready = new Set(contexts.filter((context) => context && context.kind === "check" && context.workflow && !drafts.has(context.suiteId) && !skipped.has(context.suiteId)).map(runKey));
   return contexts.filter((context) => !context || context.kind !== "check" || !drafts.has(context.suiteId) || !ready.has(runKey(context)));
 }
 
-function latestContexts(contexts) {
-  contexts = withoutReplacedDrafts(contexts);
+function latestContexts(contexts, suites = []) {
+  contexts = withoutIgnoredSkips(contexts, suites);
+  contexts = withoutReplacedDrafts(contexts, suites);
   const newestSuite = new Map();
   for (const context of contexts) {
     if (!context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow) continue;
@@ -1090,7 +1122,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (!labelsComplete) waits.push(`More than ${LABEL_PAGE} labels, so a hold could be missed`);
   if (!suitesComplete) waits.push(`More than ${SUITE_PAGE} check suites and the rest couldn't be read`);
 
-  const latest = latestContexts(contexts).filter((context) => !isAdvisoryReview(context));
+  const latest = latestContexts(contexts, suites).filter((context) => !isAdvisoryReview(context));
   const failed = new Set();
   const running = new Set();
   for (const context of latest) {
@@ -1101,7 +1133,15 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     else if (PENDING_STATES.has(context.state)) running.add(label(context));
   }
   const drafts = draftSuites(contexts);
-  const actionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && !isRetired(suite) && !drafts.has(suite.id));
+  const skipped = skippedSuites(contexts, suites);
+  const allActionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && !isRetired(suite) && !drafts.has(suite.id));
+  const activeSuiteKeys = new Set(allActionSuites.filter((suite) => !skipped.has(suite.id)).map(runKey));
+  for (const context of contexts) {
+    if (context && context.kind === "check" && context.app === ACTIONS_APP && context.workflow && !drafts.has(context.suiteId) && !skipped.has(context.suiteId)) {
+      activeSuiteKeys.add(runKey(context));
+    }
+  }
+  const actionSuites = allActionSuites.filter((suite) => !skipped.has(suite.id) || !activeSuiteKeys.has(runKey(suite)));
   const newestSuites = new Map();
   for (const suite of actionSuites) {
     const key = `${suite.workflow}\u0000${suite.event}`;
@@ -1115,7 +1155,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     else if (!latest.some((context) => context.kind === "check" && context.suiteId === suite.id)) failed.add(`${workflow} (no jobs ran)`);
   }
   if (!isDraft) {
-    const started = new Set(actionSuites.map(runKey));
+    const started = new Set(actionSuites.filter((suite) => !skipped.has(suite.id)).map(runKey));
     const onlyDraft = new Set(latest.filter((context) => drafts.has(context.suiteId) && !started.has(runKey(context))).map((context) => context.workflow));
     if (onlyDraft.size) waits.push(`Ran only as a draft: ${[...onlyDraft].sort().join(", ")} (push again if no new run starts)`);
   }

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { cfgHolds, declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesses.mjs";
-import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, slowProofs, suiteHarnesses, trackedFiles } from "./kani.mjs";
+import { PR_BLOCKING_SUITES, REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, slowProofs, suiteHarnesses, trackedFiles } from "./kani.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -436,4 +436,12 @@ test("runSuites writes summaries and collects all failures in suite order", asyn
   });
   await assert.rejects(run, /^Error: first failed\nsecond failed$/);
   assert.equal(readFileSync(summaryPath, "utf8"), "### first\n### second\n");
+});
+
+test("kani.yml gates non-blocking suites on unlabelled PRs and runs all suites on land, full-ci and schedule", () => {
+  assert.deepEqual([...PR_BLOCKING_SUITES].sort(), ["desktop-transitions", "state"]);
+  const text = readFileSync(join(REPO, ".github/workflows/kani.yml"), "utf8");
+  assert.match(text, /types: \[opened, synchronize, reopened, labeled\]/);
+  assert.match(text, /scope\+=\(--pr-blocking\)/);
+  assert.match(text, /\*'"land"'\* \| \*'"full-ci"'\*\)/);
 });

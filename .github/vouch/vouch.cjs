@@ -62,7 +62,6 @@ const GATED_WORKFLOWS = [
   "bot.yml",
   "mobile-core.yml",
   "arch.yml",
-  "perf-gate.yml",
   "linux.yml",
   "linux-engine-fixtures.yml",
   "windows.yml",

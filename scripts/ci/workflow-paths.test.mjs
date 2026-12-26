@@ -232,9 +232,14 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   const matrix = jobs.scope.steps.find((step) => step.id === "shards");
   const dir = mkdtempSync(join(tmpdir(), "linux-matrix-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const [only, expected] of [["test_cast.py", [1]], ["", [1, 2, 3, 4, 5]]]) {
-    const output = join(dir, `shards-${expected.length}`);
-    const run = spawnSync("bash", ["-c", matrix.run], { encoding: "utf8", env: { ...process.env, ONLY: only, GITHUB_OUTPUT: output } });
+  for (const [label, env, expected] of [
+    ["scoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", LABELS: "[]" }, [1]],
+    ["unscoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: "[]" }, []],
+    ["land-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["land"]' }, [1, 2, 3, 4, 5]],
+    ["push", { GITHUB_EVENT_NAME: "push", ONLY: "", LABELS: "[]" }, [1, 2, 3, 4, 5]],
+  ]) {
+    const output = join(dir, `shards-${label}`);
+    const run = spawnSync("bash", ["-c", matrix.run], { encoding: "utf8", env: { ...process.env, ...env, GITHUB_OUTPUT: output } });
     assert.equal(run.status, 0, run.stderr);
     assert.equal(readFileSync(output, "utf8").trim(), `shards=${JSON.stringify(expected)}`);
   }
@@ -275,6 +280,105 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   const triggers = triggerPaths(text, "pull_request");
   for (const path of ["scripts/ci/linux-fixture-scope.mjs", "scripts/engine/linux-fixtures.sh", ".github/workflows/linux-engine-fixtures.yml", "packages/ardiacore/prebuilt-engines-linux.tsv", "packages/ardiacore/prebuilt-engines-linux-arm64.tsv", "engine/chromium/src/chrome/browser/ardia/probe.cc", "engine/ardiacore-linux/src/probe.cc", "engine/patches/series", "scripts/linux/package.py"]) {
     assert.ok(matched(triggers, path), `${path} starts linux-engine-fixtures.yml`);
+  }
+});
+
+test("Tier 3 low-catch workflows gate routine PRs to land/full-ci while keeping scoped and direct checks", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tier3-gate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const fixturesDoc = YAML.parse(workflow("linux-engine-fixtures.yml"));
+  assert.ok(fixturesDoc.on.pull_request.types.includes("labeled"));
+  const runStep = (script, env) => {
+    const out = join(dir, `output-${Math.random()}`);
+    writeFileSync(out, "");
+    const res = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...process.env, GITHUB_RUN_ATTEMPT: "1", GITHUB_OUTPUT: out, ...env } });
+    assert.equal(res.status, 0, res.stderr);
+    return readFileSync(out, "utf8").trim();
+  };
+  const shardsRun = fixturesDoc.jobs.scope.steps.find((step) => step.id === "shards").run;
+  const runShards = (env) => runStep(shardsRun, env);
+  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["bug"]' }), "shards=[]");
+  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["land"]' }), "shards=[1,2,3,4,5]");
+  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["full-ci"]' }), "shards=[1,2,3,4,5]");
+  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", LABELS: '["bug"]' }), "shards=[1]");
+
+  const kaniDoc = YAML.parse(workflow("kani.yml"));
+  assert.ok(kaniDoc.on.pull_request.types.includes("labeled"));
+  const kaniPlan = kaniDoc.jobs.plan.steps.find((step) => step.id === "plan").run;
+  const kaniArgs = (event, labels, base) => runStep(`node() { echo "$*"; }\n${kaniPlan}`, { GITHUB_EVENT_NAME: event, LABELS: JSON.stringify(labels), BASE: base });
+  for (const [event, labels, base, flag] of [
+    ["pull_request", [], "--base HEAD^1", " --pr-blocking"],
+    ["pull_request", ["bug"], "--base HEAD^1", " --pr-blocking"],
+    ["pull_request", ["bug", "land"], "--base HEAD^1", ""],
+    ["pull_request", ["full-ci"], "--base HEAD^1", ""],
+    ["schedule", null, "--all", ""],
+    ["workflow_dispatch", null, "--all", ""],
+  ]) {
+    assert.equal(kaniArgs(event, labels, base), `jobs=scripts/ci/kani.mjs plan ${base}${flag}`, `${event} ${JSON.stringify(labels)}`);
+  }
+
+  const perfDoc = YAML.parse(workflow("perf-gate.yml"));
+  assert.deepEqual(Object.keys(perfDoc.on), ["workflow_dispatch"]);
+
+  const rustDoc = YAML.parse(workflow("rust.yml"));
+  assert.ok(rustDoc.on.pull_request.types.includes("labeled"));
+  const rustLabels = rustDoc.jobs.changes.steps.find((step) => step.id === "labels").run;
+  for (const [event, labels, land] of [["pull_request", ["bug"], false], ["pull_request", ["land"], true], ["pull_request", ["full-ci"], true], ["push", null, true]]) {
+    assert.equal(runStep(rustLabels, { GITHUB_EVENT_NAME: event, LABELS: JSON.stringify(labels) }), `land=${land}`);
+  }
+  const evaluate = (expression, context) => new Function(...Object.keys(context), `return ${expression.replace(/^\$\{\{|\}\}$/g, "")}`)(...Object.values(context));
+  for (const [job, output, scope, direct] of [
+    ["core-linux-boringssl", "core_boringssl", "core_linux", "crypto_or_boringssl"],
+    ["core-macos", "core_macos", "core_macos", "apple_ffi"],
+  ]) {
+    const planned = (land, outcome, scoped, touched) => evaluate(rustDoc.jobs.changes.outputs[output], {
+      steps: { labels: { outputs: { land: String(land) } }, filter: { outcome, outputs: { [scope]: String(scoped), [direct]: String(touched) } } },
+    });
+    assert.equal(planned(false, "success", true, false), false, `${output} skips a routine PR`);
+    assert.equal(planned(true, "success", true, false), true, `${output} runs with land or full-ci`);
+    assert.equal(planned(false, "success", true, true), true, `${output} runs on a direct edit`);
+    assert.equal(planned(true, "success", false, false), false, `${output} skips an unrelated change even with land`);
+    assert.equal(planned(false, "failure", false, false), true, `${output} runs when the filter can't tell`);
+    const starts = (value, result = "success") => evaluate(rustDoc.jobs[job].if, { cancelled: () => false, needs: { changes: { result, outputs: { [output]: value } } } });
+    assert.equal(starts("true"), true, `${job} runs when ${output} is true`);
+    assert.equal(starts("false"), false, `${job} skips when ${output} is false`);
+    assert.equal(starts("true", "failure"), false, `${job} skips when changes failed`);
+  }
+
+  const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
+  for (const file of ["linux-engine-fixtures.yml", "kani.yml", "rust.yml"]) {
+    const doc = YAML.parse(workflow(file));
+    const evalGroup = (action, labelName, id) => {
+      const github = {
+        ref: "refs/pull/42/merge",
+        event_name: "pull_request",
+        run_id: id,
+        event: { action, label: labelName ? { name: labelName } : undefined },
+      };
+      return String(doc.concurrency.group).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => new Function("github", `return ${expr}`)(github));
+    };
+    const active = evalGroup("synchronize", null, 100);
+    assert.notEqual(evalGroup("labeled", "bug", 200), active, `${file} isolates unrelated labels from PR concurrency`);
+    assert.equal(evalGroup("labeled", "land", 300), active, `${file} keeps land label in PR concurrency`);
+    const verdict = gate.evaluate({
+      labels: ["vouch:trusted", gate.LAND],
+      issue: { state: "linked", numbers: [1] },
+      visual: { state: "unneeded" },
+      uiSurface: { state: "unneeded" },
+      codex: { head: "a", complete: true, review: { commit_sha: "a", status: "completed", has_any_findings: false } },
+      contexts: [
+        { kind: "check", id: 1, suiteId: 1, app: "github-actions", workflow: gate.ANCHOR_WORKFLOW, event: "pull_request", name: "conventions", status: "COMPLETED", conclusion: "SUCCESS" },
+        { kind: "check", id: 101, suiteId: 10, app: "github-actions", workflow: doc.name, event: "pull_request", name: "job", status: "COMPLETED", conclusion: "FAILURE" },
+        { kind: "check", id: 201, suiteId: 20, app: "github-actions", workflow: doc.name, event: "pull_request", name: "gate", status: "COMPLETED", conclusion: "SKIPPED" },
+      ],
+      suites: [
+        { id: 1, app: "github-actions", workflow: gate.ANCHOR_WORKFLOW, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" },
+        { id: 10, app: "github-actions", workflow: doc.name, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "FAILURE" },
+        { id: 20, app: "github-actions", workflow: doc.name, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SKIPPED" },
+      ],
+    });
+    assert.equal(verdict.state, "failure", `${file} preserves failed suite past ignored-label skip`);
   }
 });
 

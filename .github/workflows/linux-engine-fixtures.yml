@@ -2,6 +2,7 @@ name: Linux engine fixtures
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths: &linux
       - "apps/browser/assets/**"
       - "apps/browser/official-plugins.json"
@@ -105,7 +106,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: linux-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: linux-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') || github.event_name == 'push') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 permissions:
@@ -121,7 +122,7 @@ env:
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -148,7 +149,7 @@ jobs:
   scope:
     name: Linux engine fixture scope
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -189,9 +190,24 @@ jobs:
       - id: shards
         env:
           ONLY: ${{ steps.scope.outputs.only }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           if [ -n "$ONLY" ]; then
             echo "shards=[1]" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ] && [ -n "${PR:-}" ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            case "$labels" in
+              *'"full-ci"'* | *'"land"'*) echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT" ;;
+              *)
+                echo "::notice::Unscoped Linux engine fixtures wait for land or full-ci on pull requests"
+                echo "shards=[]" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
           else
             echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT"
           fi
@@ -199,7 +215,7 @@ jobs:
   checks:
     name: Linux engine fixtures
     needs: [gate, scope]
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && needs.scope.result == 'success' }}
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && needs.scope.result == 'success' && needs.scope.outputs.shards != '[]' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     strategy:

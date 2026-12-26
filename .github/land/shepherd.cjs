@@ -180,7 +180,7 @@ function failedRuns(prs, examined) {
   const runs = new Map();
   for (const pr of prs) {
     if (untracked(pr)) continue;
-    for (const context of gate.latestContexts(pr.contexts)) {
+    for (const context of gate.latestContexts(pr.contexts, pr.suites)) {
       if (context.kind !== "check" || context.app !== "github-actions" || !context.runId || !PR_EVENTS.has(context.event)) continue;
       if (context.status !== "COMPLETED" || !["FAILURE", "TIMED_OUT"].includes(context.conclusion)) continue;
       if (examined.includes(String(context.runId)) || runs.has(context.runId)) continue;

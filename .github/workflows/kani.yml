@@ -2,6 +2,7 @@ name: Kani
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "crates/**"
       - "packages/core-rs/**"
@@ -18,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: kani-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: kani-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -26,7 +27,7 @@ env:
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -52,9 +53,12 @@ jobs:
   plan:
     name: which proofs run
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
@@ -88,8 +92,21 @@ jobs:
         name: Suites this change can affect
         env:
           BASE: ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--all' }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           read -ra scope <<<"$BASE"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            case "$labels" in
+              *'"land"'* | *'"full-ci"'*) ;;
+              *) scope+=(--pr-blocking) ;;
+            esac
+          fi
           jobs="$(node scripts/ci/kani.mjs plan "${scope[@]}")"
           echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
 

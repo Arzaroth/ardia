@@ -2320,3 +2320,57 @@ test("a PR with more than 100 review threads paginates remaining pages before de
   await gate.gateHead(countChanged, REPO, sha(9), [9], null);
   assert.equal(writes(countChanged)[0].params.status, "in_progress");
 });
+
+test("an all-skipped labeled run never hides an earlier failed, running, or draft suite of the same pull_request workflow", () => {
+  const skippedSuite = (id, workflow) => ({ id, app: "github-actions", workflow, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SKIPPED" });
+  const skippedJobs = (suiteId, workflow) => [
+    run(workflow, "gate", { id: suiteId * 10 + 1, suiteId, conclusion: "SKIPPED" }),
+    run(workflow, "identity", { id: suiteId * 10 + 2, suiteId, conclusion: "SKIPPED" }),
+    run(workflow, "Windows GPUI (x64)", { id: suiteId * 10 + 3, suiteId, conclusion: "SKIPPED" }),
+  ];
+
+  const failedRun = [
+    run("Windows", "identity", { id: 101, suiteId: 10, conclusion: "SUCCESS" }),
+    run("Windows", "Windows GPUI (x64)", { id: 102, suiteId: 10, conclusion: "FAILURE" }),
+  ];
+  const failedSuites = [
+    { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "FAILURE" },
+    skippedSuite(20, "Windows"),
+  ];
+  const failedVerdict = evalGate({ contexts: [...green(), ...failedRun, ...skippedJobs(20, "Windows")], suites: failedSuites });
+  assert.equal(failedVerdict.state, "failure");
+  assert.match(failedVerdict.reasons.join("\n"), /Windows GPUI \(x64\)/);
+
+  const runningSuites = [
+    { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "IN_PROGRESS", conclusion: "" },
+    skippedSuite(20, "Windows"),
+  ];
+  const runningVerdict = evalGate({ contexts: [...green(), ...skippedJobs(20, "Windows")], suites: runningSuites });
+  assert.equal(runningVerdict.state, "pending");
+  assert.match(runningVerdict.reasons.join("\n"), /Windows \(starting\)/);
+
+  const draftContexts = [run("Windows", "identity (draft)", { id: 101, suiteId: 10, conclusion: "SUCCESS" })];
+  const draftSuites = [
+    { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" },
+    skippedSuite(20, "Windows"),
+  ];
+  const draftVerdict = evalGate({ contexts: [...green(), ...draftContexts, ...skippedJobs(20, "Windows")], suites: draftSuites });
+  assert.equal(draftVerdict.state, "pending");
+  assert.match(draftVerdict.reasons.join("\n"), /Ran only as a draft: Windows/);
+
+  const rerun = [
+    run("Windows", "identity", { id: 301, suiteId: 30, conclusion: "SUCCESS" }),
+    run("Windows", "Windows GPUI (x64)", { id: 302, suiteId: 30, conclusion: "SUCCESS" }),
+  ];
+  const rerunSuites = [
+    ...failedSuites,
+    { id: 30, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" },
+  ];
+  const rerunVerdict = evalGate({ contexts: [...green(), ...failedRun, ...skippedJobs(20, "Windows"), ...rerun], suites: rerunSuites });
+  assert.equal(rerunVerdict.state, "success");
+
+  const onlySkippedAnchor = [conventions({ id: 501, suiteId: 50, conclusion: "SKIPPED" })];
+  const anchorVerdict = evalGate({ contexts: onlySkippedAnchor, suites: [skippedSuite(50, gate.ANCHOR_WORKFLOW)] });
+  assert.equal(anchorVerdict.state, "failure");
+  assert.match(anchorVerdict.reasons.join("\n"), /Conventions didn't run/);
+});
