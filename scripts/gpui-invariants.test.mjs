@@ -1108,7 +1108,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(nothingReady[1], /keeps_drawables_parked/, "parking must not strand a layout waiting for its replacement draw");
   assert.match(delivery("present_ready"), /take_ready\(\)[\s\S]*?set_presents_with_transaction\(true\)[\s\S]*?with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*native_views::apply_layout\(window_state, layout\)/);
   const metal = "third_party/gpui/gpui_apple/src/metal_renderer.rs";
-  assert.match(body(metal, "transaction_enabled"), /self\.presents_with_transaction \|\| self\.chrome_transaction/);
+  assert.match(body(metal, "transaction_enabled"), /self\.presents_with_transaction\s*\|\| self\.chrome_transaction/);
   assert.match(body(metal, "sync_transaction_mode"), /self\.transaction_enabled\(\)[\s\S]*?setPresentsWithTransaction\(transaction\)/);
   assert.match(body(metal, "draw"), /let transactional = self\.transaction_enabled\(\)[\s\S]*?if transactional \{\s*let frame = if chrome \{\s*TransactionFrame::Chrome\(images\)[\s\S]*?self\.present_in_transaction\(&command_buffer, frame,/);
   const submit = body(metal, "present_in_transaction");
@@ -1116,7 +1116,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(body(metal, "mark_ready"), /MTLCommandBufferStatus::Error[\s\S]*?HandoffState::Failed/);
   assert.match(body(metal, "is_stale"), /self\.handoff\.failed\(\)/, "failed GPU writes must discard the image and carry its layout");
   assert.doesNotMatch(submit, /\b(?:waitUntilCompleted|waitUntilScheduled|presentDrawable)\b/, "never block the main thread on a stalled GPU");
-  assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_bound\(\)/);
+  assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_showing\(\)/, "the frame that ends the surfaces must swap the layer's picture in the same transaction");
   assert.match(body(metal, "uses_chrome_surfaces"), /\(self\.chrome_transaction \|\| self\.chrome_surfaces\.is_bound\(\)\)\s*&& self\.deferred_present_ready\.is_some\(\)/);
   assert.match(submit, /let chrome = matches!\(frame, TransactionFrame::Chrome\(_\)\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
   assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = chrome && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
@@ -1129,8 +1129,9 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(body(metal, "target"), /frame\.spares[\s\S]*?!surface\.is_in_use\(\)[\s\S]*?swap_remove/);
   assert.match(body(metal, "draw"), /if chrome \{\s*texture = self\s*\.chrome_surfaces\s*\.target\([\s\S]*?target\.texture = self\.chrome_surfaces\.target\([\s\S]*?render_frame_inner\(/, "base and overlay must render directly into independent textures");
   const frame = body(metal, "present_frame");
-  assert.doesNotMatch(frame, /restore_queues/, "steady frames must not re-expose a pre-motion drawable");
-  const surfaces = frame.split("TransactionFrame::Chrome(images) => images,")[1];
+  const [queued, surfaces] = frame.split("TransactionFrame::Chrome(images) => images,");
+  assert.match(queued, /TransactionFrame::Queued\(drawable, composited\) => \{\s*self\.restore_queues\(\);\s*drawable\.present\(\);/, "the queue comes back together with its next frame (#16851)");
+  assert.doesNotMatch(surfaces, /restore_queues/, "steady frames must not re-expose a pre-motion drawable");
   assert.match(surfaces, /image\.texture\.iosurface\(\)[\s\S]*?layer\.setContents\(Some\([\s\S]*?current\.push\(frame\)/);
   assert.doesNotMatch(surfaces, /\.(?:present|presentDrawable)\(/, "chrome must bypass the image queue during native motion");
   for (const name of ["ChromeImage", "ChromeSurface"]) {
@@ -1140,8 +1141,9 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "draw"), /restore_queues|setContents/, "direct submits must never expose the previous queue");
   assert.doesNotMatch(body(metal, "set_purgeable_volatile"), /restore_queues/, "idle parking must retain the visible IOSurface");
   assert.match(body(metal, "set_drawable_size"), /if clear_layers && self\.is_apple_gpu \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\} else if clear_layers \{\s*self\.release_chrome_surfaces\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
-  assert.equal(production(read(metal)).match(/\.restore_queues\(\)/g).length, 1, "only release_chrome_surfaces goes back to the queue");
-  assert.match(body(metal, "release_chrome_surfaces"), /restore_queues\(\);\s*self\.sync_transaction_mode\(\);/, "and it tells the layer");
+  assert.equal(production(read(metal)).match(/\.restore_queues\(\)/g).length, 1, "only a frame that is ready goes back to the queue");
+  assert.match(body(metal, "release_chrome_surfaces"), /leave_with_the_next_frame\(\);\s*self\.sync_transaction_mode\(\);/, "letting go keeps the current picture until the next frame (#16851)");
+  assert.match(body(metal, "leave_with_the_next_frame"), /self\.drop_spares\(\);\s*self\.leaving\.set\(self\.is_showing\(\)\);/);
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);

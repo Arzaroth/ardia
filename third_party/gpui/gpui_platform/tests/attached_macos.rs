@@ -143,6 +143,7 @@ mod macos {
         hosted_window_can_be_replaced_at_once,
         hosted_window_will_close_stops_display_link_immediately,
         recovery_draws_the_owed_frame_without_a_display_link,
+        a_restarted_frame_source_never_shows_an_older_sidebar,
         a_link_whose_drawables_never_come_back_draws_again =
             renewed_layer::a_link_whose_drawables_never_come_back_draws_again,
         a_hidden_first_frame_stays_quiet_after_its_drawable_lands,
@@ -223,6 +224,7 @@ mod macos {
         if std::env::args().any(|arg| arg == "--display-link-close") {
             hosted_window_will_close_stops_display_link_immediately();
             recovery_draws_the_owed_frame_without_a_display_link();
+            a_restarted_frame_source_never_shows_an_older_sidebar();
             return;
         }
         if std::env::args().any(|arg| arg == "--material-onset") {
@@ -3770,6 +3772,66 @@ mod macos {
         drop(window);
         drop(attachment);
         drain_window_teardown(platform.as_ref());
+    }
+
+    fn a_restarted_frame_source_never_shows_an_older_sidebar() {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, 153, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+        window.on_request_frame(Box::new(|_| {}));
+        set_host_visible(&host, true);
+        let scale = window.scale_factor();
+        let landed = || {
+            gpui_macos::wait_for_last_frame(&*window).expect("the frame renders");
+            assert!(run_main_queue_until(
+                || window.debug_state()["renderer"]["deferred_presents_pending"] == 0
+            ));
+        };
+        let list = |x: Option<f32>, color| {
+            let mut scene = Scene::default();
+            scene.traffic_lights = x.map(|x| (point(px(x + 80.), px(16.)), 1.));
+            scene.insert_visual_effect(opaque_band(
+                scaled(x.unwrap_or(0.) * scale, 0., 240. * scale, 200. * scale),
+                1.,
+            ));
+            scene.insert_primitive(solid_quad(
+                scaled(20. * scale, 20. * scale, 40. * scale, 40. * scale),
+                color,
+            ));
+            scene.finish();
+            assert!(drawn(&*window, &scene), "{}", window.debug_state());
+            landed();
+        };
+        let layer = metal_layer(&*window);
+        list(None, gpui::red());
+        let queued = layer_contents(layer);
+        let is_surface = |picture: *mut AnyObject| -> bool {
+            let surface: Bool = unsafe { msg_send![picture, isKindOfClass: class!(IOSurface)] };
+            surface.as_bool()
+        };
+        assert!(
+            !is_surface(queued),
+            "the closed tab is in the layer's queue"
+        );
+        for x in [-60., -20., 0.] {
+            list(Some(x), gpui::red());
+        }
+        list(Some(0.), gpui::green());
+        let current = bound_surface(layer);
+        assert!(window.recover_frame_source(), "{}", window.debug_state());
+        assert_eq!(
+            layer_contents(layer),
+            current,
+            "the restart put an older sidebar on screen"
+        );
+        list(None, gpui::green());
+        assert!(
+            !is_surface(layer_contents(layer)),
+            "the next frame goes through the queue"
+        );
+        set_host_visible(&host, false);
     }
 
     fn metal_layer(window: &dyn PlatformWindow) -> *mut AnyObject {
