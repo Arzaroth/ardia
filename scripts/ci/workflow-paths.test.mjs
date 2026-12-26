@@ -2473,6 +2473,7 @@ test("Linux verifies each recorded display independently and keeps both failure 
           fi
           return 43
         fi
+        if [[ "$*" == *location-check* ]]; then return 46; fi
         until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
         test -f "$RUNNER_TEMP/reauth-started" || return 45
         echo "$HOME $XDG_RUNTIME_DIR $*"
@@ -2491,7 +2492,7 @@ test("Linux verifies each recorded display independently and keeps both failure 
     assert.match(result.stdout, /--require-ubo .*--record/);
     const rows = [...readFileSync(summary, "utf8").matchAll(/\| ([\w-]+) \| \d+ \| (\d+) \|/g)];
     assert.deepEqual(rows.map((row) => row.slice(1)), display === "X11"
-      ? [["x11", "41"], ["reauth-tar", "43"]] : [["wayland", "42"], ["reauth-appimage", "44"]]);
+      ? [["x11", "41"], ["location", "46"], ["reauth-tar", "43"]] : [["wayland", "42"], ["reauth-appimage", "44"]]);
   }
   const skippedDir = mkdtempSync(join(tmpdir(), "linux-smoke-wayland-skip-"));
   t.after(() => rmSync(skippedDir, { recursive: true, force: true }));
@@ -2942,7 +2943,7 @@ test("Linux verify and install checkouts include engine key inputs, packaging, s
       assert.equal(env.ARDIA_APT_EATMYDATA, "1");
       assert.equal(env.ARDIA_APT_NO_DOCS, "1");
       required.push("packages/ardiacore/prebuilt-engines-linux-arm64.tsv", "scripts/linux/smoke-gpui.mjs",
-        "scripts/linux/drm-check.mjs", "scripts/linux/widevine-check.html", "scripts/verify-packaged-features.mjs",
+        "scripts/linux/drm-check.mjs", "scripts/linux/widevine-check.html", "scripts/linux/location-check.mjs", "scripts/linux/fake_geoclue.py", "scripts/verify-packaged-features.mjs",
         "scripts/verify-packaged-features-client.c", "scripts/lib/instance.mjs", "scripts/lib/launchEnv.mjs", "scripts/lib/pid.mjs");
     }
     assert.deepEqual(selected(id, [...required, "crates/ardia-app/src/main.rs", "third_party/gpui/Cargo.toml"]), required);

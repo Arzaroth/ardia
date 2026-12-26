@@ -1229,7 +1229,7 @@ jobs:
           logs="$RUNNER_TEMP/script-test-logs"
           mkdir -p "$logs"
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/release-assets.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/location-check.test.mjs scripts/linux/release-assets.test.mjs
           ) >"$logs/node.log" 2>&1 &
           node_pid=$!
           (
@@ -1564,12 +1564,18 @@ jobs:
               wait "$pid" || reauth_rc=1
             done
           fi
+          location_rc=0
+          if [ "$HAS_LOADER" = true ] && [ "$kind" = x11 ]; then
+            location_args=(--package "$package" --out "$RUNNER_TEMP/location")
+            if [ "$ENGINE_EXACT" != true ]; then location_args+=(--allow-old-engine); fi
+            run_timed location timeout -k 30s 5m scripts/linux/keyring-session node scripts/linux/location-check.mjs "${location_args[@]}" || location_rc=$?
+          fi
           if [ "$DRM_CHECK" = true ] && [ "$kind" = x11 ]; then
             drm_rc=0
             run_timed drm timeout -k 30s 20m node scripts/linux/drm-check.mjs --package "$package" --out "$RUNNER_TEMP/drm" || drm_rc=$?
           fi
           printf '\n| Linux check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for kind in x11 wayland drm reauth-tar reauth-appimage; do
+          for kind in x11 wayland location drm reauth-tar reauth-appimage; do
             if [ -f "$logs/$kind.log" ]; then
               echo "::group::$kind"
               cat "$logs/$kind.log"
@@ -1590,6 +1596,9 @@ jobs:
           if [ -f "$RUNNER_TEMP/drm/drm-check.md" ]; then
             cat "$RUNNER_TEMP/drm/drm-check.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -f "$RUNNER_TEMP/location/location-check.md" ]; then
+            cat "$RUNNER_TEMP/location/location-check.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
           for format in tar appimage; do
             if [ -f "$RUNNER_TEMP/reauth/$format/reauth-check.md" ]; then
               sed "s/^### Linux reauth check (no polkit)$/### Linux reauth check (no polkit, $format)/" "$RUNNER_TEMP/reauth/$format/reauth-check.md" >> "$GITHUB_STEP_SUMMARY"
@@ -1597,6 +1606,10 @@ jobs:
           done
           failed=0
           [ "$smoke_rc" = 0 ] || failed=1
+          if [ "$location_rc" != 0 ]; then
+            echo "::error::A site the user allows doesn't get the position GeoClue reports (location-check.md above)"
+            failed=1
+          fi
           if [ -n "$reauth_rc" ] && [ "$reauth_rc" != 0 ]; then
             echo "::error::Ardia didn't ask for the login password before showing the sync recovery phrase without polkit (reauth-check.md above)"
             failed=1
@@ -1654,6 +1667,7 @@ jobs:
             ${{ runner.temp }}/smoke-logs
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/drm
+            ${{ runner.temp }}/location
             ${{ runner.temp }}/reauth
             ${{ runner.temp }}/main-thread-waits/*.txt
             ${{ runner.temp }}/main-thread-waits/*.gz

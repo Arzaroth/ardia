@@ -70,6 +70,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle, or CI's exported OSTree repository, in Ubuntu 24.04 and Fedora 43 containers; `--drm` also plays Widevine video in the first |
 | [`scripts/linux/drm-check.mjs`](drm-check.mjs) | Proves a package plays Widevine video: the component updater installs the CDM, and after a restart [`widevine-check.html`](widevine-check.html) plays Shaka's "Angel One" stream |
 | [`scripts/linux/reauth-check.mjs`](reauth-check.mjs) | Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase ([Reauth check](#reauth-check)) |
+| [`scripts/linux/location-check.mjs`](location-check.mjs) | Proves a site the user allows gets the position GeoClue reports, and a blocked one never reaches GeoClue ([Location check](#location-check)) |
 | [`scripts/linux/keyring-session`](keyring-session) | Runs a command in its own D-Bus session with a login keyring already unlocked by a throwaway password, as a desktop login leaves it. Both the X11 and Wayland smokes and the reauth check launch Ardia through it: in a bare `dbus-run-session`, gnome-keyring asks `gcr-prompter` to create the keyring, which can't open a display and holds Chromium's Secret Service lookup for 9 to 17 s (#12876) |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
@@ -342,6 +343,16 @@ The smoke's debugging port or pipe also keeps the profile loaded, so it can't sh
 ([testing.md](../../.agents/guides/testing.md#test-instances)).
 
 A headless smoke can't cover focus, GPU, keyring or desktop dialogs; the [reauth check](#reauth-check) covers the keyring and the login-password dialog.
+
+## Location check
+
+`node scripts/linux/location-check.mjs --package <tar.xz|.deb|.rpm|.AppImage> --out <dir>` launches the packaged app
+against a system bus of its own with [`fake_geoclue.py`](fake_geoclue.py) on it, allows location for one loopback origin
+and blocks it for another. The allowed page must get the fake position twice, GeoClue must hear the desktop id `ardia`
+and city accuracy followed by exact accuracy, and nothing may reach GeoClue for the blocked page. It needs `dbus-daemon`
+and `python3-gi`. A test that only reads the source missed that the desktop app returned from `StartLinuxHost` before the
+provider was installed (#12417). CI passes `--allow-old-engine` when the package's engine isn't this commit's own; it only
+excuses a provider that was never installed (error 2 twice, GeoClue never asked).
 
 ## Reauth check
 

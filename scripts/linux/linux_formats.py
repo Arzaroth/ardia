@@ -252,6 +252,7 @@ FLATPAK_FINISH_ARGS = (
     '--talk-name=org.freedesktop.FileManager1',
     '--talk-name=org.freedesktop.ScreenSaver',
     '--system-talk-name=org.freedesktop.UPower',
+    '--system-talk-name=org.freedesktop.GeoClue2',
     '--own-name=org.mpris.MediaPlayer2.chromium.*',
 )
 FLATPAK_IMPORT_FOLDERS = (

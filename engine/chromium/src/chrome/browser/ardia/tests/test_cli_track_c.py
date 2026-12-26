@@ -173,6 +173,9 @@ int main() {
         gpui_return = linux_host.index("if (ardiacore::StartLinuxAppHost()) return;")
         for hook in (
             "ardia::InstallCliTabInterceptors();",
+            "ardia::InstallCliNetworkRing();",
+            "ardia::InstallCliVisibleTabs();",
+            "ardia::InstallCliConsoleRing();",
             "ardiacore::InstallLinuxAgentPermissionPrompts();",
             "g_ardia_will_create_subresource_url_loader_factory =",
             "g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;",
