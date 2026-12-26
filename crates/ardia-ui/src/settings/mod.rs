@@ -18,6 +18,7 @@ pub(crate) mod memo;
 pub mod mini_window;
 mod navigation;
 pub mod panes;
+mod passed_on;
 mod platform_rows;
 pub mod profiles;
 pub mod reveal_targets;
@@ -61,7 +62,6 @@ use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
 use crate::window::caption_buttons;
-use crate::window::command_home::id_opens_its_own_window;
 
 pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
@@ -2117,28 +2117,7 @@ impl SettingsWindowView {
             "findInPage" | "focusCommandBar" | "searchTabs" => {
                 crate::primitives::text_input::focus_input(&self.search, window, cx);
             }
-            other => {
-                let own_window = id_opens_its_own_window(other);
-                let main = self.state.main_window_for(None).cloned();
-                if let Some(handle) =
-                    main.and_then(|main| crate::window::WindowRegistry::get(&main, cx))
-                {
-                    let id = SharedString::from(other.to_owned());
-                    let _ = handle.update(cx, |view, window, cx| {
-                        view.run_command(&id, window, cx);
-                        if !own_window {
-                            window.activate_window();
-                        }
-                    });
-                } else if other == "newWindow" || other == "newTab" {
-                    self.host.dispatch(Action::OpenWindow {
-                        kind: ardia_state::windows::WindowKind::Main,
-                        profile: None,
-                        url: None,
-                        frame: None,
-                    });
-                }
-            }
+            other => self.pass_on(other, cx),
         }
     }
 

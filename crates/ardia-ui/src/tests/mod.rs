@@ -162,6 +162,7 @@ mod settings_scroll;
 mod settings_subpages;
 #[cfg(not(target_os = "macos"))]
 mod settings_sync_platform_copy;
+mod settings_without_a_window;
 mod shared_dialogs;
 pub(crate) mod sharing;
 mod sheet_keys;

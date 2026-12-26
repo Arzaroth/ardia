@@ -178,7 +178,12 @@ impl UiHost for AppCoordinator {
     }
 
     fn run_app_command(&self, window: WindowId, command: &str) {
-        let target = Some(window).filter(|w| w.as_str() != ardia_ui::little_search::WINDOW_ID);
+        let target = Some(window).filter(|w| {
+            !matches!(
+                w.as_str(),
+                ardia_ui::little_search::WINDOW_ID | ardia_ui::host::SETTINGS_WINDOW_ID
+            )
+        });
         if let Err(problem) = self.run_command_at(command, None, target, None) {
             log::debug!("{command} didn't run: {problem}");
         }

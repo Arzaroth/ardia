@@ -174,6 +174,10 @@ impl AppCoordinator {
                 self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Onboarding));
                 ran
             }
+            BridgeCommand::App(Command::PluginInspector) => {
+                self.effect(ShellEffect::OpenUtility(UtilityWindowKind::PluginInspector));
+                ran
+            }
             BridgeCommand::App(Command::NewTab) => {
                 let window = need_window()?;
                 let outcome = self
