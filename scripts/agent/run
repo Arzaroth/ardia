@@ -3,7 +3,7 @@
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
 #                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
-#                     -- <command> [args…]
+#                     [--fail-on-revert PATH]… -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
 # Local first: the command runs under `scripts/agent/locked cargo` (--check for fmt, clippy and test runs before a push)
@@ -53,6 +53,15 @@
 #   --download RUN_ID/NAME  an artifact of another run in this repository, such as 50951110938/linux-ci-bins-x64, that
 #                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. It
 #                    always goes to CI, and the command itself never gets a GitHub token.
+#   --fail-on-revert PATH  prove that the command needs the fix in PATH, a repository-relative file or folder; give it
+#                    once per path. In a scratch checkout it runs the command twice: first as it is, which has to pass,
+#                    then with PATH as it was where this branch left origin/main, which has to fail. The run passes only
+#                    then. Name only files that origin/main has: a new file would go away, and its tests with it, so a
+#                    path that holds one is refused, and so is a path that reverts no line. `cargo test` has to build
+#                    without the fix, too; give it as the command itself, not inside a script, and with --lib,
+#                    --test NAME or another target, since doctests can't be built on their own.
+#                    It goes to CI, or to --host, and can't take --local or --artifact:
+#                    scripts/agent/run --fail-on-revert crates/ardia-fs/src/lib.rs -- cargo test -p ardia-app --lib replaced
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background.
 # agent-check/<nonce> is public, so before anything is pushed there a run stops with 65 when a file named PRIVATE is
 # anywhere in the worktree (ignored or not) or in a folder above it up to the main checkout, or when a commit that isn't
@@ -82,14 +91,14 @@ say() { printf 'run: %s\n' "$*" >&2; }
 here="$(cd "$(dirname "$0")" && pwd -P)"
 . "$here/../lib/current-copy.sh"
 refuse_old_copy "$0"
-check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads=""
+check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads="" reverts=()
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
     -h | --help) help ;;
     --check) check=1; shift ;;
     --local) mode=local; shift ;;
     --ci) mode=ci; shift ;;
-    --wait | --as | --artifact | --runner | --timeout | --host | --download)
+    --wait | --as | --artifact | --runner | --timeout | --host | --download | --fail-on-revert)
       [[ $# -ge 2 ]] || { say "$1 needs a value"; usage; }
       case "$1" in
         --host)
@@ -101,6 +110,12 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
         --artifact) artifact=$2 ;;
         --runner) runner=$2 runner_given=1 ;;
         --timeout) timeout=$2 ;;
+        --fail-on-revert)
+          revert=${2#./}
+          while [[ "$revert" == ?*/ ]]; do revert=${revert%/}; done
+          [[ -n "$revert" && "$revert" != . && "$revert" != /* && "/$revert/" != */../* ]] || { say "--fail-on-revert takes a path inside the repository"; usage; }
+          reverts+=("$revert")
+          ;;
         --download)
           [[ "$2" =~ ^[0-9]{1,20}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { say "--download takes RUN_ID/NAME, like 50951110938/linux-ci-bins-x64"; usage; }
           downloads="${downloads:+$downloads }$2"
@@ -116,6 +131,11 @@ done
 if [[ -n "$downloads" ]]; then
   [[ $mode != local && -z "$host" ]] || { say "--download works only on CI, so it can't take --local or --host"; usage; }
   mode=ci
+fi
+if ((${#reverts[@]} > 0)); then
+  [[ $mode != local ]] || { say "--fail-on-revert changes the checkout it runs in, so it can't take --local"; usage; }
+  [[ -z "$artifact" ]] || { say "--fail-on-revert ends without the fix, so what it leaves can't come back as an --artifact; run the command once more for that"; usage; }
+  [[ -n "$host" ]] || mode=ci
 fi
 if [[ -n "$host" ]]; then
   [[ $mode == auto ]] || { say "--host can't go with --local or --ci"; usage; }
@@ -392,6 +412,30 @@ snapshot_failed() {
 }
 tree=$(GIT_INDEX_FILE="$index" git write-tree) || snapshot_failed "couldn't snapshot the working tree"
 head=$(git rev-parse -q --verify 'HEAD^{commit}') || snapshot_failed "another Mac or CI needs a commit to snapshot on"
+add_revert_check() {
+  local base revert added patch folder check_blob patch_blob
+  [[ "$command_line" != *gpui-checks.sh* ]] || { say "--fail-on-revert can't tell a failing test from code that doesn't build inside gpui-checks.sh; give it the cargo test command itself"; exit 64; }
+  base=$(git merge-base "$head" origin/main 2>/dev/null) || { say "--fail-on-revert needs origin/main to know what was there before; nothing was sent"; exit 1; }
+  for revert in "${reverts[@]}"; do
+    added=$(git --literal-pathspecs diff-tree -r --name-only --no-renames --diff-filter=A "$base" "$tree" -- "$revert") || exit 1
+    if [[ -n "$added" ]]; then
+      say "--fail-on-revert $revert would take away ${added//$'\n'/, }, which origin/main (${base:0:12}) doesn't have, and any test in it. Name only the changed files that were there before. Nothing was sent"
+      exit 64
+    fi
+    [[ -n $(git --literal-pathspecs diff-tree -r --numstat --no-renames "$tree" "$base" -- "$revert" | awk '$1 != "0" || $2 != "0"') ]] && continue
+    say "--fail-on-revert $revert would revert no line: it is the same as in origin/main (${base:0:12}), or there is no such path. Nothing was sent"
+    exit 64
+  done
+  patch=$(mktemp "${TMPDIR:-/tmp}/agent-run-revert.XXXXXXXX") || exit 1
+  folder=.agent-revert.${patch##*.}
+  git --literal-pathspecs diff-tree -r -p --binary --full-index --no-renames "$tree" "$base" -- "${reverts[@]}" >"$patch" &&
+    patch_blob=$(git hash-object -w --no-filters -- "$patch") && check_blob=$(git hash-object -w --no-filters -- "$here/revert-check") &&
+    GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$check_blob,$folder/check" --cacheinfo "100644,$patch_blob,$folder/patch" &&
+    tree=$(GIT_INDEX_FILE="$index" git write-tree) || { rm -f "$patch"; say "couldn't prepare the revert; nothing was sent"; exit 1; }
+  rm -f "$patch"
+  command_line="bash $folder/check $folder $command_line"
+}
+((${#reverts[@]} == 0)) || add_revert_check
 if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
   commit=$head
 else
