@@ -6,7 +6,7 @@ Ardia is a desktop and mobile browser aiming for full feature and visual parity 
 
 - **macOS desktop app (`crates/`)**: Rust + GPUI (Zed's GPUI tracked directly in-tree under `third_party/gpui`). Public Linux and Windows GPUI builds are tracked in #5416.
   - `ardia-app`: `ardia` binary, boot, windows, control socket (`control_protocol.rs`), plugins, sync integration, import, Sparkle updates, WebKit tab coordination and host adapters (`src/webkit`).
-  - `ardia-webkit`: native WebKit views, delegates, page scripts, content rules, site data and plugin bridge. Use `cargo test -p ardia-webkit --locked` for the standalone suite. Coordinator and UI integration tests stay in `ardia-app`.
+  - `ardia-webkit`: native WebKit views, delegates, page scripts, content rules, site data and plugin bridge. Use `cargo test -p ardia-webkit --locked` for the standalone suite. Coordinator and UI integration tests stay in `ardia-app`. WebKit parses a whole content rule list on the main thread of the process that hands it over, so Ardia starts its own binary as `ardia-content-rules` (`content_rules/mac/helper.rs`), which compiles the lists into the shared store, and only looks them up. It compiles in the app only when that helper can't start.
   - `ardia-sync` runs the desktop sync engine, adapters, vault, Drive transport and durable store. The app supplies `host::MainThread` and the platform `keys::KeyStore`. Run `cargo test -p ardia-sync --locked` for the standalone suite and the `sync_engine::` tests in `ardia-app` for coordinator, key store and cleanup integration.
   - `ardia-fs` provides the shared file and directory handle operations used by sync, plugins and import readers.
   - `ardia-ui`: views, layout, motion, sidebar, command bar.

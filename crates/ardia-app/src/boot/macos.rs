@@ -16,6 +16,7 @@ use crate::menu_bridge::native;
 use crate::policy::reserved_chords;
 use crate::shell::{self, ShellMode};
 pub use crate::spawn::pty::enter_if_requested as enter_pty_if_requested;
+pub use crate::webkit::content_rules::enter_if_requested as enter_content_rules_if_requested;
 
 #[path = "../held_keys/macos.rs"]
 pub mod held_keys;
