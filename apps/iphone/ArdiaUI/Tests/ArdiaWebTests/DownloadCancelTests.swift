@@ -226,6 +226,25 @@ import WebKit
     #expect(center.destination(for: "own.bin", isPrivate: false) == target)
   }
 
+  @Test func `a private partial file is still deleted when the trash folder can't be made`() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-trash-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "secret.bin")
+    try Data(count: 512).write(to: source)
+    let privateRoot = folder.appending(path: "Private", directoryHint: .isDirectory)
+    try Data().write(to: DownloadCenter.privateTrashDirectory(for: privateRoot))
+    let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: privateRoot)
+    let download = await WKWebView().startDownload(using: URLRequest(url: source))
+    center.track(download, isPrivate: true)
+    download.delegate = nil
+    let response = URLResponse(url: source, mimeType: "application/octet-stream", expectedContentLength: 512, textEncodingName: nil)
+    let target = try #require(await center.download(download, decideDestinationUsing: response, suggestedFilename: "secret.bin"))
+    try Data(count: 100).write(to: target)
+    center.download(download, didFailWithError: URLError(.networkConnectionLost), resumeData: nil)
+    #expect(!FileManager.default.fileExists(atPath: target.path(percentEncoded: false)))
+  }
+
   @Test func `a cancelled download deletes its partial file once WebKit has stopped`() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-partial-cancel-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -33,7 +33,10 @@ public final class DownloadCenter: NSObject {
   @ObservationIgnored public var observer: (any DownloadObserving)?
   @ObservationIgnored private var downloads: [ObjectIdentifier: (id: UUID, download: WKDownload, isPrivate: Bool)] = [:]
   @ObservationIgnored private var unconfirmed: [UUID: (item: Item, confirm: Confirmation)] = [:]
-  @ObservationIgnored private var partialFiles: [UUID: URL] = [:]
+  @ObservationIgnored private(set) var partialFiles: [UUID: URL] = [:]
+  @ObservationIgnored var stopDownload: (WKDownload, @escaping @MainActor @Sendable () -> Void) -> Void = { download, done in
+    download.cancel { _ in Task { @MainActor in done() } }
+  }
   @ObservationIgnored private var progressWatches: [UUID: [NSKeyValueObservation]] = [:]
   @ObservationIgnored private let directory: URL?
   @ObservationIgnored private let privateRoot: URL?
@@ -206,11 +209,9 @@ public final class DownloadCenter: NSObject {
   public func cancel(_ id: UUID) {
     guard let entry = downloads.values.first(where: { $0.id == id }) else { return }
     let isPrivate = entry.isPrivate
-    entry.download.cancel { [weak self] _ in
-      Task { @MainActor in
-        guard let self, let partial = self.partialFiles.removeValue(forKey: id) else { return }
-        self.discardPartial(partial, isPrivate: isPrivate)
-      }
+    stopDownload(entry.download) { [weak self] in
+      guard let self, let partial = self.partialFiles.removeValue(forKey: id) else { return }
+      self.discardPartial(partial, isPrivate: isPrivate)
     }
     finish(id, phase: .failed(.cancelled))
   }
@@ -218,6 +219,7 @@ public final class DownloadCenter: NSObject {
   private func discardPartial(_ file: URL, isPrivate: Bool) {
     if isPrivate {
       discard(file)
+      if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) { try? FileManager.default.removeItem(at: file) }
     } else {
       try? FileManager.default.removeItem(at: file)
     }
