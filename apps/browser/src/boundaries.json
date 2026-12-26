@@ -2403,6 +2403,27 @@
       ]
     },
     {
+      "id": "sync-local-files:media",
+      "source": "sync",
+      "guard": "A sealed file is read up to the length its record gives, must authenticate against its chain, profile and file id, and must match the record's length, SHA-256 and type before it is written. The copy's name is the checked id with the type's own extension, in a private folder in Ardia's data folder, so no name from another device reaches the disk. HTML, SVG and scripts are never on the type list.",
+      "checks": [
+        "crates/ardia-sync/src/vault/blobs.rs#pub fn read_blob",
+        "crates/ardia-sync/src/local_files.rs#pub fn receive",
+        "crates/ardia-sync-protocol/src/local_files.rs#pub fn describes"
+      ],
+      "detected": false
+    },
+    {
+      "id": "sync-local-files:source",
+      "source": "page",
+      "guard": "A tab's file: address is only a request to read that file. Links, folders, special files, hidden folders, Library and AppData, system folders, Ardia's data and the sync folder are refused by the opened file's real path, as are files over 25 MB and those whose bytes don't match their type.",
+      "checks": [
+        "crates/ardia-sync/src/local_files.rs#fn read_shareable",
+        "crates/ardia-sync-protocol/src/local_files.rs#pub fn shareable_place"
+      ],
+      "detected": false
+    },
+    {
       "id": "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#SentTabsAdapter",
       "source": "sync",
       "guard": "Port of sync-adapter:sentTabsAdapter.ts#sentTabsAdapter: send records decoded with send_record; sendable_url opens only http or https with a parsed host and no leading space or BOM (JavaScript's \\s set), at most 8192 UTF-16 units",

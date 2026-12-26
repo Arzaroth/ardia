@@ -1,3 +1,4 @@
+mod blobs;
 mod parts;
 pub(crate) mod rejected;
 #[cfg(unix)]
@@ -8,6 +9,8 @@ mod windows;
 pub(crate) use unix::{Held, held};
 #[cfg(windows)]
 pub(crate) use windows::{Held, held};
+
+pub use blobs::BlobRead;
 
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
 use rejected::{InFolder, Rejected, Snapshot, age_ms};

@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use ardia_state::sync_api::PhraseProblem;
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
@@ -36,6 +37,19 @@ pub fn hex_decode(text: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         out.push(digit(*high)? << 4 | digit(*low)?);
     }
     Some(out)
+}
+
+pub fn phrase_entropy(text: &str) -> Result<Zeroizing<[u8; 32]>, PhraseProblem> {
+    use ardia_state::sync_engine::sync_core::{PhraseError, phrase};
+    let tokens = phrase::tokens(text);
+    match phrase::entropy(text) {
+        Ok(entropy) => Ok(entropy),
+        Err(PhraseError::WordCount(n)) => Err(PhraseProblem::WordCount(n)),
+        Err(PhraseError::UnknownWord(index)) => Err(PhraseProblem::UnknownWord(
+            tokens.get(index).map(|t| t.to_string()).unwrap_or_default(),
+        )),
+        Err(PhraseError::Checksum) => Err(PhraseProblem::Checksum),
+    }
 }
 
 pub trait KeyStore: Send + Sync {

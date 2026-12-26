@@ -9,6 +9,7 @@ mod folder_news;
 pub mod host;
 pub mod keys;
 pub mod links;
+pub mod local_files;
 pub mod oauth;
 pub mod outside;
 pub mod owner_check;
@@ -74,12 +75,12 @@ use ardia_state::{BrowserStore, ProfileId};
 use ardia_telemetry::Consent;
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
-use zeroize::Zeroizing;
 
 use adapters::{AdapterMemory, CycleContext, CycleView, DeviceDetails};
 use commits::{Live, Step, Writer};
 use host::SyncHost;
 pub use host::device_name;
+pub use keys::phrase_entropy;
 use keys::{KeyState, KeyStore};
 use outside::EngineOutside;
 pub use store::Scopes;
@@ -2856,19 +2857,6 @@ pub fn ordinary_default_folder() -> Option<PathBuf> {
 
 fn writable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.permissions().readonly())
-}
-
-pub fn phrase_entropy(text: &str) -> Result<Zeroizing<[u8; 32]>, PhraseProblem> {
-    use ardia_state::sync_engine::sync_core::PhraseError;
-    let tokens = ardia_state::sync_engine::sync_core::phrase::tokens(text);
-    match ardia_state::sync_engine::sync_core::phrase::entropy(text) {
-        Ok(entropy) => Ok(entropy),
-        Err(PhraseError::WordCount(n)) => Err(PhraseProblem::WordCount(n)),
-        Err(PhraseError::UnknownWord(index)) => Err(PhraseProblem::UnknownWord(
-            tokens.get(index).map(|t| t.to_string()).unwrap_or_default(),
-        )),
-        Err(PhraseError::Checksum) => Err(PhraseProblem::Checksum),
-    }
 }
 
 impl Drop for SyncEngine {
