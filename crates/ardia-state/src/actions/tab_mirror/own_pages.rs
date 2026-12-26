@@ -12,6 +12,11 @@ fn shows_page_of(copy: &Tab, shown: &Tab) -> bool {
     }
 }
 
+pub(super) fn can_take_page_of(twin: &Tab, leaving: &Tab) -> bool {
+    !twin.page.has_page()
+        && (crate::tabs::is_blank_address(&twin.url) || shows_page_of(twin, leaving))
+}
+
 fn families_leaving_the_pins(s: &BrowserState, prev: &BrowserState) -> HashSet<String> {
     let pinned = groups::pinned_group_members(&s.groups);
     s.tabs
