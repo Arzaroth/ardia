@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ardia.android.ui.BrowserOverlay
+import com.ardia.android.ui.ComposeFrames
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import java.time.Duration
@@ -32,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -45,6 +47,9 @@ import org.robolectric.shadows.ShadowLog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class DownloadOpenerTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     internal class SlowMedia : ContentProvider() {
         val files = linkedMapOf("report.pdf" to 7L, "photo.jpg" to 8L)
         val askedFrom = java.util.concurrent.CopyOnWriteArrayList<Thread>()
