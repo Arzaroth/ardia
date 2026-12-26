@@ -678,8 +678,7 @@ fn insert_batch_children(list: &mut Vec<String>, batch: Vec<(String, Option<usiz
         list.extend(batch.into_iter().map(|(id, _)| id));
         return;
     }
-    let strictly_increasing = clamped.windows(2).all(|w| w[0] < w[1]);
-    if strictly_increasing {
+    if clamped.windows(2).all(|w| w[0] < w[1]) {
         let existing = std::mem::take(list);
         let mut next = Vec::with_capacity(existing.len() + batch.len());
         let mut src = 0usize;

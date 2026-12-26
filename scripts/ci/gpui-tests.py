@@ -1870,6 +1870,7 @@ def brace_body(text, open_pos):
 
 
 def find_in_code(pattern, text):
+    skip_rust_non_code = planner_cfg_helpers().skip_rust_non_code
     code = 0
     for match in pattern.finditer(text):
         while (token := QUOTE_TOKEN.search(text, code, match.start())):
