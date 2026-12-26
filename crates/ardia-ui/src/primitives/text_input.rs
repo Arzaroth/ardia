@@ -2417,14 +2417,14 @@ impl TextInput {
         cx.emit(InputEvent::Down);
     }
 
-    fn accept(&mut self, _: &AcceptCompletion, window: &mut Window, cx: &mut Context<Self>) {
+    fn accept(&mut self, _: &AcceptCompletion, _: &mut Window, cx: &mut Context<Self>) {
         if self.accept_completion(cx) {
             return;
         }
         if self.wraps() {
             self.edit(self.selection.clone(), "\t", false, cx);
         } else if self.options.tab_to_next {
-            window.focus_next(cx);
+            cx.propagate();
         } else {
             cx.emit(InputEvent::Tab);
         }
