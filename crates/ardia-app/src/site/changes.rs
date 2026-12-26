@@ -46,6 +46,7 @@ impl AppCoordinator {
             Some((kind, value)) => services.sites().set_setting(origin, kind, value),
             None => services.sites().reset(origin),
         };
+        let saved = setting.map(|(kind, value)| (kind.to_owned(), value.to_owned()));
         let me = self.weak();
         let (dir, origin) = (services.profile_dir().to_owned(), origin.to_owned());
         async move {
@@ -54,7 +55,8 @@ impl AppCoordinator {
             if result.is_ok()
                 && let Some(me) = me.upgrade()
             {
-                me.refresh_webkit_answers(&dir, &origin);
+                let saved = saved.as_ref().map(|(kind, value)| (&**kind, &**value));
+                me.refresh_webkit_answers(&dir, &origin, saved);
             }
             result
         }

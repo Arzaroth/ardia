@@ -123,7 +123,12 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn refresh_webkit_answers(&self, dir: &str, origin: &str) {
+    pub(crate) fn refresh_webkit_answers(
+        &self,
+        dir: &str,
+        origin: &str,
+        saved: Option<(&str, &str)>,
+    ) {
         let Some(origin) = site_settings::origin_of(origin).filter(|_| self.offers_webkit()) else {
             return;
         };
@@ -134,6 +139,7 @@ impl AppCoordinator {
             .filter(|id| self.service_profile_dir(id).as_deref() == Some(dir))
             .map(|id| state.engine_profile(id));
         for profile in profiles {
+            note_saved(&profile, &origin, saved);
             let (name, site) = (profile.clone(), origin.clone());
             self.load_webkit_answers(&profile, &origin, move |c| {
                 c.webkit_answers_changed(&name, &site)
@@ -181,6 +187,7 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use ardia_ui::settings::data::SettingsCall;
     use parking_lot::Mutex;
@@ -205,9 +212,14 @@ mod tests {
         let engine_profile = state.engine_profile(&profile);
         let saved = Arc::new(Mutex::new("ask".to_owned()));
         let kept = saved.clone();
+        let reads_fail = Arc::new(AtomicBool::new(false));
+        let failing = reads_fail.clone();
         world
             .engine
             .set_service_handler("ac_site_settings_get", move |_, _| {
+                if failing.load(Ordering::SeqCst) {
+                    return Err(ardia_engine::EngineError::failed("the read failed"));
+                }
                 let value = kept.lock().clone();
                 Ok(json!({ NOTIFICATIONS: { "value": value, "isDefault": value == "ask" } }))
             });
@@ -215,7 +227,10 @@ mod tests {
         world
             .engine
             .set_service_handler("ac_site_settings_set", move |_, args| {
-                *written.lock() = args["value"].as_str().unwrap_or_default().to_owned();
+                *written.lock() = match args["value"].as_str().unwrap_or_default() {
+                    "default" => "ask".to_owned(),
+                    value => value.to_owned(),
+                };
                 Ok(json!({ "ok": true }))
             });
         world
@@ -247,23 +262,28 @@ mod tests {
                 "{step}: every open page of the site hears it, no other"
             );
         };
-        for (value, expected, told) in [
-            ("allow", Some(true), "granted"),
-            ("block", Some(false), "denied"),
-        ] {
-            let _saving = world.app.run_settings_call(SettingsCall::SetSiteSetting {
+        for failed in [false, true] {
+            reads_fail.store(failed, Ordering::SeqCst);
+            for (value, expected, told) in [
+                ("allow", Some(true), "granted"),
+                ("block", Some(false), "denied"),
+                ("default", None, "default"),
+                ("allow", Some(true), "granted"),
+            ] {
+                let _saving = world.app.run_settings_call(SettingsCall::SetSiteSetting {
+                    profile: profile.clone(),
+                    origin: SITE.into(),
+                    kind: NOTIFICATIONS.into(),
+                    value: value.into(),
+                });
+                hears(&format!("{value}, read failed: {failed}"), expected, told);
+            }
+            let _resetting = world.app.run_settings_call(SettingsCall::ResetSite {
                 profile: profile.clone(),
                 origin: SITE.into(),
-                kind: NOTIFICATIONS.into(),
-                value: value.into(),
             });
-            hears(value, expected, told);
+            hears(&format!("reset, read failed: {failed}"), None, "default");
         }
-        let _resetting = world.app.run_settings_call(SettingsCall::ResetSite {
-            profile,
-            origin: SITE.into(),
-        });
-        hears("reset", None, "default");
         for tab in &world.hidden {
             crate::race_lab::set_webkit_page_url(tab, None);
         }
