@@ -21,10 +21,11 @@ side by side, before in red on the left, after in green on the right. Each step 
 
   scripts/agent/film-gnome --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF] [--dry-run]
 
-Each side is the x64 app that linux.yml already built, packaged with that commit's own scripts and engine. --after is a
-commit on GitHub whose Linux workflow uploaded linux-ci-bins-x64 (default: HEAD). --before defaults to the newest main
-commit at or before the merge base that has one, else the newest on main. Those builds are kept for one day. Takes about
-5 minutes and one runner. Needs ffmpeg here to stitch.
+Each side is the x64 app that linux.yml already built, packaged with that commit's own scripts and its engine, or the
+nearest older published one, as the Linux workflow does. --after is a commit on GitHub whose Linux workflow uploaded
+linux-ci-bins-x64 (default: HEAD). --before defaults to the newest main commit at or before the merge base that has one,
+else the newest on main. Those builds are kept for one day. Takes about 5 minutes and one runner. Needs ffmpeg here to
+stitch.
 
 A scenario is a text file with one step per line. WINDOW is ardia, settings (Ardia's Settings) or editor.
   setting KEY JSON      set an Ardia setting before it starts, such as: setting appearance "dark" (GNOME follows it)
@@ -38,6 +39,7 @@ A scenario is a text file with one step per line. WINDOW is ardia, settings (Ard
   press X,Y [BUTTON]    press and hold a button; release [BUTTON] lets it go
   wheel X,Y up|down [N] turn the wheel N notches there (default 1)
   key CHORD             press keys, such as ctrl+comma, escape or f11
+  hold CHORD SECONDS    keep keys down that long, so they repeat, such as: hold ctrl+t 2
   type TEXT             type into whatever has the focus
   open URL              open a web address in Ardia, as another app would
   scale FACTOR          set the display scale, such as 1.25 or 2
@@ -73,7 +75,7 @@ VERBS = {
     "setting": r"\w+ +\S.*", "place": rf"{WINDOW} +{POINT} +\d+x\d+", "focus": WINDOW, "maximize": WINDOW, "tile": WINDOW, "fullscreen": WINDOW,
     "restore": WINDOW, "close": WINDOW, "expect": WINDOW, "absent": WINDOW, "move": POINT, "click": rf"{POINT}( +{BUTTON})?",
     "press": rf"{POINT}( +{BUTTON})?", "release": f"{BUTTON}?", "wheel": rf"{POINT} +(up|down)( +\d+)?", "key": rf"{KEY}(\+{KEY})*",
-    "type": r"[ -~]+", "open": r"https?://\S+", "scale": r"\d(\.\d+)?", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+    "hold": rf"{KEY}(\+{KEY})* +\d+(\.\d+)?", "type": r"[ -~]+", "open": r"https?://\S+", "scale": r"\d(\.\d+)?", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 PACKAGES = "gnome-shell gnome-text-editor adwaita-icon-theme fonts-cantarell libglib2.0-bin gsettings-desktop-schemas mesa-vulkan-drivers libgl1-mesa-dri libegl1 libnss3 libgbm1 libasound2t64 libgtk-3-0t64 xwayland ffmpeg"
 DEVICES = """global.film ??= (() => { const { Clutter } = imports.gi; const seat = Clutter.get_default_backend().get_default_seat();
@@ -105,7 +107,7 @@ def parse_scenario(text):
             except ValueError as error:
                 raise Problem(f"line {number}: setting needs JSON after the name ({error})") from None
             continue
-        held += float(value) if verb == "wait" else 0
+        held += float(value.split()[-1]) if verb in ("wait", "hold") else 0
         steps.append((verb, value))
     if not steps:
         raise Problem("the scenario has no steps to film")
@@ -202,8 +204,10 @@ class Desktop:
     def button(self, name, down):
         self.js(f"{DEVICES} pointer.notify_button(now, {BUTTONS[name or 'left']}, {int(down)});")
 
-    def keys(self, values):
+    def keys(self, values, seconds=0):
         for state, order in ((1, values), (0, values[::-1])):
+            if not state and seconds:
+                self.wait(seconds)
             for value in order:
                 self.js(f"{DEVICES} keys.notify_keyval(now, {value}, {state});")
 
@@ -268,7 +272,10 @@ class Desktop:
             self.js(f"{DEVICES} pointer.notify_discrete_scroll(now, Clutter.ScrollDirection.{way.upper()}, Clutter.ScrollSource.WHEEL);")
 
     def key(self, chord):
-        self.keys([KEYS[key] for key in chord.split("+")])
+        self.hold(chord, 0)
+
+    def hold(self, chord, seconds):
+        self.keys([KEYS[key] for key in chord.split("+")], float(seconds))
 
     def type(self, text):
         for letter in text:
@@ -363,7 +370,7 @@ def package(side, sha, run, temp):
     archive = pathlib.Path(os.environ["AGENT_DOWNLOADS"]) / run / BINS / "linux-bins.tar.zst"
     output("tar", "-I", "zstd -d -T0", "-xf", str(archive), "-C", str(bins))
     (bins / "ardia-update-verify").chmod(0o755)
-    engine = output("packages/ardiacore/scripts/fetch-engine.sh", "--arch", "linux-x86_64", cwd=source).splitlines()[-1]
+    engine = output("packages/ardiacore/scripts/fetch-engine.sh", "--arch", "linux-x86_64", "--nearest", "--deepen", cwd=source).splitlines()[-1]
     output("python3", "scripts/linux/package.py", "--cpu", "x64", "--out", engine, "--app-lib", str(bins / "libardia_app_host.so"), "--version", "0.2.99", "--update-verify", str(bins / "ardia-update-verify"), "--destination", str(app / "app.tar.xz"), "--fast", "--allow-host-glibc", cwd=source)
     output("tar", "-xf", str(app / "app.tar.xz"), "-C", str(app))
     return next(app.rglob("bin/ardia"))
