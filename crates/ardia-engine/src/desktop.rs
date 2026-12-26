@@ -1747,6 +1747,7 @@ pub struct DesktopEngine<T: DesktopTransport> {
     transport: Arc<T>,
     tab_containers: host_info::CapabilityCache,
     extension_windows: host_info::CapabilityCache,
+    page_in_front: host_info::CapabilityCache,
     owner: ThreadId,
     _stays_on_its_thread: PhantomData<MutexGuard<'static, ()>>,
 }
@@ -1853,6 +1854,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             transport: Arc::new(transport),
             tab_containers: host_info::CapabilityCache::new(),
             extension_windows: host_info::CapabilityCache::new(),
+            page_in_front: host_info::CapabilityCache::new(),
             owner: std::thread::current().id(),
             _stays_on_its_thread: PhantomData,
         })
@@ -3007,11 +3009,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     let request = state.request_visibility(tab, true).expect("checked above");
                     (key, native, frame, request)
                 };
+                let tells_front = self.host_takes_page_in_front();
                 if let Some(frame) = frame {
                     let shown = self.sync("tab.show", show_args(&key, Some(frame)), native)?;
                     acknowledged("tab.show", &shown)?;
                 }
                 self.shared.note_shown(tab, request, true);
+                if tells_front && let Err(problem) = self.note_page_in_front(window, &key) {
+                    log::debug!("{window} didn't note its page in front: {problem}");
+                }
                 Ok(())
             }
             WindowCommand::PlaceTab { tab, .. } => {
@@ -4137,6 +4143,70 @@ mod tests {
             .filter(|(verb, _, _)| verb == "window.op")
             .map(|(_, args, native)| (args.clone(), *native))
             .collect()
+    }
+
+    #[test]
+    fn a_host_that_asks_for_it_hears_which_page_is_in_front_after_it_shows() {
+        for asks in [true, false] {
+            let (engine, host, window, profile) = desktop();
+            *host.v2.lock() = true;
+            host.replies
+                .lock()
+                .insert("host.info:".into(), json!({ "pageInFront": asks }));
+            let page = open(&engine, window, profile, true);
+            let peek = open(&engine, window, profile, false);
+            let slot = Rect::new(10.0, 10.0, 400.0, 300.0);
+            for tab in [page, peek] {
+                engine.set_tab_slot(window, tab, Some(slot), &[]).unwrap();
+            }
+            host.calls.lock().clear();
+            for tab in [page, peek, page] {
+                engine
+                    .window_command(window, WindowCommand::ActivateTab { tab })
+                    .unwrap();
+            }
+            let expected: Vec<(Value, u64)> = [page, peek, page]
+                .into_iter()
+                .filter(|_| asks)
+                .map(|tab| {
+                    (
+                        json!({ "op": "pageInFront", "key": key_of(&engine, tab) }),
+                        0x5000,
+                    )
+                })
+                .collect();
+            assert_eq!(window_ops(&host), expected, "asks {asks}");
+            assert_eq!(
+                host.calls
+                    .lock()
+                    .iter()
+                    .filter(|(verb, _, _)| verb == "host.info")
+                    .count(),
+                1,
+                "the host is asked once"
+            );
+
+            engine
+                .attach_app_window(NativeWindowHandle(0x5000 as *mut c_void), Some(slot))
+                .unwrap();
+            let unplaced = open(&engine, window, profile, false);
+            host.calls.lock().clear();
+            engine
+                .window_command(window, WindowCommand::ActivateTab { tab: unplaced })
+                .unwrap();
+            let verbs: Vec<String> = host
+                .calls
+                .lock()
+                .iter()
+                .map(|(verb, _, _)| verb.clone())
+                .collect();
+            let wanted: &[&str] = if asks {
+                &["tab.show", "window.op"]
+            } else {
+                &["tab.show"]
+            };
+            assert_eq!(verbs, wanted, "the page shows before it is in front");
+        }
     }
 
     #[test]

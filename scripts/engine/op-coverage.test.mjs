@@ -12,7 +12,7 @@ const camel = (name) => name[0].toLowerCase() + name.slice(1);
 const snakeToCamel = (name) => name.replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase());
 const sortedUnique = (items) => [...new Set(items)].sort();
 const sameKeys = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const ALLOWED_STATUSES = new Set(["tracked", "macOS-only", "linux-only"]);
+const ALLOWED_STATUSES = new Set(["tracked", "macOS-only", "linux-only", "windows-only"]);
 const ALLOWED_SCHEMA_PLATFORM_STATUSES = new Set(["supported", "tracked", "macOS-only", "linux-only"]);
 const ENVELOPE_KEYS = new Set(["op", "key"]);
 const SERVICES_NOT_WRITTEN_YET = new Map([["ac_tab_resolve_password", 13139]]);
@@ -946,9 +946,15 @@ test("DesktopEngine ops and engine services stay covered on macOS, Linux, and Wi
       (op) =>
         !macHandled.has(op) &&
         !DESKTOP_HOSTS_ONLY_OPS.has(op) &&
-        allowlist.windows?.[op]?.status !== "linux-only",
+        allowlist.windows?.[op]?.status !== "linux-only" &&
+        allowlist.linux?.[op]?.status !== "windows-only",
     )
     .sort();
+  for (const [op, entry] of Object.entries(allowlist.linux)) {
+    if (entry.status !== "windows-only") continue;
+    assert.ok(windows.handled.has(op), `${op} is windows-only but the Windows host doesn't handle it`);
+    assert.ok(!macHandled.has(op), `macOS now handles ${op}; it is not windows-only any more`);
+  }
   assert.deepEqual(
     macMissing,
     [],

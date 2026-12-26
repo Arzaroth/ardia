@@ -517,6 +517,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .map(|_| ())
     }
 
+    pub(super) fn note_page_in_front(&self, window: EngineWindowId, key: &str) -> EngineResult<()> {
+        self.now(
+            "window.op",
+            self.window_target(window, json!({ "op": "pageInFront", "key": key })),
+        )
+        .map(|_| ())
+    }
+
     fn open_by_op(
         &self,
         window: EngineWindowId,

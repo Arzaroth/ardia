@@ -14,6 +14,9 @@ RULE = REPO / 'tools/lint-rules/rules/desktop-host-reimplements-shared-op.yml'
 LAYER = REPO / 'engine/chromium/src/chrome/browser/ardia'
 SERIES = REPO / 'engine/patches/series'
 
+WINDOWS_ONLY_WINDOW_OPS = {
+    'pageInFront': 'only the Windows host keeps every visible page in its own Browser, so only it must hear which is in front',
+}
 LINUX_ONLY_ENGINE_OPS = {
     'askBeforeTerminating': 'Windows has no quit confirmation gate yet (#6646); it is a prompt op',
     'answerTerminate': 'answers the askBeforeTerminating prompt, so it lands with that gate (#6646)',
@@ -116,7 +119,10 @@ class DesktopHostParityTests(unittest.TestCase):
                     self.assertNotIn(banned, source)
 
     def test_hosts_keep_the_same_local_ops_apart_from_documented_gaps(self):
-        self.assertEqual(compared(self.linux_dispatch('Window'), 'op'), compared(self.win_dispatch('Window'), 'op'))
+        linux_window = compared(self.linux_dispatch('Window'), 'op')
+        win_window = compared(self.win_dispatch('Window'), 'op')
+        self.assertEqual(sorted(linux_window - win_window), [])
+        self.assertEqual(sorted(win_window - linux_window), sorted(WINDOWS_ONLY_WINDOW_OPS))
         linux_engine = compared(self.linux_dispatch('Engine'), 'op')
         win_engine = compared(self.win_dispatch('Engine'), 'op')
         self.assertEqual(sorted(win_engine - linux_engine), [])
