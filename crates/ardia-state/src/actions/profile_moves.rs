@@ -232,6 +232,7 @@ impl Tx<'_> {
             self.reorder_window(&window);
         }
         self.restore_splits(&kept_splits, &window);
+        self.reorder_window(&window);
         if let Some(root) = &root {
             if let Some(place) = place {
                 self.place_group(root, place)?;
