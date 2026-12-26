@@ -875,6 +875,7 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
                 MockCall::Service { name, .. } if name == DELETE_PROFILE_DATA
             )));
 
+            run.app.store().hold_saves();
             std::fs::remove_dir_all(&session).unwrap();
             if works_later {
                 run.engine.release_profile(loaded).unwrap();
