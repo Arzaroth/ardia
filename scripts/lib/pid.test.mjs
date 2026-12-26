@@ -316,7 +316,7 @@ test("isAlive counts another user's process, which refuses our signals, as alive
 
 test("await refuses a --pid that isn't a positive process id", () => {
   for (const pid of ["Operation not permitted", "0", "-1", "12x", "", "2147483648", "99999999999", "4294967297"]) {
-    const result = spawnSync(join(repo, "scripts/agent/await"), ["--timeout", "2", "--every", "0.2", "--pid", pid, "--", "false"], { encoding: "utf8", timeout: 10_000 });
+    const result = spawnSync("bash", [join(repo, "scripts/agent/await"), "--timeout", "2", "--every", "0.2", "--pid", pid, "--", "false"], { encoding: "utf8", timeout: 10_000 });
     assert.equal(result.status, 64, `${pid}: ${result.stderr}`);
     assert.match(result.stderr, /--pid needs a positive process id/);
   }
