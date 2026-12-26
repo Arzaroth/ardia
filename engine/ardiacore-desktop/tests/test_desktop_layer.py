@@ -1641,6 +1641,8 @@ struct NullLog {
 
 int64_t now_ms = 0;
 bool trying_to_quit = true;
+bool shutdown_started = false;
+bool exiting_marked = false;
 int exits_ignoring_unload = 0;
 int blocking_downloads = 0;
 bool dialog_waiting = false;
@@ -1693,6 +1695,7 @@ struct DictValue {
 }
 
 namespace browser_shutdown {
+bool HasShutdownStarted() { return shutdown_started; }
 bool IsTryingToQuit() { return trying_to_quit; }
 }
 std::function<void(bool)> closing_all_browsers;
@@ -1714,6 +1717,7 @@ std::unique_ptr<ScopedKeepAlive>& KeepAlive() {
   return keep_alive;
 }
 void Emit(std::string_view, base::DictValue payload) { emitted.push_back(payload.event); }
+void ClearExiting() { exiting_marked = false; }
 
 namespace ardia::desktop {
 struct CommittedQuitWatch {
@@ -1740,6 +1744,8 @@ void Tick(int ticks) {
     QuitStillGoingWatch().Fire();
   }
 }
+
+IS_QUITTING
 
 int main() {
   WatchQuitCancelled();
@@ -1771,6 +1777,31 @@ int main() {
   Tick(1);
   assert(exits_ignoring_unload == 3);
 
+  for (const bool noticed_by_timer : {false, true}) {
+    for (const int times_asked : {1, 2}) {
+      const size_t told = emitted.size();
+      exiting_marked = true;
+      for (int ask = 0; ask < times_asked; ++ask) WatchQuitCancelled();
+      assert(IsQuitting());
+      trying_to_quit = true;
+      Tick(1);
+      assert(exiting_marked && IsQuitting());
+      trying_to_quit = false;
+      noticed_by_timer ? Tick(1) : closing_all_browsers(false);
+      assert(!exiting_marked && !IsQuitting() && emitted.size() == told + 1);
+      exiting_marked = true;
+      closing_all_browsers(false);
+      assert(exiting_marked && emitted.size() == told + 1);
+    }
+  }
+  trying_to_quit = true;
+  assert(IsQuitting());
+  trying_to_quit = false;
+  shutdown_started = true;
+  assert(IsQuitting());
+  shutdown_started = false;
+  trying_to_quit = true;
+
   dialog_waiting = true;
   WatchQuitCancelled();
   Tick(kTicksToBound * 10);
@@ -1785,7 +1816,7 @@ int main() {
   std::printf("windows quit watch passed\\n");
   return 0;
 }
-'''
+'''.replace('IS_QUITTING', re.search(r'^bool IsQuitting\(\) \{\n.*?^\}$', (WIN / 'main.cc').read_text(), re.S | re.M).group())
 
 
 class CommittedQuitStallTests(unittest.TestCase):
@@ -2224,8 +2255,17 @@ constexpr uint64_t kMaxIconBytesArg = 1ULL << 40;
   std::move(done).Run(ErrorDict("unsupported"));
 }
 
-void PrepareHostedProfile([[maybe_unused]] Profile* profile) {
+struct Browser {};
+struct BrowserWindowInterface {
+  enum class CreationStatus { kOk, kErrorShuttingDown };
+};
+auto g_creation_status = BrowserWindowInterface::CreationStatus::kOk;
+BrowserWindowInterface::CreationStatus GetBrowserWindowCreationStatusForProfile(Profile&) { return g_creation_status; }
+
+Browser* PrepareHostedProfile(Profile* profile) {
 """ + prepare + r"""
+  static Browser browser;
+  return &browser;
 }
 
 }
@@ -2240,7 +2280,10 @@ int main() {
     Profile hosted;
     hosted.off_the_record = private_window;
     hosted.prefs.RegisterBool(prefs::kDownloadBubblePartialViewEnabled, true);
-    PrepareHostedProfile(&hosted);
+    g_creation_status = BrowserWindowInterface::CreationStatus::kErrorShuttingDown;
+    assert(!PrepareHostedProfile(&hosted));
+    g_creation_status = BrowserWindowInterface::CreationStatus::kOk;
+    assert(PrepareHostedProfile(&hosted));
     assert(!BoolPref(&hosted, prefs::kDownloadBubblePartialViewEnabled));
   }
 

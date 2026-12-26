@@ -245,11 +245,12 @@ The bullets below that name the React Native app describe what it did, for an up
   nothing is left held if the window closes mid-drag. A loop entered from inside a Chromium task is left alone.
 - A launch while the previous Ardia on the same profile is still closing waits for it to end (up to 45 s) instead of
   handing its command line to a browser that is shutting down, or starting a second browser on the same profile once
-  that one has let go of Chromium's process singleton (which happens before its shutdown is over: the old process
-  then still writes its profile). The quitting browser signals it from `QuitApp` and from its main parts' end
+  that one has let go of Chromium's process singleton (which happens before its shutdown is over: the old process then
+  still writes its profile). The quitting browser signals it from `QuitApp` and from its main parts' end
   (`launch_guard.cc`, named objects under `Local\ArdiaBrowser.<hash of the user data folder>`); a launch while it runs
-  normally isn't held. Without this, Chromium's own singleton took the closing browser for a hung one and killed it
-  (`RESULT_CODE_HUNG`) before it had written its profile. The launch log says how long a start waited.
+  normally isn't held, and a cancelled quit takes the signal back (`QuitWasCancelled`). Without this, Chromium's own
+  singleton took the closing browser for a hung one and killed it (`RESULT_CODE_HUNG`) before it had written its
+  profile. The launch log says how long a start waited.
 - When the app can't start inside the engine (its library doesn't load, it has no `ArdiaAppStart`, or that refuses),
   the engine shows why in a message box (none in a hidden instance), writes it to the launch log as
   `app start failed: <reason>`, and quits from inside the run loop, so the process exits 0. It used to call

@@ -1069,6 +1069,7 @@ void QuitWasCancelled() {
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
   QuitWatch().reset();
+  ClearExiting();
   if (!KeepAlive()) {
     KeepAlive() = std::make_unique<ScopedKeepAlive>(
         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
@@ -1133,6 +1134,11 @@ void QuitApp() {
 void QuitAppWithExitCode(int exit_code) {
   RequestedExitCode() = exit_code;
   QuitApp();
+}
+
+bool IsQuitting() {
+  return QuitPending() || browser_shutdown::IsTryingToQuit() ||
+         browser_shutdown::HasShutdownStarted();
 }
 
 }

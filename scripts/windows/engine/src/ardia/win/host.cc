@@ -63,7 +63,6 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/unload_controller.h"
-#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/common/pref_names.h"
 #include "content/public/browser/browser_context.h"
@@ -958,6 +957,10 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
     return;
   }
   std::string profile_name = Text(args, "profile");
+  if (IsQuitting()) {
+    std::move(reply).Run(Error("Ardia is quitting"));
+    return;
+  }
   std::optional<uint64_t> attach_generation;
   if (auto found = attach_generation_.find(parent);
       found != attach_generation_.end()) {
@@ -980,6 +983,10 @@ void Host::CreateTabInProfile(std::string key,
                               std::optional<uint64_t> attach_generation,
                               Reply reply,
                               Profile* profile) {
+  if (IsQuitting()) {
+    std::move(reply).Run(Error("Ardia is quitting"));
+    return;
+  }
   if (!profile) {
     std::move(reply).Run(Error("the profile did not load"));
     return;
@@ -1393,8 +1400,7 @@ ardia::desktop::DesktopWindowOpHooks Host::WindowOpHooks() {
         return host->extension_views_.contains(key);
       },
       base::Unretained(this));
-  hooks.is_shutting_down = base::BindRepeating(
-      [] { return browser_shutdown::HasShutdownStarted(); });
+  hooks.is_shutting_down = base::BindRepeating(&IsQuitting);
   hooks.profile_directory = ProfileDirectoryMapping();
   return hooks;
 }
@@ -1437,7 +1443,7 @@ void Host::FinishOpenExtensionView(
     HWND parent,
     ValueReply reply,
     Profile* profile) {
-  if (browser_shutdown::HasShutdownStarted()) {
+  if (IsQuitting()) {
     std::move(reply).Run(base::Value(Error("Ardia is quitting")));
     return;
   }

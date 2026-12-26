@@ -137,6 +137,24 @@ class DesktopHostParityTests(unittest.TestCase):
                         page.index('core_.CreateHostedBrowser('))
         self.assertEqual(self.win_host.count('CreateHostedBrowser('), 1)
 
+    def test_every_windows_method_that_opens_a_page_or_loads_a_profile_refuses_first_while_ardia_is_quitting(self):
+        methods = re.findall(r'^[^\s#}].*?\bHost::(\w+)\([^;{}]*\)[^;{}]*\{\n(.*?)^\}\n', self.win_host, re.S | re.M)
+        opening = {name: code for name, code in methods
+                   if re.search(r'\bOpenNewTab\(|DesktopExtensionView::Open\(|WebContents::Create\(', code)}
+        self.assertEqual(sorted(opening), ['CreateTabInProfile', 'FinishOpenExtensionView'])
+        for name, code in opening.items():
+            with self.subTest(method=name):
+                self.assertRegex(code, r'^  if \(IsQuitting\(\)\) \{\n[^{}]*Error\("Ardia is quitting"\)[^{}]*return;\n  \}\n')
+        loading = {name: code for name, code in methods if re.search(r'(?<!::)\bWithProfile\(', code)}
+        self.assertEqual(sorted(loading), ['CreateTab'])
+        for name, code in loading.items():
+            with self.subTest(method=name):
+                self.assertRegex(code.split('WithProfile(')[0],
+                                 r'\n  if \(IsQuitting\(\)\) \{\n[^{}]*Error\("Ardia is quitting"\)[^{}]*return;\n  \}\n')
+        self.assertIn('hooks.is_shutting_down = base::BindRepeating(&IsQuitting);',
+                      body(self.win_host, r'DesktopWindowOpHooks Host::WindowOpHooks\(\)'))
+        self.assertNotIn('CreateBrowserWindow(', self.win_host)
+
     def test_windows_wires_every_hook_linux_wires(self):
         self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', self.linux_dispatch('Engine'))
         linux_engine = assigned_hooks(body(self.linux, r'DesktopEngineOpHooks EngineOpHooks\(\)'))
