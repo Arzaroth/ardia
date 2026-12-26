@@ -46,12 +46,12 @@ test("Windows packaging overlaps dependency-check with make-installer and releas
   const { jobs } = workflow();
   for (const cpu of ["x64", "arm64"]) {
     const { steps } = jobs[`gpui-${cpu}`];
-    const dep = steps.find((step) => step.name === "Verify every DLL dependency");
+    const dep = jobs[cpu === "x64" ? "gpui-x64-build" : "gpui-arm64"].steps.find((step) => step.name === "Verify every DLL dependency");
     const installer = steps.find((step) => step.id === "installer");
     const check = steps.find((step) => step.id === "installer-check");
     const expectedUpload = cpu === "x64" ? "windows-release-${{ env.SLUG }}" : "windows-release-arm64";
     const releaseUpload = steps.find((step) => step.with?.name === expectedUpload);
-    assert.match(dep.if, /env\.FULL != 'true'/);
+    assert.match(dep.if, cpu === "x64" ? /env\.SMOKE == 'true'/ : /env\.FULL != 'true'/);
     assert.match(installer.run, /scripts\/windows\/dependency-check\.ps1/);
     assert.match(installer.run, /scripts\/windows\/make-installer\.ps1/);
     assert.match(check.run, /scripts\/windows\/release-files\.ps1/);

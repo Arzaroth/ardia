@@ -308,6 +308,7 @@ jobs:
       TARGET: x86_64-pc-windows-msvc
       FULL: ${{ needs.identity.outputs.full }}
       PACKAGE_BUILD: ${{ needs.identity.outputs.package_build }}
+      SMOKE: ${{ inputs.version == '' && needs.identity.outputs.full != 'true' && 'true' || 'false' }}
       VERSION: ${{ needs.identity.outputs.version }}
       BUILD: ${{ needs.identity.outputs.build }}
       APP_PROFILE: ${{ inputs.version != '' && 'release' || 'ci-package' }}
@@ -696,6 +697,19 @@ jobs:
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           cache_path: *windows-cargo-paths
+      - name: Record when main saved the Windows app cache
+        id: cache-saved
+        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && inputs.version == '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        shell: bash
+        run: git rev-parse HEAD > "$RUNNER_TEMP/windows-app-cache-saved.txt"
+      - if: steps.cache-saved.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-app-cache-saved
+          path: ${{ runner.temp }}/windows-app-cache-saved.txt
+          overwrite: true
+          retention-days: 1
       - &save-windows-crates
         if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.crates-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -746,84 +760,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-
-  gpui-x64:
-    name: Windows GPUI (x64)
-    needs: [gate, identity, gpui-x64-build]
-    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && needs.gpui-x64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'windows-latest' || 'ubuntu-24.04' }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      SLUG: x64
-      SMOKE: ${{ needs.identity.outputs.full != 'true' && 'true' || 'false' }}
-      FULL: ${{ needs.identity.outputs.full }}
-      PACKAGE_BUILD: ${{ needs.identity.outputs.package_build }}
-      VERSION: ${{ needs.identity.outputs.version }}
-      BUILD: ${{ needs.identity.outputs.build }}
-    steps:
-      - name: Refuse to pass without a build
-        if: env.PACKAGE_BUILD != 'true'
+      - name: Check out packaging and smoke test sources
+        if: env.SMOKE == 'true'
+        timeout-minutes: 5
         shell: bash
-        run: |
-          echo "::error::The change scope didn't say whether to build, so nothing was built."
-          exit 1
-      - &start-defender
-        name: Start Windows Defender exclusions
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
-        shell: bash
-        run: *start-defender-script
-      - name: Configure Git and start the Node 24 probe
-        if: env.PACKAGE_BUILD == 'true'
-        shell: bash
-        run: &windows-tools |
-          cd "$RUNNER_TEMP"
-          rm -f node24.path node24.part
-          cat > node24.sh <<'BASH'
-          set -eo pipefail
-          is_node24() {
-            "$1" -e "process.exit(process.versions.node.split('.')[0] === '24' ? 0 : 1)"
-          }
-          if is_node24 node; then
-            echo > node24.part
-          elif [[ -n ${RUNNER_TOOL_CACHE:-} ]]; then
-            root=$(cygpath -u "$RUNNER_TOOL_CACHE")
-            case "$RUNNER_ARCH" in
-              X64) arch=x64 ;;
-              ARM64) arch=arm64 ;;
-              *) arch=unsupported ;;
-            esac
-            while IFS= read -r exe; do
-              if [[ -f "$exe" ]] && is_node24 "$exe"; then
-                cygpath -w "${exe%/*}" > node24.part
-                break
-              fi
-            done < <(printf '%s\n' "$root"/node/24.*/"$arch"/node.exe | sort -Vr)
-          fi
-          if [[ -f node24.part ]]; then mv node24.part node24.path; fi
-          BASH
-          nohup bash node24.sh >node24.log 2>&1 </dev/null &
-          {
-            echo "GIT_CONFIG_COUNT=6"
-            echo "GIT_CONFIG_KEY_2=core.autocrlf"
-            echo "GIT_CONFIG_VALUE_2=false"
-            echo "GIT_CONFIG_KEY_3=core.fscache"
-            echo "GIT_CONFIG_VALUE_3=true"
-            echo "GIT_CONFIG_KEY_4=core.preloadindex"
-            echo "GIT_CONFIG_VALUE_4=true"
-            echo "GIT_CONFIG_KEY_5=checkout.workers"
-            echo "GIT_CONFIG_VALUE_5=0"
-          } >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        timeout-minutes: 6
-        if: env.PACKAGE_BUILD == 'true'
-        with: &windows-package-checkout
-          persist-credentials: false
-          fetch-depth: 1
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+        env:
+          PACKAGE_SOURCES: &windows-package-sources |
             /version.env
             /.github/actions/tune-runner/
             /.github/actions/ubo/
@@ -843,69 +785,38 @@ jobs:
             /crates/ardia-app/resources/ubo.sh
             /crates/ardia-app/resources/extensions/ublock-lite-settings/
             /scripts/ubo/
-      - uses: ./.github/actions/tune-runner
-        if: env.PACKAGE_BUILD == 'true'
-      - if: env.PACKAGE_BUILD == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: windows-x64-bins
-          path: ${{ runner.temp }}/win-bins
-      - name: Extract Windows x64 binaries
-        if: env.PACKAGE_BUILD == 'true'
-        shell: bash
-        run: &extract-windows-x64 |
-          set -euo pipefail
-          if ! command -v zstd >/dev/null; then
-            choco install -y zstandard --no-progress
-            export PATH="/c/ProgramData/chocolatey/bin:$PATH"
-          fi
-          cd "$RUNNER_TEMP/win-bins"
-          zstd -d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst
+        run: |
+          for attempt in 1 2 3; do
+            if GIT_TERMINAL_PROMPT=0 git -c core.sparseCheckoutCone=false sparse-checkout add --stdin <<< "$PACKAGE_SOURCES"; then exit 0; fi
+            echo "Packaging checkout attempt $attempt failed"
+            rm -f .git/index.lock .git/info/sparse-checkout.lock
+          done
+          echo "::error::Packaging checkout failed"
+          exit 1
       - id: ubo
-        if: env.PACKAGE_BUILD == 'true'
+        if: env.SMOKE == 'true'
         uses: ./.github/actions/ubo
         with:
           out_dir: ${{ runner.temp }}/gpui-ubo
       - id: engine-cache
-        if: env.PACKAGE_BUILD == 'true'
+        if: env.SMOKE == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/engine
           key: engine-win-${{ env.SLUG }}-v1-${{ hashFiles('scripts/windows/engine/prebuilt.json') }}
-      - id: inno-cache
-        if: env.PACKAGE_BUILD == 'true' && env.FULL == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cache/ardia-inno-6.7.4
-          key: inno-setup-6.7.4-v1
-      - name: Select Node 24
-        id: tools
-        if: env.PACKAGE_BUILD == 'true'
-        shell: bash
-        run: &select-node |
-          if [[ -f "$RUNNER_TEMP/node24.path" ]]; then
-            dir=$(<"$RUNNER_TEMP/node24.path")
-            if [[ -n "$dir" ]]; then echo "$dir" >> "$GITHUB_PATH"; fi
-            echo "node24=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        if: env.PACKAGE_BUILD == 'true' && steps.tools.outputs.node24 != 'true'
+        if: env.SMOKE == 'true'
         with:
           node-version: 24
           package-manager-cache: false
-      - &join-defender
-        name: Wait for Windows Defender exclusions
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
-        shell: bash
-        run: *join-defender-script
-      - name: Fetch Windows engine, prepare Inno Setup and run script tests
+      - name: Fetch Windows engine and run script tests
         id: prep
-        if: env.PACKAGE_BUILD == 'true'
+        if: env.SMOKE == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           FETCH_ENGINE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
-        run: |
+        run: &windows-prep |
           $engineDir = Join-Path $env:RUNNER_TEMP "engine"
           $innoDir = Join-Path $env:USERPROFILE ".cache\ardia-inno-6.7.4"
           $engineOk = $false
@@ -998,9 +909,9 @@ jobs:
         id: assemble
         if: ${{ !cancelled() && steps.prep.outputs.engine_ok == 'true' }}
         shell: pwsh
-        run: scripts/windows/assemble-gpui.ps1 -Engine "${{ runner.temp }}/engine" -AppDll "${{ runner.temp }}/win-bins/ardia_app_host.dll" -UboDir "${{ steps.ubo.outputs.ext_dir }}" -UpdateVerify "${{ runner.temp }}/win-bins/ardia-update-verify.exe" -Out "${{ runner.temp }}/ArdiaGPUI" -Shippable -Version $env:VERSION -Build $env:BUILD
+        run: &assemble-windows scripts/windows/assemble-gpui.ps1 -Engine "${{ runner.temp }}/engine" -AppDll "${{ runner.temp }}/win-bins/ardia_app_host.dll" -UboDir "${{ steps.ubo.outputs.ext_dir }}" -UpdateVerify "${{ runner.temp }}/win-bins/ardia-update-verify.exe" -Out "${{ runner.temp }}/ArdiaGPUI" -Shippable -Version $env:VERSION -Build $env:BUILD
       - name: Verify every DLL dependency
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL != 'true' }}
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.SMOKE == 'true' }}
         shell: pwsh
         run: scripts/windows/dependency-check.ps1 -App "${{ runner.temp }}/ArdiaGPUI"
       - name: Smoke test and Peek clicks
@@ -1039,6 +950,187 @@ jobs:
             fi
           done
           exit "$failed"
+      - if: ${{ success() && env.SMOKE == 'true' && steps.prep.outputs.engine_ok == 'true' && steps.engine-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/engine
+          key: engine-win-${{ env.SLUG }}-v1-${{ hashFiles('scripts/windows/engine/prebuilt.json') }}
+      - if: ${{ always() && env.PACKAGE_BUILD == 'true' && env.SMOKE == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: smoke-gpui-windows-${{ env.SLUG }}
+          path: |
+            ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
+            ${{ runner.temp }}/smoke-gpui/features
+            ${{ runner.temp }}/smoke-gpui/stdout.log
+            ${{ runner.temp }}/smoke-gpui/stderr.log
+            ${{ runner.temp }}/smoke-gpui/scratch-data/logs
+            ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - if: ${{ always() && env.PACKAGE_BUILD == 'true' && env.SMOKE == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: peek-clicks-windows-${{ env.SLUG }}
+          path: |
+            ${{ runner.temp }}/peek-clicks/peek-clicks.md
+            ${{ runner.temp }}/peek-clicks/stdout.log
+            ${{ runner.temp }}/peek-clicks/stderr.log
+            ${{ runner.temp }}/peek-clicks/launch.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  gpui-x64:
+    name: Windows GPUI (x64)
+    needs: [gate, identity, gpui-x64-build]
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.identity.outputs.full == 'true' || inputs.version != '') && needs.gpui-x64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'windows-latest' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SLUG: x64
+      FULL: ${{ needs.identity.outputs.full }}
+      PACKAGE_BUILD: ${{ needs.identity.outputs.package_build }}
+      VERSION: ${{ needs.identity.outputs.version }}
+      BUILD: ${{ needs.identity.outputs.build }}
+    steps:
+      - name: Refuse to pass without a build
+        if: env.PACKAGE_BUILD != 'true'
+        shell: bash
+        run: |
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
+      - &start-defender
+        name: Start Windows Defender exclusions
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: bash
+        run: *start-defender-script
+      - name: Configure Git and start the Node 24 probe
+        if: env.PACKAGE_BUILD == 'true'
+        shell: bash
+        run: &windows-tools |
+          cd "$RUNNER_TEMP"
+          rm -f node24.path node24.part
+          cat > node24.sh <<'BASH'
+          set -eo pipefail
+          is_node24() {
+            "$1" -e "process.exit(process.versions.node.split('.')[0] === '24' ? 0 : 1)"
+          }
+          if is_node24 node; then
+            echo > node24.part
+          elif [[ -n ${RUNNER_TOOL_CACHE:-} ]]; then
+            root=$(cygpath -u "$RUNNER_TOOL_CACHE")
+            case "$RUNNER_ARCH" in
+              X64) arch=x64 ;;
+              ARM64) arch=arm64 ;;
+              *) arch=unsupported ;;
+            esac
+            while IFS= read -r exe; do
+              if [[ -f "$exe" ]] && is_node24 "$exe"; then
+                cygpath -w "${exe%/*}" > node24.part
+                break
+              fi
+            done < <(printf '%s\n' "$root"/node/24.*/"$arch"/node.exe | sort -Vr)
+          fi
+          if [[ -f node24.part ]]; then mv node24.part node24.path; fi
+          BASH
+          nohup bash node24.sh >node24.log 2>&1 </dev/null &
+          {
+            echo "GIT_CONFIG_COUNT=6"
+            echo "GIT_CONFIG_KEY_2=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_2=false"
+            echo "GIT_CONFIG_KEY_3=core.fscache"
+            echo "GIT_CONFIG_VALUE_3=true"
+            echo "GIT_CONFIG_KEY_4=core.preloadindex"
+            echo "GIT_CONFIG_VALUE_4=true"
+            echo "GIT_CONFIG_KEY_5=checkout.workers"
+            echo "GIT_CONFIG_VALUE_5=0"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        if: env.PACKAGE_BUILD == 'true'
+        with: &windows-package-checkout
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *windows-package-sources
+      - uses: ./.github/actions/tune-runner
+        if: env.PACKAGE_BUILD == 'true'
+      - if: env.PACKAGE_BUILD == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-x64-bins
+          path: ${{ runner.temp }}/win-bins
+      - name: Extract Windows x64 binaries
+        if: env.PACKAGE_BUILD == 'true'
+        shell: bash
+        run: &extract-windows-x64 |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null; then
+            choco install -y zstandard --no-progress
+            export PATH="/c/ProgramData/chocolatey/bin:$PATH"
+          fi
+          cd "$RUNNER_TEMP/win-bins"
+          zstd -d ardia_app_host.dll.zst ardia_app_host.pdb.zst ardia-update-verify.exe.zst ardia_update_verify.pdb.zst
+      - id: ubo
+        if: env.PACKAGE_BUILD == 'true'
+        uses: ./.github/actions/ubo
+        with:
+          out_dir: ${{ runner.temp }}/gpui-ubo
+      - id: engine-cache
+        if: env.PACKAGE_BUILD == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/engine
+          key: engine-win-${{ env.SLUG }}-v1-${{ hashFiles('scripts/windows/engine/prebuilt.json') }}
+      - id: inno-cache
+        if: env.PACKAGE_BUILD == 'true' && env.FULL == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-inno-6.7.4
+          key: inno-setup-6.7.4-v1
+      - name: Select Node 24
+        id: tools
+        if: env.PACKAGE_BUILD == 'true'
+        shell: bash
+        run: &select-node |
+          if [[ -f "$RUNNER_TEMP/node24.path" ]]; then
+            dir=$(<"$RUNNER_TEMP/node24.path")
+            if [[ -n "$dir" ]]; then echo "$dir" >> "$GITHUB_PATH"; fi
+            echo "node24=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: env.PACKAGE_BUILD == 'true' && steps.tools.outputs.node24 != 'true'
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - &join-defender
+        name: Wait for Windows Defender exclusions
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: bash
+        run: *join-defender-script
+      - name: Fetch Windows engine, prepare Inno Setup and run script tests
+        id: prep
+        if: env.PACKAGE_BUILD == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FETCH_ENGINE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
+        run: *windows-prep
+      - name: Precompile uBlock Origin
+        if: ${{ !cancelled() && steps.prep.outputs.engine_ok == 'true' }}
+        uses: ./.github/actions/ubo-seed
+        with:
+          out_dir: ${{ runner.temp }}/gpui-ubo
+          chrome: ${{ runner.temp }}/engine/chrome.exe
+          save: ${{ steps.ubo.outputs.cache_hit != 'true' }}
+      - name: Assemble the shippable GPUI Windows app
+        id: assemble
+        if: ${{ !cancelled() && steps.prep.outputs.engine_ok == 'true' }}
+        shell: pwsh
+        run: *assemble-windows
       - name: Make the GPUI installer
         id: installer
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL == 'true' }}
@@ -1119,30 +1211,6 @@ jobs:
           path: ${{ runner.temp }}/release
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
-      - if: ${{ always() && env.PACKAGE_BUILD == 'true' && env.SMOKE == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: smoke-gpui-windows-${{ env.SLUG }}
-          path: |
-            ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
-            ${{ runner.temp }}/smoke-gpui/features
-            ${{ runner.temp }}/smoke-gpui/stdout.log
-            ${{ runner.temp }}/smoke-gpui/stderr.log
-            ${{ runner.temp }}/smoke-gpui/scratch-data/logs
-            ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
-          if-no-files-found: ignore
-          retention-days: 14
-      - if: ${{ always() && env.PACKAGE_BUILD == 'true' && env.SMOKE == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: peek-clicks-windows-${{ env.SLUG }}
-          path: |
-            ${{ runner.temp }}/peek-clicks/peek-clicks.md
-            ${{ runner.temp }}/peek-clicks/stdout.log
-            ${{ runner.temp }}/peek-clicks/stderr.log
-            ${{ runner.temp }}/peek-clicks/launch.log
-          if-no-files-found: ignore
           retention-days: 14
 
   gpui-x64-smoke:

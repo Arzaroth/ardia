@@ -181,6 +181,9 @@ request activity, so during a quiet stretch with no PR events the board can stil
 - **Cache prunes.** When GitHub's Actions cache passes 7.5 GB it dispatches `caches.yml`, then waits 30 minutes before
   the next dispatch, since a prune stops just under the same 7.5 GB. Past 8.5 GB it dispatches on every run. The time of the
   last dispatch is `state.cachePruneAt` in `board.json`, so the wait costs no API call.
+- **Windows app cache.** When `main` hasn't saved the x64 app cache for 45 minutes it dispatches `windows.yml` with
+  `build=x64-app` (`.agents/guides/ci-runners.md`). Its last dispatch is `state.windowsAppBuildAt` in `board.json`,
+  and it also reads the workflow's own run history first, in case that write failed.
 - **The PR board.** It writes `board.json` to the `pr-board` branch: each PR updated in the last 3 days, with its
   head, Land gate verdict and reasons, open threads, conflicts, auto-merge and stalled reasons.
   `scripts/agent/land --board` lists what's stuck. Run the workflow with `dry_run` to see what it would do.

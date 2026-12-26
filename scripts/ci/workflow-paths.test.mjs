@@ -3430,7 +3430,7 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
   const { jobs } = YAML.parse(workflow("windows.yml"));
   const smoke = (job) => jobs[job].steps.find((step) => step.name === "Smoke test and Peek clicks");
   const { run } = smoke("gpui-x64-smoke");
-  assert.equal(smoke("gpui-x64").run, run);
+  assert.equal(smoke("gpui-x64-build").run, run);
   const script = repoFile("scripts/windows/smoke-gpui.ps1");
   assert.match(script, /ARDIA_BACKGROUND"\] = "1"[\s\S]*if \(-not \$loadedTab\)[\s\S]*WriteAllText\(\$ReadyFile[\s\S]*& node @featureArgs/);
   for (const [smokeCode, peekCode] of [[0, 0], [0, 42], [17, 0], [17, 42]]) {
@@ -4159,6 +4159,21 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.match(steps[prune].run, /"\$TARGET" "\$APP_PROFILE"/);
     assert.ok(steps[prune].run.includes('du -sh "target/$APP_PROFILE" "target/$TARGET/$APP_PROFILE"'));
   }
+});
+
+test("the shepherd can rebuild main's Windows app cache and reads its age from the marker saved after it", () => {
+  const shepherd = createRequire(import.meta.url)("../../.github/land/shepherd.cjs");
+  const windows = YAML.parse(workflow(shepherd.WINDOWS_WORKFLOW));
+  assert.equal(YAML.parse(workflow("pr-shepherd.yml")).permissions.actions, "write");
+  assert.ok(windows.on.workflow_dispatch.inputs.build.options.includes("x64-app"));
+  const build = windows.jobs["gpui-x64-build"].steps;
+  const save = build.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
+  const record = build.findIndex((step) => step.id === "cache-saved");
+  const upload = build.findIndex((step) => step.with?.name === shepherd.WINDOWS_APP_CACHE_MARKER);
+  assert.ok(save >= 0 && save < record && record < upload, "a run that fails before the cache save never counts as fresh");
+  assert.match(build[record].if, /success\(\) && .*inputs\.version == '' && github\.ref == 'refs\/heads\/main'/, "a release fills another cache");
+  assert.equal(build[upload].if, "steps.cache-saved.outcome == 'success'");
+  assert.equal(build[upload]["continue-on-error"], true, "a lost marker only refreshes the cache sooner");
 });
 
 test("Windows upgrades short-circuit matching rows and still look up reordered or trailing files", () => {
