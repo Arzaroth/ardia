@@ -3736,7 +3736,7 @@
       "guard": "The download is bounded by its declared size and the transport cap. Each candidate must authenticate against the logical scope and file ID before merge.",
       "checks": [
         "crates/sync/src/drive.rs#fn download",
-        "crates/sync/src/vault/mod.rs#fn open_remote_copies"
+        "crates/sync/src/vault/remote_files.rs#fn open_remote_copies"
       ],
       "detected": false
     },
@@ -3758,7 +3758,7 @@
       "guard": "The download is bounded by its listed size and the sealed file cap, and must match that size. Each candidate must authenticate against the logical scope and file ID before merge.",
       "checks": [
         "crates/sync/src/s3.rs#fn download",
-        "crates/sync/src/vault/mod.rs#fn open_remote_copies"
+        "crates/sync/src/vault/remote_files.rs#fn open_remote_copies"
       ],
       "detected": false
     },
