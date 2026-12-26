@@ -56,10 +56,10 @@ test("a re-run resolves draft and labels from one pull request read, and a first
     };
   };
   const cases = [
-    ["false []", { macos: "true", full_ci: "false", land: "true" }, { heavy: "true", force_native: "false" }],
-    ["true []", { macos: "false", full_ci: "false", land: "false" }, { heavy: "false", force_native: "false" }],
-    ['true ["needs review","full-ci"]', { macos: "true", full_ci: "true", land: "false" }, { heavy: "true", force_native: "true" }],
-    ['true ["two words","land"]', { macos: "true", full_ci: "false", land: "true" }, { heavy: "true", force_native: "true" }],
+    ["false []", { macos: "true", full_ci: "false", land: "true", bundle_ok: "false" }, { heavy: "true", force_native: "false" }],
+    ["true []", { macos: "false", full_ci: "false", land: "false", bundle_ok: "false" }, { heavy: "false", force_native: "false" }],
+    ['true ["needs review","full-ci"]', { macos: "true", full_ci: "true", land: "false", bundle_ok: "true" }, { heavy: "true", force_native: "true" }],
+    ['true ["two words","land"]', { macos: "true", full_ci: "false", land: "true", bundle_ok: "true" }, { heavy: "true", force_native: "true" }],
   ];
   for (const [live, gpui, mobile] of cases) {
     for (const [file, job, outputs] of [["gpui.yml", "plan", gpui], ["mobile-core.yml", "changes", mobile]]) {
@@ -460,13 +460,103 @@ test("GPUI planner, Windows lint, macOS and Linux build jobs share their checkou
 
 test("gpui.yml combines the draft policy and independent macOS scopes", () => {
   const text = workflow("gpui.yml");
-  assert.match(text, /^  pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review\]$/m);
-  for (const [name, runner, output] of [["GPUI macOS \\(native\\)", "blacksmith-12vcpu-macos-27", "run_macos"], ["GPUI macOS bundle", "blacksmith-6vcpu-macos-27", "run_macos_bundle"], ["GPUI lint \\(macOS\\)", "blacksmith-6vcpu-macos-27", "run_macos_lint"]]) {
+  assert.match(text, /^  pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review, labeled\]$/m);
+  for (const [name, runner, output, expr] of [
+    ["GPUI macOS \\(native\\)", "blacksmith-12vcpu-macos-27", "run_macos", "steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos == 'true'"],
+    ["GPUI macOS bundle", "blacksmith-6vcpu-macos-27", "run_macos_bundle", "steps.draft.outputs.macos == 'true' && steps.draft.outputs.bundle_ok == 'true' && steps.scope.outputs.run_macos_bundle == 'true'"],
+    ["GPUI lint \\(macOS\\)", "blacksmith-6vcpu-macos-27", "run_macos_lint", "steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos_lint == 'true'"],
+  ]) {
     assert.match(text, new RegExp('name: ' + name + '\\n    needs: plan\\n    if: [^\\n]*outputs\\.' + output + " == 'true' [^\\n]*\\n    runs-on: " + runner));
-    assert.ok(text.includes(output + ": $" + "{{ steps.draft.outputs.macos == 'true' && steps.scope.outputs." + output + " == 'true' }}"));
+    assert.ok(text.includes(`${output}: \${{ ${expr} }}`));
   }
   assert.match(text, /case "\$labels" in \*'"full-ci"'\* \| \*'"land"'\*\) ;; \*\) macos=false ;; esac/);
   assert.match(text, /if \[ "\$draft" != true \]; then\n              land=true\n/, "a ready pull request plans the full scope before it gets the land label");
+  assert.match(text, /bundle_ok=false/);
+  assert.match(text, /case "\$labels" in \*'"full-ci"'\* \| \*'"land"'\*\) bundle_ok=true ;; esac/);
+});
+
+test("the macOS bundle runs on main pushes, release tags and labelled pull requests, and the draft notice says so", (t) => {
+  const { on, jobs } = YAML.parse(workflow("gpui.yml"));
+  assert.deepEqual([on.push.branches, on.push.tags], [["main"], ["v*"]]);
+  const dir = mkdtempSync(join(tmpdir(), "bundle-policy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const draftStep = jobs.plan.steps.find((step) => step.id === "draft");
+  const needBundle = jobs.coverage.steps.find((step) => step.env?.NEED_BUNDLE).env.NEED_BUNDLE;
+  const save = jobs.bundle.steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+  const evaluate = (expression, context) => new Function(...Object.keys(context), `return ${expression.replace(/^\$\{\{|\}\}$/g, "")}`)(...Object.values(context));
+  const plan = (github, { draft = false, labels = [], scoped = "true" } = {}) => {
+    const output = join(dir, "output");
+    writeFileSync(output, "");
+    const run = spawnSync("bash", ["-c", draftStep.run], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: github.event_name, GITHUB_RUN_ATTEMPT: "1", GITHUB_OUTPUT: output, DRAFT: String(draft), LABELS: JSON.stringify(labels) },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const outputs = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("=")));
+    const planned = String(evaluate(jobs.plan.outputs.run_macos_bundle, { steps: { draft: { outputs }, scope: { outputs: { run_macos_bundle: scoped } } } }));
+    const context = { github, cancelled: () => false, needs: { plan: { result: "success", outputs: { run_macos_bundle: planned } } } };
+    return { runs: evaluate(jobs.bundle.if, context), saves: evaluate(save.if, context), needed: String(evaluate(needBundle, context)), notice: run.stdout };
+  };
+  const main = { event_name: "push", ref: "refs/heads/main", ref_type: "branch" };
+  const tag = { event_name: "push", ref: "refs/tags/v1.2.3", ref_type: "tag" };
+  const pull = { event_name: "pull_request", ref: "refs/pull/7/merge", ref_type: "branch" };
+  for (const [name, github, options, expected] of [
+    ["main push", main, {}, true],
+    ["main push outside the bundle's scope", main, { scoped: "false" }, false],
+    ["release tag", tag, {}, true],
+    ["ready pull request", pull, {}, false],
+    ["ready pull request with land", pull, { labels: ["land"] }, true],
+    ["ready pull request with full-ci", pull, { labels: ["full-ci"] }, true],
+    ["draft pull request", pull, { draft: true }, false],
+    ["draft pull request with land", pull, { draft: true, labels: ["land"] }, true],
+  ]) {
+    const { runs, needed } = plan(github, options);
+    assert.equal(runs, expected, name);
+    assert.equal(needed, String(expected), `GPUI crates agrees about the bundle: ${name}`);
+  }
+  assert.deepEqual([main, tag, pull].map((github) => plan(github).saves), [false, true, true], "main's bundle leaves the cache to the macOS job, which warms it once a day");
+  const { notice } = plan(pull, { draft: true });
+  const [native, bundle] = notice.split("The macOS bundle");
+  assert.match(native, /^::notice::GPUI macOS and Windows tests skip a draft pull request\. Marking it ready for review runs them/);
+  assert.doesNotMatch(native, /bundle/);
+  assert.match(bundle, /^ runs only with the land or full-ci label/);
+  assert.equal(plan(pull).notice, "");
+});
+
+test("desktop packaging workflows gate routine Windows builds and PR Linux distro matrices", async () => {
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const winDepth = YAML.parse(workflow("windows.yml")).jobs.identity.steps.find((step) => step.id === "depth").with.script;
+  const runWin = async (labels, planResult) => {
+    const outputs = {};
+    const execFileSync = (cmd) => (cmd === "git" ? "deadbeef" : JSON.stringify(planResult));
+    await new AsyncFunction("require", "context", "core", "process", "github", winDepth)(
+      () => ({ execFileSync }),
+      { eventName: "pull_request", payload: { pull_request: { draft: false, labels: labels.map((name) => ({ name })), head: { sha: "deadbeef" } } } },
+      { setOutput: (key, value) => { outputs[key] = value; }, info: () => {}, warning: () => {} },
+      { env: { GITHUB_RUN_ATTEMPT: "1", BASE: "a".repeat(40) } },
+      {},
+    );
+    return outputs;
+  };
+  assert.equal((await runWin([], { full: false, build: true })).package_build, "false");
+  assert.equal((await runWin(["land"], { full: false, build: true })).package_build, "true");
+  assert.equal((await runWin([], { full: true, build: true })).package_build, "true");
+  const linuxDepth = YAML.parse(workflow("linux.yml")).jobs.identity.steps.find((step) => step.id === "depth").with.script;
+  const runLinux = async (eventName, labels = []) => {
+    const outputs = {};
+    const execFileSync = (cmd, args) => (cmd === "git" && args[0] === "rev-parse" ? "deadbeef" : cmd === "python3" ? JSON.stringify({ full: true, build: true, arm64: false }) : "");
+    await new AsyncFunction("require", "context", "core", "process", "github", linuxDepth)(
+      () => ({ execFileSync }),
+      { eventName, payload: eventName === "pull_request" ? { pull_request: { draft: false, labels: labels.map((name) => ({ name })), head: { sha: "deadbeef" } } } : { before: "a".repeat(40) } },
+      { setOutput: (key, value) => { outputs[key] = value; }, info: () => {}, warning: () => {} },
+      { env: { GITHUB_RUN_ATTEMPT: "1", BASE_SHA: "a".repeat(40) } },
+      {},
+    );
+    return JSON.parse(outputs.install_suites);
+  };
+  assert.deepEqual(await runLinux("pull_request", []), ["deb", "flatpak-ubuntu"]);
+  assert.deepEqual(await runLinux("pull_request", ["full-ci"]), ["deb", "rpm-fedora", "rpm-alma", "rpm-opensuse", "flatpak-ubuntu", "flatpak-fedora"]);
+  assert.deepEqual(await runLinux("push"), ["deb", "rpm-fedora", "rpm-alma", "rpm-opensuse", "flatpak-ubuntu", "flatpak-fedora"]);
 });
 
 test("macOS film tools promote a working prior week without bundling the launchers as binaries", (t) => {
@@ -4282,7 +4372,7 @@ test("every caller of a reusable workflow grants the permissions its jobs ask fo
 
 test("gpui.yml cancels superseded pull requests, finishes in-flight main pushes, and isolates every release tag run", () => {
   assert.deepEqual(YAML.parse(workflow("gpui.yml")).concurrency, {
-    group: "gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}",
+    group: "gpui-${{ github.ref_type == 'tag' && github.run_id || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && github.event.label.name != 'full-ci' && github.run_id) || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}",
     "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
   });
 });
@@ -6572,4 +6662,47 @@ test("linux-update-verify restores core-rs rustup cache read-only and skips rust
     runInstall('exit 1'),
     ["toolchain install", "target add x86_64-unknown-linux-musl"],
   );
+});
+
+test("ignored label events on labeled desktop workflows use isolated concurrency groups and never replace Land results", () => {
+  const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
+  assert.ok(!YAML.parse(workflow("linux.yml")).on.pull_request.types.includes("labeled"));
+  const evalGroup = (file, action, labelName, id) => {
+    const doc = YAML.parse(workflow(file));
+    const github = {
+      ref: "refs/pull/42/merge",
+      ref_type: "branch",
+      event_name: "pull_request",
+      workflow: doc.name,
+      run_id: id,
+      event: { action, label: labelName ? { name: labelName } : undefined, pull_request: { draft: false } },
+    };
+    return String(doc.concurrency.group).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => new Function("github", "inputs", `return ${expr}`)(github, {}));
+  };
+  for (const file of ["gpui.yml", "windows.yml"]) {
+    const active = evalGroup(file, "synchronize", null, 100);
+    const ignored = evalGroup(file, "labeled", "bug", 200);
+    const land = evalGroup(file, "labeled", "land", 300);
+    assert.notEqual(ignored, active, `${file} isolates unrelated labels from active PR concurrency`);
+    assert.equal(land, active, `${file} keeps land label in the active PR concurrency group`);
+    const workflowName = YAML.parse(workflow(file)).name;
+    const verdict = gate.evaluate({
+      labels: ["vouch:trusted", gate.LAND],
+      issue: { state: "linked", numbers: [1] },
+      visual: { state: "unneeded" },
+      uiSurface: { state: "unneeded" },
+      codex: { head: "a", complete: true, review: { commit_sha: "a", status: "completed", has_any_findings: false } },
+      contexts: [
+        { kind: "check", id: 1, suiteId: 1, app: "github-actions", workflow: gate.ANCHOR_WORKFLOW, event: "pull_request", name: "conventions", status: "COMPLETED", conclusion: "SUCCESS" },
+        { kind: "check", id: 101, suiteId: 10, app: "github-actions", workflow: workflowName, event: "pull_request", name: "job", status: "COMPLETED", conclusion: "FAILURE" },
+        { kind: "check", id: 201, suiteId: 20, app: "github-actions", workflow: workflowName, event: "pull_request", name: "gate", status: "COMPLETED", conclusion: "SKIPPED" },
+      ],
+      suites: [
+        { id: 1, app: "github-actions", workflow: gate.ANCHOR_WORKFLOW, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" },
+        { id: 10, app: "github-actions", workflow: workflowName, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "FAILURE" },
+        { id: 20, app: "github-actions", workflow: workflowName, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SKIPPED" },
+      ],
+    });
+    assert.equal(verdict.state, "failure", `${file} preserves failed suite past ignored-label skip`);
+  }
 });

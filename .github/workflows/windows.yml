@@ -2,7 +2,7 @@ name: Windows
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &windows
       - "crates/**"
       - "third_party/gpui/**"
@@ -90,12 +90,12 @@ env:
   GIT_CONFIG_VALUE_1: "30"
 
 concurrency:
-  group: windows-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: windows-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') || github.event_name == 'push') && github.ref || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -122,7 +122,7 @@ jobs:
   identity:
     name: identity${{ github.event.pull_request.draft && ' (draft)' || '' }}
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -205,6 +205,7 @@ jobs:
                 try {
                   if (!base) throw new Error("missing PR base");
                   ({ full, build } = JSON.parse(execFileSync("python3", ["-I", "scripts/ci/gpui-plan.py", "--package", "windows", "--base", base], { encoding: "utf8" })));
+                  if (!full && !fullCi && !land) build = false;
                 } catch (error) {
                   core.warning(`the packaging diff failed, so this runs the full checks: ${error.message}`);
                   full = build = arm64 = true;

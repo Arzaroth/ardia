@@ -2,7 +2,7 @@ name: GPUI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &gpui
       - "crates/**"
       - "third_party/**"
@@ -94,12 +94,12 @@ env:
   GIT_CONFIG_VALUE_1: "30"
 
 concurrency:
-  group: gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: gpui-${{ github.ref_type == 'tag' && github.run_id || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && github.event.label.name != 'full-ci' && github.run_id) || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -126,7 +126,7 @@ jobs:
   plan:
     name: GPUI test scope${{ github.event.pull_request.draft && ' (draft)' || '' }}
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -161,7 +161,7 @@ jobs:
       run_linux_os: ${{ steps.scope.outputs.run_linux_os }}
       run_macos: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos == 'true' }}
       run_macos_lint: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos_lint == 'true' }}
-      run_macos_bundle: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos_bundle == 'true' }}
+      run_macos_bundle: ${{ steps.draft.outputs.macos == 'true' && steps.draft.outputs.bundle_ok == 'true' && steps.scope.outputs.run_macos_bundle == 'true' }}
       macos_all_tests: ${{ steps.scope.outputs.macos_all_tests }}
       run_windows_lint: ${{ steps.scope.outputs.run_windows_lint }}
       run_windows_tests: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_windows_tests == 'true' }}
@@ -195,6 +195,7 @@ jobs:
           macos=true
           full_ci=false
           land=false
+          bundle_ok=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             draft=$DRAFT
             labels=$LABELS
@@ -203,6 +204,7 @@ jobs:
               draft=${pull%% *}
               labels=${pull#* }
             fi
+            bundle_ok=false
             if [ "$draft" != true ]; then
               land=true
             else
@@ -210,14 +212,16 @@ jobs:
             fi
             case "$labels" in *'"full-ci"'*) full_ci=true ;; esac
             case "$labels" in *'"land"'*) land=true ;; esac
+            case "$labels" in *'"full-ci"'* | *'"land"'*) bundle_ok=true ;; esac
           fi
           {
             echo "macos=$macos"
             echo "full_ci=$full_ci"
             echo "land=$land"
+            echo "bundle_ok=$bundle_ok"
           } >> "$GITHUB_OUTPUT"
           if [ "$macos" = false ]; then
-            echo "::notice::GPUI macOS, the bundle, and Windows tests skip a draft pull request. Marking it ready for review runs them; on a draft, add full-ci and re-run."
+            echo "::notice::GPUI macOS and Windows tests skip a draft pull request. Marking it ready for review runs them; on a draft, add land or full-ci. The macOS bundle runs only with the land or full-ci label, on a draft or a ready pull request."
           fi
       - id: green
         name: Find main's last green run
@@ -1242,7 +1246,7 @@ jobs:
   bundle:
     name: GPUI macOS bundle
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_bundle == 'true' && (github.event_name != 'push' || github.ref_type == 'tag') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_bundle == 'true' }}
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 30
     env:
@@ -1354,7 +1358,8 @@ jobs:
       - name: Prune the bundle cache
         if: steps.env.outputs.save == 'true'
         run: python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"
-      - uses: ./.github/actions/rust-cache-save
+      - if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: ./.github/actions/rust-cache-save
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           lock: ${{ steps.env.outputs.lock }}
@@ -1860,7 +1865,7 @@ jobs:
           NEED_LINUX: ${{ needs.plan.outputs.run_linux_portable }}
           NEED_MACOS: ${{ needs.plan.outputs.run_macos }}
           NEED_MACOS_LINT: ${{ needs.plan.outputs.run_macos_lint }}
-          NEED_BUNDLE: ${{ needs.plan.outputs.run_macos_bundle == 'true' && (github.event_name != 'push' || github.ref_type == 'tag') }}
+          NEED_BUNDLE: ${{ needs.plan.outputs.run_macos_bundle }}
           NEED_WINDOWS_LINT: ${{ needs.plan.outputs.run_windows_lint }}
           NEED_WINDOWS: ${{ needs.plan.outputs.windows_tests != 'none' }}
         run: |
