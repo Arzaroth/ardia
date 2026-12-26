@@ -583,6 +583,7 @@ impl AppCoordinator {
             return;
         };
         self.person_pressed_page(&tab);
+        self.select_pressed_half(&window, tab);
         self.page_pressed_in(window);
     }
 

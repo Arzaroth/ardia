@@ -356,7 +356,8 @@ The bullets below that name the React Native app describe what it did, for an up
   shows the new page before hiding the old. Each is placed, scaled and shaped on its own (bounds, corner radius,
   holes); pages do not overlap, because the UI cuts a hole in a page where another surface, such as the Peek card,
   sits over it. Owned windows, they minimize and move with the app window, and a press in any of them is that page's
-  `pagePress`.
+  `pagePress`. In Split View that press also selects the half it lands in, whichever button made it, and leaves the
+  keyboard where the press put it: in the page or in its docked DevTools.
 - The keyboard follows the user between the app's own windows, as the Mac's follows Chromium's tab activation.
   A page never takes the keyboard because it shows. When a window's shown tab changes (a tab switch, a numbered tab,
   closing the tab, a pane focus) or the user opens a Peek, the app asks that tab's (or the Peek's) page to follow, as the
