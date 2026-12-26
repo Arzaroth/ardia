@@ -12,13 +12,14 @@ use ardia_state::saved_layout::{
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
 use ardia_state::splits::{PaneDirection, SplitSide, SplitSlot, SplitView};
 use ardia_state::state::BrowserState;
-use ardia_state::tabs::is_new_tab_url;
+use ardia_state::tabs::{Tab, is_new_tab_url};
 use ardia_state::tidy::{Tidied, TidyScope, can_tidy_pins};
 use ardia_state::windows::WindowKind;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -1780,6 +1781,71 @@ fn a_moved_top_app_merged_with_its_blank_mirror_keeps_its_page_as_home() {
         );
         restores_each_window_unchanged(&ops).unwrap();
     }
+}
+
+#[test]
+fn a_page_that_becomes_the_address_of_its_pin_is_not_lost() {
+    use Op::*;
+    let ops = [
+        NewTab(0, false, None, false),
+        OpenWindow(0, true),
+        SplitPane(19, 0),
+        Duplicate(10),
+        OpenWindow(1, false),
+        NewTab(1, false, None, false),
+        NewTab(77, true, None, false),
+        SplitPane(3, 1),
+        SplitBeside(47, 0),
+        CloseElsewhere(vec![17, 136], false),
+        ReplaceSplitPane(71, 2, 3),
+        PinTabs(vec![174], 1),
+        RemoveEmptySplitPane(47),
+        RemovePane(187),
+        NewTab(15, false, None, false),
+        NewTab(42, false, None, false),
+        PinnedUrl(34, true),
+        Peek(7),
+        NewTab(17, false, None, false),
+        DropIntoSplit(66, 186, 0),
+        SplitBeside(123, 0),
+        DropPinnedRows(vec![199, 181], None),
+        Reopen(Some(8)),
+        RemovePane(158),
+    ];
+    let mut w = World::new();
+    w.open();
+    for op in &ops {
+        if let Some(action) = action(&w.state, op) {
+            let _ = w.try_act(action);
+        }
+    }
+    let before = w.state.clone();
+    let forget = action(&before, &ForgetTabs(vec![85])).expect("a tab to forget");
+    w.act(forget.clone());
+    let left = |t: &&Tab| {
+        let was = before.tabs.get(&t.id);
+        t.pinned_url.as_deref() == Some("https://home1.com/")
+            && was.is_some_and(|was| was.url == "https://home1.com/" && was.url != t.url)
+    };
+    let tab = w.state.tabs.values().map(|t| &**t).find(left);
+    let tab = tab
+        .expect("a tab that left the address of its pin")
+        .id
+        .clone();
+    let lost = lost_for_good(&before, &forget, &w.state, w.now);
+    assert!(lost.is_empty(), "{lost:?}");
+
+    let mut elsewhere = w.state.clone();
+    for t in Arc::make_mut(&mut elsewhere.tabs).values_mut() {
+        if t.pinned_url.as_deref() == Some("https://home1.com/") {
+            Arc::make_mut(t).pinned_url = Some("https://other.com/".into());
+        }
+    }
+    assert_eq!(
+        lost_for_good(&before, &forget, &elsewhere, w.now),
+        [tab],
+        "a page its pin doesn't lead to is still lost"
+    );
 }
 
 #[test]

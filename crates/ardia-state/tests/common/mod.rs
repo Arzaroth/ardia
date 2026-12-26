@@ -341,8 +341,8 @@ fn replaced_pages(
             && !matches!(tab.page.kind, PageKind::Frozen { .. })
     };
     let leads_back = |was: &Tab, now: &Tab| {
-        let home = was.pinned_url.as_ref();
-        !is_blank_address(&now.url) && home.is_some_and(|home| same_address(home, &was.url))
+        let mut homes = was.pinned_url.iter().chain(&now.pinned_url);
+        !is_blank_address(&now.url) && homes.any(|home| same_address(home, &was.url))
     };
     let stayed = before.tabs.values().filter_map(|was| {
         let now = after.tabs.get(was.id.as_str())?;
