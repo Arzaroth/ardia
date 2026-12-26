@@ -2157,16 +2157,16 @@
     },
     "reopenClosedTab": {
       "macos": "shared",
-      "windows": "tracked:#12028",
-      "linux": "tracked:#12028",
+      "windows": "shared",
+      "linux": "shared",
       "iphone": "shared",
       "android": "shared",
       "mobileAction": "ReopenLastClosed"
     },
     "reopenClosedWindow": {
       "macos": "implemented",
-      "windows": "tracked:#12028",
-      "linux": "tracked:#12028",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-windowing-and-splits",
       "android": "desktop-only:desktop-windowing-and-splits"
     },
@@ -2186,8 +2186,8 @@
     },
     "restoreClosed": {
       "macos": "shared",
-      "windows": "tracked:#12028",
-      "linux": "tracked:#12028",
+      "windows": "shared",
+      "linux": "shared",
       "iphone": "shared",
       "android": "shared",
       "mobileAction": "RestoreArchived"

@@ -856,6 +856,7 @@ void RelaunchIntoWebUIProfile() {
 void InstallWinAgentHooks() {
   ardia::InstallCliTabInterceptors();
   ardia::InstallCliVisibleTabs();
+  ardia::desktop::SkipAutomationTabsInTabRestore();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   static auto* previous_prompt = g_ardia_create_permission_prompt;
