@@ -340,6 +340,10 @@ pub fn swallows_paused_video_click(class_name: &str) -> bool {
     class_name == "VKCImageSubjectHighlightView"
 }
 
+pub fn asks_whether_a_text_panel_shows(action: &str) -> bool {
+    matches!(action, "showGuessPanel:" | "orderFrontSubstitutionsPanel:")
+}
+
 pub fn is_fullscreen_window_class(class_name: &str) -> bool {
     class_name.contains("FullScreenWindow")
 }

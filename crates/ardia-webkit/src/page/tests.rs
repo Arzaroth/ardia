@@ -38,6 +38,21 @@ fn a_new_default_drops_only_the_site_zooms_that_match_it() {
 }
 
 #[test]
+fn only_the_two_text_panel_items_ask_whether_a_panel_shows() {
+    for action in ["showGuessPanel:", "orderFrontSubstitutionsPanel:"] {
+        assert!(asks_whether_a_text_panel_shows(action), "{action}");
+    }
+    for action in [
+        "checkSpelling:",
+        "toggleContinuousSpellChecking:",
+        "copy:",
+        "",
+    ] {
+        assert!(!asks_whether_a_text_panel_shows(action), "{action}");
+    }
+}
+
+#[test]
 fn paused_video_click_filter_matches_only_subject_highlight_overlay() {
     assert!(swallows_paused_video_click("VKCImageSubjectHighlightView"));
     assert!(!swallows_paused_video_click("VKCImageAnalysisOverlayView"));

@@ -20,7 +20,7 @@ mod macos {
     use ardia_state::TabId;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObjectProtocol};
-    use objc2::{ClassType, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
+    use objc2::{ClassType, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
     use objc2_app_kit::NSView;
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use objc2_web_kit::{
@@ -1506,6 +1506,86 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         HELD_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
+    fn spelling_panel_built() -> bool {
+        let Some(panel) = AnyClass::get(c"NSSpellingPanel") else {
+            return false;
+        };
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let windows: Retained<AnyObject> = msg_send![&*app, windows];
+            let count: usize = msg_send![&*windows, count];
+            (0..count).any(|index| {
+                let window: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: index];
+                msg_send![&*window, isKindOfClass: panel]
+            })
+        }
+    }
+
+    fn text_panel_items(tab: &TabId) -> Vec<(bool, String)> {
+        let Some(view) = page::view(tab) else {
+            return Vec::new();
+        };
+        [sel!(showGuessPanel:), sel!(orderFrontSubstitutionsPanel:)]
+            .into_iter()
+            .map(|action| unsafe {
+                let web = &*view.0.cast::<AnyObject>();
+                let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+                let _: () = msg_send![&*item, setTitle: &*NSString::from_str("Ardia's title")];
+                let _: () = msg_send![&*item, setAction: action];
+                let enabled: bool = msg_send![web, validateUserInterfaceItem: &*item];
+                let title: Retained<NSString> = msg_send![&*item, title];
+                (enabled, title.to_string())
+            })
+            .collect()
+    }
+
+    fn the_spelling_panel_is_built_only_when_opened(run: &mut Run, base: &str) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-spelling-panel");
+        let opened = page::open(spec(&tab, format!("{base}/theme"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let loaded = wait(20, || {
+            any(
+                &seen,
+                |event| matches!(event, WebKitEvent::Navigation(nav) if !nav.loading),
+            )
+        });
+        let both =
+            |enabled: bool, titles: [&str; 2]| titles.map(|title| (enabled, title.to_owned()));
+        let kept = ["Ardia's title"; 2];
+        let unbuilt = !spelling_panel_built();
+        let outside = text_panel_items(&tab) == both(false, kept);
+        let _ = evaluated_on(
+            &tab,
+            "const field = document.createElement('textarea'); document.body.append(field); field.focus(); post('result', '1')",
+        );
+        let inside = wait(5, || text_panel_items(&tab) == both(true, kept));
+        run.check(
+            "asking for the spelling items keeps their names, follows the field and builds no panel",
+            opened && window.is_some() && loaded && unbuilt && outside && inside
+                && !spelling_panel_built(),
+        );
+        unsafe {
+            let checker: Retained<AnyObject> =
+                msg_send![class!(NSSpellChecker), sharedSpellChecker];
+            let _: Option<Retained<AnyObject>> = msg_send![&*checker, spellingPanel];
+        }
+        let shown = ["Show Spelling and Grammar", "Show Substitutions"];
+        run.check(
+            "once the panel exists, WebKit names the spelling items again",
+            spelling_panel_built() && wait(5, || text_panel_items(&tab) == both(true, shown)),
+        );
+        unsafe {
+            if let Some(view) = page::view(&tab) {
+                let _: () = msg_send![view.0.cast::<AnyObject>(), removeFromSuperview];
+            }
+            if let Some(window) = window {
+                let _: () = msg_send![&*window, close];
+            }
+        }
+        page::close(&tab);
+    }
+
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-theme-removals");
@@ -2301,6 +2381,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     ];
 
     const LAST_GROUPS: &[Group] = groups![
+        the_spelling_panel_is_built_only_when_opened(base),
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(base, server),
