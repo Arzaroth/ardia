@@ -209,7 +209,7 @@ fn a_setting_beside_a_bulk_change_over_the_read_cap_survives_quit_and_relaunch()
 
 #[test]
 fn a_setting_whose_own_step_is_refused_is_never_shown_as_applied() {
-    let _started = ardia_telemetry::test_client::start_shared(true);
+    let _started = ardia_telemetry::test_client::start_isolated(true);
     refused_counted();
     let (data, _folder, fs, on) = set_up(SMALL_CAP);
     fs.lower_to(64);
@@ -234,7 +234,7 @@ fn a_setting_whose_own_step_is_refused_is_never_shown_as_applied() {
 
 #[test]
 fn a_setting_that_crashes_while_it_is_saved_never_holds_up_the_next_one_or_a_quit() {
-    let _started = ardia_telemetry::test_client::start_shared(true);
+    let _started = ardia_telemetry::test_client::start_isolated(true);
     refused_counted();
     let (data, _folder, fs, on) = set_up(SMALL_CAP);
     let synced = |engine: &SyncEngine, kind: &str| engine.doc.lock().types.get(kind).copied();
@@ -256,6 +256,33 @@ fn a_setting_that_crashes_while_it_is_saved_never_holds_up_the_next_one_or_a_qui
     drop(on);
     let relaunched = engine(data.path(), fs);
     assert_eq!(synced(&relaunched, "bookmarks"), Some(false));
+}
+
+fn queue_a_setting_that_queues_a_refused_one(on: &Arc<SyncEngine>) {
+    let me = Arc::clone(on);
+    on.queue_setting_edit(
+        |_| {},
+        move |_, _| {
+            me.queue_setting_edit(|_| {}, |_, _| false, None);
+            true
+        },
+        None,
+    );
+    assert!(on.setting_edits_saved());
+}
+
+#[test]
+fn a_setting_queued_while_another_is_saved_is_counted_where_the_first_one_is() {
+    let _started = ardia_telemetry::test_client::start_isolated(true);
+    refused_counted();
+    let (_data, _folder, _fs, on) = set_up(SMALL_CAP);
+    queue_a_setting_that_queues_a_refused_one(&on);
+    assert_eq!(refused_counted(), 1);
+    {
+        let _nothing = ardia_telemetry::counts::counting_nothing();
+        queue_a_setting_that_queues_a_refused_one(&on);
+    }
+    assert_eq!(refused_counted(), 0);
 }
 
 #[test]

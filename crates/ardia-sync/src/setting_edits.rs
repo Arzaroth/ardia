@@ -103,12 +103,11 @@ impl SyncEngine {
             return Err(std::io::Error::other("no thread"));
         }
         let me = self.clone();
-        std::thread::Builder::new()
-            .name("ardia-sync-settings".into())
-            .spawn(ardia_platform::scheduling::background(move || {
-                me.drain_setting_edits()
-            }))
-            .map(|_| ())
+        ardia_telemetry::counted::utility_under(
+            "ardia-sync-settings",
+            ardia_telemetry::counts::consent_in_scope(),
+            move || me.drain_setting_edits(),
+        )
     }
 
     fn drain_setting_edits(&self) {
