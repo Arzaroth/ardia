@@ -30,6 +30,7 @@ pub fn drop_keys<K: AsRef<str>, V>(map: &mut IndexMap<String, V>, keys: &[K]) ->
 
 impl ScopeState {
     pub fn drop_records<K: AsRef<str>>(&mut self, keys: &[K]) {
+        self.keep_dropped(keys);
         drop_keys(&mut self.skipped_oversized, keys);
         let dropped = drop_keys(&mut self.records, keys);
         if let Some((records, _)) = &mut self.runtime.touched {

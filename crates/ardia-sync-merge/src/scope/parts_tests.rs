@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::format_hlc;
 
-const NOW: Millis = 1_790_000_000_000;
+pub(in crate::scope) const NOW: Millis = 1_790_000_000_000;
 const ROOM: u64 = 100;
 
 fn now() -> Millis {
@@ -33,14 +33,27 @@ fn log(device: &str, seq: u64, key: &str, value: Value, second: i64) -> SyncFile
     })
 }
 
+fn with(file: SyncFile, key: &str, value: Value) -> SyncFile {
+    let SyncFile::Log(mut log) = file else {
+        unreachable!()
+    };
+    log.ops.push(Op {
+        k: key.into(),
+        h: log.ops[0].h.clone(),
+        v: value,
+    });
+    SyncFile::Log(log)
+}
+
 fn snapshot(device: &str, vv: &[(&str, u64)], of: &[(&SyncFile, &str)]) -> SyncFile {
     let records = of.iter().map(|(file, key)| {
         let SyncFile::Log(log) = file else {
             unreachable!()
         };
+        let op = log.ops.iter().find(|op| op.k == *key).unwrap();
         let record = SyncRecord {
-            h: log.ops[0].h.clone(),
-            v: log.ops[0].v.clone(),
+            h: op.h.clone(),
+            v: op.v.clone(),
             o: (log.device.clone(), log.seq),
         };
         ((*key).to_owned(), record)
@@ -56,17 +69,25 @@ fn snapshot(device: &str, vv: &[(&str, u64)], of: &[(&SyncFile, &str)]) -> SyncF
     })
 }
 
-fn files() -> Vec<(String, String)> {
+pub(in crate::scope) fn files() -> Vec<(String, String)> {
     let older = log("C", 1, "kv:gone", json!("older"), 1);
     let set = log("A", 1, "kv:gone", json!("set, then deleted"), 2);
-    let first = log("A", 2, "kv:one", json!("first"), 3);
-    let removed = log("A", 3, "kv:two", Value::Null, 4);
-    let newer = log("B", 1, "kv:one", json!("again"), 5);
+    let first = with(
+        log("A", 2, "kv:one", json!("first"), 3),
+        "kv:gone",
+        Value::Null,
+    );
+    let newer = with(
+        log("B", 1, "kv:one", json!("again"), 5),
+        "kv:two",
+        json!("on"),
+    );
+    let removed = log("A", 3, "kv:two", Value::Null, 6);
     let early = snapshot("A", &[("A", 1)], &[(&set, "kv:gone")]);
     let late = snapshot(
         "B",
-        &[("A", 3), ("B", 1)],
-        &[(&newer, "kv:one"), (&removed, "kv:two")],
+        &[("A", 2), ("B", 1)],
+        &[(&newer, "kv:one"), (&newer, "kv:two")],
     );
     [newer, late, set, older, early, removed, first]
         .iter()
@@ -88,19 +109,29 @@ enum Trouble {
     OneMissing,
 }
 
-struct Shelf {
+pub(in crate::scope) struct Shelf {
     files: Vec<(String, String)>,
     sizes: Option<HashMap<String, u64>>,
     trouble: Cell<Option<(usize, Trouble)>>,
+    pub(in crate::scope) away: RefCell<HashSet<String>>,
+    pub(in crate::scope) gone: RefCell<HashSet<String>>,
+    pub(in crate::scope) leaves: Cell<Option<String>>,
+    pub(in crate::scope) never_twice: Cell<bool>,
+    pub(in crate::scope) fails: Cell<bool>,
     reads: RefCell<Vec<Vec<String>>>,
 }
 
 impl Shelf {
-    fn whole(files: &[(String, String)]) -> Shelf {
+    pub(in crate::scope) fn whole(files: &[(String, String)]) -> Shelf {
         Shelf {
             files: files.to_vec(),
             sizes: None,
             trouble: Cell::new(None),
+            away: RefCell::default(),
+            gone: RefCell::default(),
+            leaves: Cell::new(None),
+            never_twice: Cell::new(false),
+            fails: Cell::new(false),
             reads: RefCell::default(),
         }
     }
@@ -123,10 +154,18 @@ impl Transport for Shelf {
     }
 
     fn read(&self, _: &str, known: &[String]) -> Result<Listing, TransportError> {
-        let new = self.files.iter().filter(|(id, _)| !known.contains(id));
+        if self.fails.get() {
+            return Err(TransportError::Failed("away".into()));
+        }
+        let gone = self.gone.borrow();
+        let listed = self.files.iter().filter(|(id, _)| !gone.contains(id));
+        let new = listed.clone().filter(|(id, _)| !known.contains(id));
+        let away = self.away.borrow();
+        let (away, here): (Vec<_>, Vec<_>) = new.cloned().partition(|(id, _)| away.contains(id));
         Ok(Listing {
-            files: new.cloned().collect(),
-            present: self.files.iter().map(|(id, _)| id.clone()).collect(),
+            files: here,
+            pending: away.into_iter().map(|(id, _)| id).collect(),
+            present: listed.map(|(id, _)| id.clone()).collect(),
             ..Listing::default()
         })
     }
@@ -161,6 +200,10 @@ impl Transport for Shelf {
     }
 
     fn read_files(&self, _: &str, ids: &[String]) -> Result<Vec<(String, String)>, TransportError> {
+        self.away.borrow_mut().extend(self.leaves.take());
+        if self.never_twice.get() {
+            return Ok(Vec::new());
+        }
         let nth = self.reads.borrow().len();
         self.reads.borrow_mut().push(ids.to_vec());
         let trouble = self.trouble.get().filter(|(at, _)| *at == nth);
@@ -170,20 +213,23 @@ impl Transport for Shelf {
             Some((_, Trouble::OneMissing)) => ids.get(ids.len() / 2),
             None => None,
         };
-        let wanted = ids.iter().filter(|id| Some(*id) != missing);
+        let away = self.away.borrow();
+        let wanted = ids
+            .iter()
+            .filter(|id| Some(*id) != missing && !away.contains(*id));
         let find = |id: &String| self.files.iter().find(|(name, _)| name == id).cloned();
         Ok(wanted.filter_map(find).collect())
     }
 }
 
 #[derive(Clone)]
-struct Device {
-    state: ScopeState,
+pub(in crate::scope) struct Device {
+    pub(in crate::scope) state: ScopeState,
     clock: Hlc,
 }
 
 impl Device {
-    fn new() -> Device {
+    pub(in crate::scope) fn new() -> Device {
         Device {
             state: ScopeState::default(),
             clock: Clock::with_now("ME", None, now).last(),
@@ -207,14 +253,14 @@ impl Device {
     }
 }
 
-fn order_of(device: &Device, files: &[(String, String)]) -> Vec<String> {
+pub(in crate::scope) fn order_of(device: &Device, files: &[(String, String)]) -> Vec<String> {
     let sizes = files.iter().map(|(id, _)| (id.clone(), ROOM)).collect();
     let shelf = Shelf::in_parts(files, sizes);
     device.clone().pulls(&shelf).unwrap();
     shelf.reads.take().into_iter().flatten().collect()
 }
 
-fn splits(order: &[String]) -> Vec<Vec<Vec<String>>> {
+pub(in crate::scope) fn splits(order: &[String]) -> Vec<Vec<Vec<String>>> {
     let cuts = order.len().saturating_sub(1);
     (0..1_u32 << cuts)
         .map(|code| {
@@ -230,7 +276,7 @@ fn splits(order: &[String]) -> Vec<Vec<Vec<String>>> {
         .collect()
 }
 
-fn split_into(files: &[(String, String)], parts: &[Vec<String>]) -> Shelf {
+pub(in crate::scope) fn split_into(files: &[(String, String)], parts: &[Vec<String>]) -> Shelf {
     let mut sizes = HashMap::new();
     for part in parts {
         for (n, id) in part.iter().enumerate() {
@@ -312,44 +358,52 @@ fn the_order_of_these_files_matters() {
 }
 
 #[test]
-fn a_file_that_cannot_be_read_ends_the_round_and_loses_nothing() {
+fn an_interrupted_round_leaves_no_trace_and_the_next_one_merges_everything() {
     let files = files();
-    let mut whole = Device::new();
-    let changed = whole.pulls(&Shelf::whole(&files)).unwrap();
-    let order = order_of(&Device::new(), &files);
-    for parts in splits(&order) {
-        for at in 0..parts.len() {
-            for trouble in [Trouble::Fails, Trouble::NothingRead, Trouble::OneMissing] {
-                let case = format!("{trouble:?} at {at} of {parts:?}");
-                let shelf = split_into(&files, &parts);
-                shelf.trouble.set(Some((at, trouble)));
-                let mut device = Device::new();
-                let all = files.iter().map(|(id, _)| (id.clone(), NOW - 1));
-                device.state.damaged = all.collect();
-                let problem = device.pulls(&shelf).unwrap_err();
-                let cancelled = problem == TransportError::Cancelled;
-                assert_eq!(cancelled, trouble != Trouble::Fails, "{case}");
-                let mut told = std::mem::take(&mut device.state.unapplied);
-                assert_eq!(shelf.reads.take().len(), at + 1, "{case}");
-                let before: usize = parts[..at].iter().map(Vec::len).sum();
-                let of_this_part = match trouble {
-                    Trouble::OneMissing => parts[at].len() / 2,
-                    _ => 0,
-                };
-                let merged = &device.state.files;
-                assert_eq!(merged.len(), before + of_this_part, "{case}");
-                let damaged = &device.state.damaged;
-                assert!(merged.keys().all(|id| !damaged.contains_key(id)), "{case}");
-                shelf.trouble.set(None);
-                told.extend(device.pulls(&shelf).unwrap());
-                device.assert_same(&whole, &case);
-                assert!(changed.iter().all(|key| told.contains(key)), "{case}");
+    let mut tried = 0;
+    for (mut device, new) in devices_that_know_some(&files) {
+        if new.is_empty() {
+            continue;
+        }
+        for key in ["kv:one", "kv:two", "kv:gone"] {
+            let skipped = &mut device.state.skipped_oversized;
+            skipped.insert(key.to_owned(), "an older stamp".to_owned());
+        }
+        let mut whole = device.clone();
+        let changed = whole.pulls(&Shelf::whole(&files)).unwrap();
+        for parts in splits(&order_of(&device, &files)) {
+            for at in 0..parts.len() {
+                for trouble in [Trouble::Fails, Trouble::NothingRead, Trouble::OneMissing] {
+                    let case = format!("{trouble:?} at {at} of {parts:?}");
+                    let shelf = split_into(&files, &parts);
+                    shelf.trouble.set(Some((at, trouble)));
+                    let mut device = device.clone();
+                    let all = files.iter().map(|(id, _)| (id.clone(), NOW - 1));
+                    device.state.damaged = all.collect();
+                    let before = device.clone();
+                    let problem = device.pulls(&shelf).unwrap_err();
+                    let cancelled = problem == TransportError::Cancelled;
+                    assert_eq!(cancelled, trouble != Trouble::Fails, "{case}");
+                    assert_eq!(shelf.reads.take().len(), at + 1, "{case}");
+                    device.assert_same(&before, &case);
+                    assert!(device.state.unapplied.is_empty(), "{case}");
+                    assert!(device.state.waits_for_lost_files(), "{case}");
+
+                    shelf.trouble.set(None);
+                    device.state.damaged.clear();
+                    assert_eq!(device.pulls(&shelf).unwrap(), changed, "{case}");
+                    device.assert_same(&whole, &case);
+                    assert_eq!(device.clock, whole.clock, "{case}");
+                    assert!(!device.state.waits_for_lost_files(), "{case}");
+                    tried += 1;
+                }
             }
         }
     }
+    assert!(tried > 5_000, "{tried}");
 }
 
-type Apply = (IndexMap<String, Value>, Vec<String>);
+pub(in crate::scope) type Apply = (IndexMap<String, Value>, Vec<String>);
 type Applied = Rc<RefCell<Vec<Apply>>>;
 
 struct Applying(Applied);
@@ -376,6 +430,14 @@ impl Adapter for Applying {
 }
 
 fn round(device: &mut Device, shelf: &Shelf) -> (bool, Vec<Apply>) {
+    round_at(device, shelf, NOW)
+}
+
+pub(in crate::scope) fn round_at(
+    device: &mut Device,
+    shelf: &Shelf,
+    at: Millis,
+) -> (bool, Vec<Apply>) {
     let applied = Applied::default();
     let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Applying(applied.clone()))];
     let mut clock = Clock::with_now("ME", Some(&device.clock), now);
@@ -386,7 +448,7 @@ fn round(device: &mut Device, shelf: &Shelf) -> (bool, Vec<Apply>) {
         adapters: &mut adapters,
         clock: &mut clock,
         device: "ME",
-        now: &now,
+        now: &|| at,
         options: ScopeOptions::default(),
     });
     device.clock = clock.last();
@@ -422,8 +484,7 @@ fn nothing_is_applied_before_every_part_is_merged() {
                 let [(visible, keys)] = applied.as_slice() else {
                     panic!("{case}: {applied:?}")
                 };
-                assert_eq!(visible, wanted, "{case}");
-                assert!(wanted_keys.iter().all(|key| keys.contains(key)), "{case}");
+                assert_eq!((visible, keys), (wanted, wanted_keys), "{case}");
             }
         }
     }
@@ -431,7 +492,10 @@ fn nothing_is_applied_before_every_part_is_merged() {
 
 #[test]
 fn parts_stay_within_their_size_and_a_bigger_file_goes_alone() {
-    let place = Place::Log;
+    let place = Place::Log {
+        device: "A".into(),
+        seq: 1,
+    };
     for code in 0..6_usize.pow(5) {
         let sizes: Vec<u64> = (0..5)
             .map(|n| [1, 2, 40, 60, 100, 250][code / 6_usize.pow(n) % 6])

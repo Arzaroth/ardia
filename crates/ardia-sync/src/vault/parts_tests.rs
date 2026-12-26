@@ -102,7 +102,7 @@ impl Ubiquity for TakesTheChainAway {
 
 #[cfg(unix)]
 #[test]
-fn nothing_is_merged_from_a_chain_that_vanishes_during_the_second_read() {
+fn nothing_stays_merged_from_a_chain_that_vanishes_during_the_second_read() {
     const FILES: usize = 20;
     let synced = Synced::new();
     for seq in 1..=FILES as u64 {
@@ -111,7 +111,7 @@ fn nothing_is_merged_from_a_chain_that_vanishes_during_the_second_read() {
     let cloud = Arc::new(TakesTheChainAway {
         chain: synced.vault().chain_path(),
         asked: Default::default(),
-        at: FILES,
+        at: 2 * FILES - 1,
     });
     let vault = Vault::new(synced.dir.path(), synced.keys.clone(), cloud.clone());
     let vault = vault.with_part_bytes(1);
@@ -123,9 +123,9 @@ fn nothing_is_merged_from_a_chain_that_vanishes_during_the_second_read() {
     assert_eq!(pulled, Err(TransportError::ChainMissing));
     assert_eq!(
         cloud.asked.load(std::sync::atomic::Ordering::SeqCst),
-        FILES + 1
+        2 * FILES
     );
-    assert!(state.records.is_empty() && state.files.is_empty());
+    assert!(state.records.is_empty() && state.files.is_empty() && state.vv.is_empty());
 }
 
 #[test]
@@ -143,4 +143,38 @@ fn only_more_than_one_part_is_looked_through_first() {
     }
     let whole = synced.vault().with_part_bytes(1).read(SCOPE, &[]).unwrap();
     assert_eq!(whole.files.len(), 20, "recovery still sees every file");
+}
+
+struct TakesFilesBack(std::sync::atomic::AtomicUsize);
+
+impl Ubiquity for TakesFilesBack {
+    fn downloading(&self, _: &Path) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 20
+    }
+    fn start_download(&self, _: &Path) {}
+}
+
+#[test]
+fn no_profile_is_paired_while_files_the_cloud_took_back_are_missing() {
+    let synced = Synced::new();
+    for seq in 1..=20 {
+        synced.add(seq);
+    }
+    let cloud = Arc::new(TakesFilesBack(Default::default()));
+    let vault = Vault::new(synced.dir.path(), synced.keys.clone(), cloud);
+    let folder = SyncFolder::new(
+        vault.with_part_bytes(PART),
+        &FolderPatience::new(Arc::default()),
+    );
+    let mut state = ScopeState::default();
+    let mut clock = Clock::with_now("ME", None, now);
+    let options = ScopeOptions::default();
+    let doc = ardia_state::sync::SyncDoc::default();
+    let ready = |state: &ScopeState| crate::links::ready_to_pair(&doc, state, NOW);
+    assert!(ready(&state));
+    let mut pulls = |state: &mut ScopeState| pull(state, &folder, SCOPE, &mut clock, NOW, &options);
+    assert_eq!(pulls(&mut state), Err(TransportError::Cancelled));
+    assert!(!ready(&state) && state.records.is_empty());
+    assert!(pulls(&mut state).unwrap().is_empty());
+    assert!(!ready(&state) && state.pending == 20);
 }

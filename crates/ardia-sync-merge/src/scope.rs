@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 mod apply_records;
 mod drops;
 mod extraction;
+mod interrupted;
 mod parts;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
@@ -138,6 +139,9 @@ pub struct ScopeRuntime {
     rebases_finished: u64,
     stamps_refused: u64,
     retry_at: HashMap<String, Millis>,
+    replaced: Option<interrupted::Replaced>,
+    lost: HashMap<String, interrupted::Lost>,
+    interruptions: u32,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -267,7 +271,8 @@ impl ScopeState {
         {
             self.skipped_oversized.shift_remove(key);
         }
-        self.records.insert(key.to_owned(), record);
+        let old = self.records.insert(key.to_owned(), record);
+        self.runtime.keep_replaced(key, old);
         if let Some((records, _)) = &mut self.runtime.touched {
             records.insert(key.to_owned());
         }
@@ -275,10 +280,12 @@ impl ScopeState {
 
     pub fn drop_record(&mut self, key: &str) {
         self.skipped_oversized.shift_remove(key);
-        if self.records.shift_remove(key).is_some()
-            && let Some((records, _)) = &mut self.runtime.touched
-        {
-            records.insert(key.to_owned());
+        let old = self.records.shift_remove(key);
+        if old.is_some() {
+            self.runtime.keep_replaced(key, old);
+            if let Some((records, _)) = &mut self.runtime.touched {
+                records.insert(key.to_owned());
+            }
         }
     }
 
@@ -1527,7 +1534,6 @@ fn ingest(
             },
         ),
     };
-    state.damaged.shift_remove(id);
     if let Some(at) = retry {
         state.files.shift_remove(id);
         state.runtime.retry_at.insert(id.to_owned(), at);
@@ -1549,26 +1555,15 @@ pub fn pull(
         f.k != FileKind::Bad || bounded && (0..300_000).contains(&now.saturating_sub(f.at))
     };
     state.runtime.retry_at.retain(|_, at| now < *at);
-    let overview = if state.runtime.retry_at.is_empty() && state.files.values().all(known) {
-        transport.overview_known(scope, &state.files)?
-    } else {
-        let ids: Vec<String> = state
-            .files
-            .iter()
-            .filter(|(_, f)| known(f))
-            .map(|(id, _)| id)
-            .chain(state.runtime.retry_at.keys())
-            .cloned()
-            .collect();
-        transport.overview(scope, &ids)?
-    };
+    let overview = interrupted::look(state, transport, scope, &known)?;
     let parts::Merged {
         changed,
         read,
         unreadable,
         pending,
         present,
-    } = parts::merge_all(state, clock, transport, scope, overview)?;
+    } = interrupted::merge_or_undo(state, clock, transport, scope, overview, now)?;
+    state.forget_found_files(&read, options.damaged_give_up);
     state.files.retain(|id, _| present.contains(id));
     state.runtime.retry_at.retain(|id, _| present.contains(id));
     note_file_health(
@@ -1950,6 +1945,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         monotonic: (options.monotonic)(),
         native_save_ms: options.native_save_ms,
     };
+    state.count_waiting(now());
     super::apply_batches::start_applying(state, now(), started);
     super::apply_batches::settle_owed_retirements(state, &mut options);
     let give_up = options.damaged_give_up;
@@ -2007,7 +2003,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         }
     }
     let mut unapplied: Vec<String> = Vec::new();
-    let mut held_apply = false;
+    let mut held_apply = state.waits_for_lost_files();
     let mut journal_failed = false;
     let mut waited_this_cycle = false;
     let hold = |options: &ScopeOptions| options.held();

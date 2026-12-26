@@ -5,24 +5,39 @@ use super::*;
 pub const PART_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
-enum Place {
+pub(super) enum Place {
     Snapshot {
+        vv: BTreeMap<String, u64>,
         total: u128,
         at: Millis,
         device: String,
     },
-    Log,
+    Log {
+        device: String,
+        seq: u64,
+    },
 }
 
 impl Place {
     fn of(file: &SyncFile) -> Place {
         match file {
             SyncFile::Snapshot(file) => Place::Snapshot {
+                vv: file.vv.clone(),
                 total: file.vv.values().map(|seq| u128::from(*seq)).sum(),
                 at: file.at,
                 device: file.device.clone(),
             },
-            SyncFile::Log(_) => Place::Log,
+            SyncFile::Log(file) => Place::Log {
+                device: file.device.clone(),
+                seq: file.seq,
+            },
+        }
+    }
+
+    pub(super) fn is_merged(&self, state: &ScopeState) -> bool {
+        match self {
+            Place::Snapshot { vv, .. } => dominates(&state.vv, vv),
+            Place::Log { device, seq } => is_applied(state, (device, *seq)),
         }
     }
 }
@@ -30,20 +45,23 @@ impl Place {
 fn merge_order(a: (&str, &Place), b: (&str, &Place)) -> Ordering {
     match (a.1, b.1) {
         (
-            Place::Snapshot { total, at, device },
+            Place::Snapshot {
+                total, at, device, ..
+            },
             Place::Snapshot {
                 total: other_total,
                 at: other_at,
                 device: other_device,
+                ..
             },
         ) => total
             .cmp(other_total)
             .then(at.cmp(other_at))
             .then_with(|| utf16_order(device, other_device))
             .then_with(|| utf16_order(a.0, b.0)),
-        (Place::Snapshot { .. }, Place::Log) => Ordering::Less,
-        (Place::Log, Place::Snapshot { .. }) => Ordering::Greater,
-        (Place::Log, Place::Log) => Ordering::Equal,
+        (Place::Snapshot { .. }, Place::Log { .. }) => Ordering::Less,
+        (Place::Log { .. }, Place::Snapshot { .. }) => Ordering::Greater,
+        (Place::Log { .. }, Place::Log { .. }) => Ordering::Equal,
     }
 }
 
@@ -65,6 +83,10 @@ impl Outline {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 }
 
@@ -108,15 +130,6 @@ pub(super) struct Merged {
     pub(super) present: HashSet<String>,
 }
 
-fn half_merged(state: &mut ScopeState, merged: Merged, problem: TransportError) -> TransportError {
-    let waiting: HashSet<String> = state.unapplied.iter().cloned().collect();
-    let new = merged.changed.into_iter();
-    state
-        .unapplied
-        .extend(new.filter(|key| !waiting.contains(key)));
-    problem
-}
-
 pub(super) fn merge_all(
     state: &mut ScopeState,
     clock: &mut Clock,
@@ -155,14 +168,12 @@ pub(super) fn merge_all(
     }
     outlined.sort_by(|a, b| merge_order((&a.0.id, &a.1), (&b.0.id, &b.1)));
     for part in parts(outlined, transport.part_bytes()) {
-        let mut files: HashMap<String, String> = match transport.read_files(scope, &part) {
-            Ok(files) => files.into_iter().collect(),
-            Err(problem) => return Err(half_merged(state, merged, problem)),
-        };
+        let files = transport.read_files(scope, &part)?;
+        let mut files: HashMap<String, String> = files.into_iter().collect();
         for id in part {
             let payload = files.remove(&id).unwrap_or_default();
             let Some(file) = parse_sync_file(&payload) else {
-                return Err(half_merged(state, merged, TransportError::Cancelled));
+                return Err(TransportError::Cancelled);
             };
             let bytes = utf16_len(&payload);
             drop(payload);
@@ -175,4 +186,4 @@ pub(super) fn merge_all(
 
 #[cfg(test)]
 #[path = "parts_tests.rs"]
-mod tests;
+pub(super) mod tests;
