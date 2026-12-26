@@ -1,4 +1,5 @@
 use super::*;
+use crate::permissions::{PERMISSION_DENY, PERMISSION_GRANT, PERMISSION_PROMPT};
 
 impl PageDelegate {
     pub(super) fn open_window(
@@ -304,8 +305,25 @@ fn note_page_decision(outcome: FirstLoadOutcome) {
     }
 }
 
-const PERMISSION_GRANT: isize = 1;
-pub(super) const PERMISSION_DENY: isize = 2;
+pub(super) fn answer_permission_query(
+    delegate: &PageDelegate,
+    name: &NSString,
+    origin: &AnyObject,
+    handler: RcBlock<dyn Fn(isize)>,
+) {
+    let (Some(site), Some(coordinator)) = (security_site(origin), crate::host::coordinator())
+    else {
+        return handler.call((PERMISSION_PROMPT,));
+    };
+    let profile = delegate.ivars().profile.borrow().clone();
+    crate::permissions::answer_query(
+        &profile,
+        &site,
+        &name.to_string(),
+        move |decision| handler.call((decision,)),
+        |done| coordinator.load_answers(profile.clone(), site.clone(), done),
+    );
+}
 
 fn security_site(origin: &AnyObject) -> Option<String> {
     unsafe {

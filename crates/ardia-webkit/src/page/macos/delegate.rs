@@ -1,4 +1,5 @@
 use super::*;
+use crate::permissions::PERMISSION_DENY;
 
 define_class!(
         #[unsafe(super(NSObject))]
@@ -248,6 +249,17 @@ crate::context_menu::mac::present(
                     return;
                 }
                 ask_capture(self, origin, vec!["location".into()], handler.copy());
+            }
+
+            #[unsafe(method(_webView:queryPermission:forOrigin:completionHandler:))]
+            fn permission_query(
+                &self,
+                _web: &WKWebView,
+                name: &NSString,
+                origin: &AnyObject,
+                handler: &block2::DynBlock<dyn Fn(isize)>,
+            ) {
+                answer_permission_query(self, name, origin, handler.copy());
             }
 
             #[unsafe(method(_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:))]
