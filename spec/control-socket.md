@@ -1010,7 +1010,8 @@ an address within 3 ms of the page's own; that one never ends the trace's window
 network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the connection
 that opened it and ends when that connection closes or control stops, even mid-trace. When it closes it turns off only
 the domains it enabled and closes the engine's session. Each trace is recorded into a buffer owned by
-that call and analysed into a model built for that call, so nothing carries over from one trace to the next.
+that call and analysed into a model built for that call, so nothing carries over from one trace to the next. One worker
+thread per trace reads, holds, analyses and frees it, and it skips the analysis when the caller is already gone.
 
 **Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
 reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
@@ -1025,7 +1026,9 @@ always has `truncated`; everything else is added only then).
   any, so every open inspection says so.
 - Not included: what the engine dropped after the last event it sent.
 - `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
-  more than 1,000,000 entries.
+  more than 1,000,000 entries, or what it keeps of them passed an estimated 512 MiB. It keeps each entry's times and thread, its
+  name when the analysis uses it, and, for the kinds of entry the analysis looks into, their arguments without call stacks.
+  Nothing after the first entry that no longer fits is kept.
 
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or
