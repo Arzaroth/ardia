@@ -473,11 +473,14 @@ impl BrowserState {
             ..BrowserState::default()
         };
         let state = state.placed_at_load(now);
+        let saved = Arc::clone(&state.closed);
         let state = match state.settings.on_launch() {
             OnLaunch::KeepWindowsAndTabs | OnLaunch::KeepTabsUnloaded => state,
             OnLaunch::StartFresh => state.closed_for_launch(now),
         };
-        (state.settled_at_load(now), discarded)
+        let mut state = state.settled_at_load(now);
+        crate::closed::settle_closed_tabs(&mut state, &saved);
+        (state, discarded)
     }
 
     fn closed_for_launch(mut self, now: Millis) -> BrowserState {

@@ -1679,6 +1679,61 @@ fn a_pinned_group_tab_keeps_its_pinned_url_when_its_window_s_layout_is_restored(
 }
 
 #[test]
+fn restoring_a_layout_over_a_full_window_keeps_a_sleeping_pins_page() {
+    replay(&[
+        Op::RestoreCrafted(
+            0,
+            Box::new(Crafted {
+                tabs: vec![
+                    (1, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                ],
+                groups: vec![],
+                folders: 0,
+                splits: vec![],
+                active: None,
+                wild: false,
+            }),
+            false,
+        ),
+        Op::SplitPane(0, 0),
+        Op::SplitPane(0, 0),
+        Op::SplitBeside(28, 0),
+        Op::Duplicate(0),
+        Op::Commit(67, false),
+        Op::RestoreLayout(0, 0, false),
+        Op::Peek(0),
+        Op::TearOff(vec![141]),
+        Op::RemoveEmptySplitPane(112),
+        Op::ReplaceSplitPane(9, 27, 4),
+        Op::RestoreLayout(32, 104, false),
+        Op::RestoreLayout(152, 14, false),
+        Op::RestoreCrafted(
+            44,
+            Box::new(Crafted {
+                tabs: vec![(0, None, None, None, false), (0, None, None, None, false)],
+                groups: vec![],
+                folders: 0,
+                splits: vec![],
+                active: None,
+                wild: false,
+            }),
+            false,
+        ),
+        Op::MoveGroupToProfile(0, 0, false),
+        Op::RestoreLayout(14, 133, true),
+        Op::Duplicate(2),
+        Op::OpenWindow(2, false),
+        Op::Close(vec![146], false),
+        Op::RestoreLayout(65, 190, true),
+    ]);
+}
+
+#[test]
 fn moving_a_split_group_to_another_profile_keeps_its_panes_unpinned() {
     use Op::*;
     let mut w = World::new();

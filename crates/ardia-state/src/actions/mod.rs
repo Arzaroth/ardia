@@ -1151,6 +1151,7 @@ impl BrowserState {
         ) {
             out.changes.note(Topics::CHROME, false);
         }
+        crate::closed::settle_closed_tabs(next, &prev.closed);
         crate::closed::fingerprint_fresh_clears(next, prev);
         if crate::pin_tables::settle_pin_tables(next, prev) {
             out.changes.note(Topics::PINS, false);
