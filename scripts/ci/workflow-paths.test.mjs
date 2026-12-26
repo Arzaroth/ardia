@@ -796,7 +796,7 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(step("key").env.MAIN_SCOPE_SUFFIX, "${{ inputs.main_scope_suffix }}");
   const fullScopeExpr = "${{ needs.plan.outputs.full == 'true' && 'full' || '' }}";
   assert.equal(inputs(macos).main_scope_suffix, fullScopeExpr);
-  assert.equal(inputs(windows).main_scope_suffix, fullScopeExpr);
+  assert.equal(inputs(windows).main_scope_suffix, "${{ needs.plan.outputs.full == 'true' && 'full' || needs.plan.outputs.windows_refresh == 'true' && 'refresh' || '' }}");
   const plainScope = run("key", { PREFIX: inputs(macos).cache_prefix, XCODE: "27A9275", TOOLCHAIN: "1.100.0" }, REPO).main_scope;
   const fullScope = run("key", { PREFIX: inputs(macos).cache_prefix, XCODE: "27A9275", TOOLCHAIN: "1.100.0", MAIN_SCOPE_SUFFIX: "full" }, REPO).main_scope;
   assert.match(plainScope, /^main-abc-27A9275-[0-9a-f]{12}$/);
@@ -1290,6 +1290,57 @@ test("GPUI runs planner tests alongside builds on pushes and relevant pull reque
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), `-I scripts/ci/gpui-plan.py ${expected}`);
     assert.equal(readFileSync(output, "utf8").trim(), `run_planner_tests=${run}\nplanner_tests_full=${fullPlanner}`, changed);
+  }
+});
+
+test("a main push rebuilds the Windows test cache once it is half an hour old", (t) => {
+  const { steps } = YAML.parse(workflow("gpui.yml")).jobs.plan;
+  const age = steps.find((step) => step.id === "windows-cache");
+  const scope = steps.find((step) => step.id === "scope");
+  assert.ok(steps.indexOf(age) < steps.indexOf(scope));
+  assert.equal(age.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.equal(age.env.MAX_AGE_MINUTES, "30");
+  assert.equal(scope.env.WINDOWS_CACHE_STALE, "${{ steps.windows-cache.outputs.stale }}");
+  const build = YAML.parse(workflow("gpui.yml")).jobs["windows-build"].steps;
+  const save = build.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
+  const record = build.findIndex((step) => step.id === "cache-saved");
+  const upload = build.findIndex((step) => step.with?.name === "gpui-windows-cache-saved");
+  assert.ok(save >= 0 && save < record && record < upload, "a run that fails before the cache save never counts as fresh");
+  assert.equal(build[record].if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.equal(build[upload].if, "steps.cache-saved.outcome == 'success'");
+  assert.equal(build[upload]["continue-on-error"], true, "a lost marker only refreshes the cache sooner");
+  assert.ok(age.run.includes(`artifacts?name=${build[upload].with.name}&`), "the age comes from the marker the Windows job uploads");
+  const dir = mkdtempSync(join(tmpdir(), "windows-cache-age-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = 1_800_000_000;
+  const saved = (minutes, branch = "main", head = 1) => ({
+    created_at: new Date((now - minutes * 60) * 1000).toISOString().replace(".000", ""),
+    workflow_run: { head_branch: branch, repository_id: 1, head_repository_id: head },
+  });
+  const hasJq = spawnSync("jq", ["--version"]).status === 0;
+  for (const [artifacts, status, stale] of !hasJq ? [] : [
+    [[saved(29)], 0, false], [[saved(30)], 0, true], [[saved(90), saved(5)], 0, false], [[], 0, true], [[saved(5)], 1, false],
+    [[saved(5, "topic"), saved(5, "main", 2), saved(45)], 0, true],
+  ]) {
+    const output = join(dir, "output");
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", `gh() { [ "$3" = --jq ] || return 2; jq "$4" <<< "$ANSWER"; return "$STATUS"; }\ndate() { echo ${now}; }\n${age.run}`], {
+      encoding: "utf8", env: { PATH: process.env.PATH, ANSWER: JSON.stringify({ artifacts }), STATUS: String(status), MAX_AGE_MINUTES: age.env.MAX_AGE_MINUTES, GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, "utf8"), `stale=${stale}\n`, JSON.stringify([artifacts, status]));
+  }
+  for (const [event, stale, expected] of [
+    ["push", "true", "--base HEAD~ --land --push --refresh-windows"],
+    ["push", "false", "--base HEAD~ --land --push"],
+    ["pull_request", "", "--base HEAD^1"],
+  ]) {
+    const base = "a".repeat(40);
+    const result = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", `git() { return 0; }\npython3() { echo "$*"; }\n${scope.run}`], {
+      encoding: "utf8", env: { GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/main", BASE: base, WINDOWS_CACHE_STALE: stale, GITHUB_OUTPUT: join(dir, "scope") },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), `-I scripts/ci/gpui-plan.py ${expected.replace("HEAD~", base)}`);
   }
 });
 
@@ -3598,7 +3649,7 @@ test("Windows Cargo cache compresses distant duplicates and restores every compi
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { steps } = YAML.parse(workflow("gpui.yml")).jobs["windows-build"];
   const save = steps.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
-  assert.equal(save, steps.length - 1);
+  assert.deepEqual(steps.slice(save + 1).map((step) => step.id ?? step.with?.name), ["cache-saved", "gpui-windows-cache-saved"], "packing moves target away, so only the save marker follows it");
   const cache = windowsCacheScripts(steps);
   const enable = steps[save - 1];
   assert.equal(enable.if, "steps.env.outputs.save == 'true'");

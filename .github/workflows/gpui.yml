@@ -146,6 +146,7 @@ jobs:
       linux_shards: ${{ steps.scope.outputs.linux_shards }}
       windows_lint_crates_csv: ${{ steps.scope.outputs.windows_lint_crates_csv }}
       windows_tests: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.windows_tests || 'none' }}
+      windows_refresh: ${{ steps.scope.outputs.windows_refresh }}
       windows_test_crates_csv: ${{ steps.scope.outputs.windows_test_crates_csv }}
       windows_portable_crates_csv: ${{ steps.scope.outputs.windows_portable_crates_csv }}
       windows_unify_crates_csv: ${{ steps.scope.outputs.windows_unify_crates_csv }}
@@ -232,9 +233,27 @@ jobs:
           sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?branch=main&event=push&status=success&per_page=5" --jq '[.workflow_runs[] | select(.head_sha != env.GITHUB_SHA)][0].head_sha // ""') || sha=""
           [ -n "$sha" ] || echo "::warning::No green GPUI run found on main, so this run tests everything"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - id: windows-cache
+        name: Check the age of main's Windows test cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_AGE_MINUTES: "30"
+        run: |
+          stale=false
+          if saved=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=gpui-windows-cache-saved&per_page=100" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id) | .created_at | fromdate] | max // 0') &&
+             [[ "$saved" =~ ^[0-9]+$ ]]; then
+            age=$(( ($(date +%s) - saved) / 60 ))
+            [ "$age" -lt "$MAX_AGE_MINUTES" ] || stale=true
+            echo "Main last saved the Windows test cache $age minutes ago; stale=$stale"
+          else
+            echo "::warning::Could not read the age of main's Windows test cache"
+          fi
+          echo "stale=$stale" >> "$GITHUB_OUTPUT"
       - id: scope
         name: Select crates
         env:
+          WINDOWS_CACHE_STALE: ${{ steps.windows-cache.outputs.stale }}
           FULL_CI: ${{ steps.draft.outputs.full_ci }}
           LAND: ${{ steps.draft.outputs.land }}
           BASE: ${{ steps.green.outputs.sha }}
@@ -263,7 +282,9 @@ jobs:
                   "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
                (git cat-file -e "$BASE^{commit}" 2>/dev/null ||
                 GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$BASE"); then
-            python3 -I scripts/ci/gpui-plan.py --base "$BASE" --land --push
+            refresh=()
+            [ "${WINDOWS_CACHE_STALE:-}" = true ] && refresh=(--refresh-windows)
+            python3 -I scripts/ci/gpui-plan.py --base "$BASE" --land --push ${refresh[@]+"${refresh[@]}"}
           else
             python3 -I scripts/ci/gpui-plan.py --full
           fi
@@ -1776,7 +1797,7 @@ jobs:
           toolchain_started: "true"
           skip_defender: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || '' }}
+          main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || needs.plan.outputs.windows_refresh == 'true' && 'refresh' || '' }}
           use_lld: "true"
           restore_times: "false"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -1841,6 +1862,18 @@ jobs:
           lock: ${{ steps.env.outputs.lock }}
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
+      - name: Record when main saved the Windows test cache
+        id: cache-saved
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: git rev-parse HEAD > "$RUNNER_TEMP/gpui-windows-cache-saved.txt"
+      - if: steps.cache-saved.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-windows-cache-saved
+          path: ${{ runner.temp }}/gpui-windows-cache-saved.txt
+          overwrite: true
+          retention-days: 1
 
   coverage:
     name: GPUI crates

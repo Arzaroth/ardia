@@ -189,6 +189,13 @@ execution environment.
   rebuilds the tests in 30 seconds instead of 102 and the app in 19 instead of 68. Saves keep the state of the slowest
   crates (`WINDOWS_INCREMENTAL_UNITS`) in `target/windows-incremental`, because `rust-cache-save` deletes every `incremental` folder.
   A fresh Windows VM writes slowly for its first 10 to 45 seconds, so every extra gigabyte in those caches costs restore time.
+  Keep the state of the test builds as well as the libraries. It is most of the 3 GB test cache, but without it an
+  `ardia-state` edit took 105 to 116 seconds to build on 8 vCPUs instead of 39 to 41, and restoring the older 1 GB cache was only
+  about 15 seconds faster (#16548).
+- Pull requests restore the Windows test cache that `main` saved, so a push to `main` that changes shared or Windows code
+  runs every Windows test when `main` last saved that cache 30 minutes ago or more (`windows-cache` in
+  `gpui.yml`, `--refresh-windows` in `gpui-plan.py`). The age comes from the `gpui-windows-cache-saved` artifact, uploaded after the save. Before that, most pushes skipped Windows. Pull request builds took
+  a median of 144 seconds after 30 minutes or more without a Windows run on `main`, and 95 before that (#16548).
 - On a warm macOS or Windows test build, select `ardia-test-features` alongside the requested packages.
   Focused Windows pushes also need it on a lockfile miss so the next full PR can reuse the saved dependency
   features. Keep fresh tests for packages used only for feature unification when pruning a scoped cache.

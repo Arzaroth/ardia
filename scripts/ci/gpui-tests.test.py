@@ -4292,6 +4292,31 @@ class ScopeTest(unittest.TestCase):
         self.assertIn("ardia-state", full["windows_test_crates_csv"])
         self.assertNotIn("gpui_macos", full["windows_test_crates_csv"])
 
+    def test_a_stale_windows_cache_makes_a_main_push_build_every_windows_crate(self):
+        packages = self.planner.cargo_packages()
+        full = self.planner.plan(packages, [], full=True)
+        portable = "crates/ardia-state/src/lib.rs"
+        fresh = self.planner.plan(packages, [portable], land=True)
+        self.assertEqual(fresh["windows_tests"], "none")
+        stale = self.planner.plan(packages, [portable], land=True, refresh_windows=True)
+        self.assertTrue(stale["run_windows_tests"])
+        self.assertEqual(stale["windows_tests"], "focused")
+        for key in ("windows_test_crates_csv", "windows_unify_crates_csv"):
+            self.assertEqual(stale[key], full[key])
+        self.assertTrue(stale["windows_refresh"])
+        self.assertFalse(fresh["windows_refresh"])
+        same = {key for key in fresh if not key.startswith(("windows_", "warm_windows_", "run_windows_"))}
+        self.assertEqual({key: stale[key] for key in same}, {key: fresh[key] for key in same})
+        self.assertEqual(stale["run_windows_lint"], fresh["run_windows_lint"])
+        native = self.planner.plan(packages, ["third_party/gpui/gpui_windows/src/window.rs"], land=True, refresh_windows=True)
+        self.assertEqual(native["windows_test_crates_csv"], full["windows_test_crates_csv"])
+        for path in ("crates/ardia-app/src/view_mac.rs", "third_party/gpui/gpui_linux/src/window.rs", "rustfmt.toml"):
+            self.assertFalse(self.planner.plan(packages, [path], land=True, refresh_windows=True)["run_windows_tests"], path)
+        build = "crates/ardia-app/build.rs"
+        for platforms, expected in (({"macos"}, False), ({"windows"}, True)):
+            scope = self.planner.plan(packages, [build], changes={build: platforms}, land=True, refresh_windows=True)
+            self.assertEqual((scope["windows_refresh"], scope["run_windows_tests"]), (expected, expected), platforms)
+
     def test_focused_lint_can_match_main_clippy_packages_on_each_target(self):
         packages = self.planner.cargo_packages()
         full = self.planner.plan(packages, [], full=True)
