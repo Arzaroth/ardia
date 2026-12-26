@@ -432,6 +432,7 @@ a Windows build needs.
 | `chromium-mac-discard-keeps-pagehide.patch` | left out (`mac`) | OS-neutral | The Mac discard change preserves pagehide before non-urgent renderer shutdown. |
 | `chromium-profile-acquired-hook.patch` | left out (`mac`) | OS-neutral | Its `g_ardia_profile_acquired` call in `ChromeMainDelegate::PostEarlyInitialization` is set only by the Mac layer, where the GPUI app opens the profile once its engine holds it; Windows sets nothing there, so the patch would do nothing but move the engine key |
 | `chromium-temporary-tab-restore-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
+| `chromium-closed-tabs-file-forgets.patch` | applies | OS-neutral | Shared; the file of closed tabs keeps no older copy after history is removed or cleared |
 | `chromium-hosted-browsers-no-session-service.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-favicon-peek-without-recovery.patch` | applies | OS-neutral | Shared; the shared layer's `ac_favicons.cc` (compiled on Windows) calls the function it adds |
 | `chromium-auto-pip-global-switch.patch` | applies | OS-neutral | Shared; nothing more |
