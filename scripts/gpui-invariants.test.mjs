@@ -6594,6 +6594,13 @@ test("a summoned Little Ardia takes the keyboard when macOS gives it to a window
   assert.match(functionBody(links, "give_opened_the_key"), /order\.opened[^]*?let visible: bool = [^;]*isVisible\][^;]*;\s*let key: bool = [^;]*isKeyWindow\][^;]*;\s*if visible && !key \{[^}]*makeKeyWindow\]/);
 });
 
+test("a link from another app carries where it was clicked to the Little Ardia it opens", () => {
+  const bridge = read("crates/ardia-engine/src/macos/bridge.mm");
+  assert.match(bridge, /opened\[@"pointer"\] = ardia_links::Pointer\(NSEvent\.mouseLocation\);/);
+  assert.match(bridge, /@"event" : @"continueActivity"[^;]*@"pointer" : ardia_links::Pointer\(NSEvent\.mouseLocation\)/);
+  assert.match(production(read(`${app}/reconcile.rs`)), /Placement \{[^}]*pointer: crate::little_handoff::link_pointer\(&window\.id\),/);
+});
+
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
   const sources = hostedKeyboardSources();
   const broken = (key, from, to, nested) => {

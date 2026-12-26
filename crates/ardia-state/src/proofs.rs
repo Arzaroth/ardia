@@ -195,7 +195,6 @@ fn window_equality_ignores_only_the_command_bar() {
         window.chrome.pager_offset = kani::any();
         window.chrome.popover_generation = kani::any();
         window.chrome.downloads_open = kani::any();
-        window.chrome.link_pointer = kani::any();
         window.chrome.command_bar.open = kani::any();
         window.chrome.command_bar.placement = if kani::any() {
             CommandBarPlacementState::Centred

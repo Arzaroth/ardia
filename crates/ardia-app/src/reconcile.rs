@@ -503,7 +503,7 @@ impl AppCoordinator {
                                 frame: window.frame,
                                 display: window.display.as_deref(),
                                 little_size: state.settings.little_ardia_size,
-                                pointer: window.chrome.link_pointer,
+                                pointer: crate::little_handoff::link_pointer(&window.id),
                                 first_opening: self.opens_for_the_first_time(&window.id),
                             },
                         )

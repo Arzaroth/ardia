@@ -4238,7 +4238,7 @@ void Install() {
          ^BOOL(id, NSApplication *, NSUserActivity *activity, id) {
            NSURL *page = activity.webpageURL;
            if (![activity.activityType isEqualToString:NSUserActivityTypeBrowsingWeb] || !OnTheWeb(page)) return NO;
-           Emit(@{@"event" : @"continueActivity", @"url" : page.absoluteString});
+           Emit(@{@"event" : @"continueActivity", @"url" : page.absoluteString, @"pointer" : ardia_links::Pointer(NSEvent.mouseLocation)});
            return YES;
          });
 }
@@ -4764,6 +4764,7 @@ NSArray<NSString *> *DocumentURLs(NSAppleEventDescriptor *event) {
 - (void)open:(NSArray<NSString *> *)urls from:(NSAppleEventDescriptor *)event {
   NSMutableDictionary *opened = [@{@"event" : @"openUrls", @"urls" : urls} mutableCopy];
   if (ardia_links::OpenedInBackground(event, NSApp.active)) opened[@"focus"] = @NO;
+  opened[@"pointer"] = ardia_links::Pointer(NSEvent.mouseLocation);
   pid_t pid = 0;
   NSData *token = [event attributeDescriptorForKeyword:keySenderAuditTokenAttr].data;
   if (token.length == sizeof(audit_token_t)) {

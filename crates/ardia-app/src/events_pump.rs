@@ -1338,6 +1338,7 @@ impl AppCoordinator {
                 urls,
                 sender,
                 mut activation,
+                pointer,
             } => {
                 if let Some(sender) = sender {
                     crate::link_sources::remember(
@@ -1355,14 +1356,22 @@ impl AppCoordinator {
                     self.open_url_seen(
                         url,
                         crate::links::Batch { index, len, id },
-                        front_incognito.clone(),
-                        activation.take_for_link(),
+                        crate::links::LinkArrival {
+                            front_incognito: front_incognito.clone(),
+                            activation: activation.take_for_link(),
+                            pointer,
+                        },
                     );
                 }
             }
-            EngineEvent::ContinuedActivity { url } => {
+            EngineEvent::ContinuedActivity { url, pointer } => {
                 ardia_telemetry::counts::count("handoffs_continued");
-                self.open_url_at(&url, crate::links::Batch::SINGLE);
+                let arrival = crate::links::LinkArrival {
+                    front_incognito: crate::links::front_incognito(&self.store.snapshot()),
+                    pointer,
+                    ..Default::default()
+                };
+                self.open_url_seen(&url, crate::links::Batch::SINGLE, arrival);
             }
             EngineEvent::DockReopen => self.effect(ShellEffect::DockReopened),
             EngineEvent::WindowRequested {

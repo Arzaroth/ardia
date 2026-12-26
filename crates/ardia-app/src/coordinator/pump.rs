@@ -373,7 +373,11 @@ impl AppCoordinator {
             for url in urls {
                 self.require_reconcile();
                 url.run(|(url, batch)| {
-                    self.open_url_seen(&url, batch, front_incognito.clone(), Default::default())
+                    let arrival = crate::links::LinkArrival {
+                        front_incognito: front_incognito.clone(),
+                        ..Default::default()
+                    };
+                    self.open_url_seen(&url, batch, arrival)
                 });
             }
             if self.take_dirty() && self.is_started() {

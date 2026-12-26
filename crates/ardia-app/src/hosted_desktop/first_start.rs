@@ -181,6 +181,7 @@ mod tests {
             urls: vec![url.to_owned()],
             sender: None,
             activation: LinkActivation::default(),
+            pointer: None,
         };
         let arrivals = Arrivals::until_the_app_listens(&engine);
         engine.events().publish(link("https://before.test/"));
@@ -212,6 +213,7 @@ mod tests {
             urls: vec!["https://a.test/".into()],
             sender: None,
             activation: LinkActivation::default(),
+            pointer: None,
         }));
     }
 }

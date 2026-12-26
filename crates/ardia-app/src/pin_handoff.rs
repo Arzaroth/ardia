@@ -362,6 +362,7 @@ impl AppCoordinator {
                 let background = background && state.windows.contains_key(&link.destination);
                 let origin = crate::links::LinkOrigin {
                     return_to: None,
+                    pointer: None,
                     activation: if background {
                         ardia_engine::LinkActivation::Background
                     } else {

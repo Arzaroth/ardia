@@ -950,9 +950,11 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
         activation: Default::default(),
         urls: vec!["https://apple-event.example".into()],
         sender: None,
+        pointer: None,
     });
     h.engine.emit(EngineEvent::ContinuedActivity {
         url: "https://handoff.example/read".into(),
+        pointer: None,
     });
     h.app
         .queue_urls(vec!["https://launched.example/".to_owned()]);
@@ -998,6 +1000,7 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
                 bundle_id: Some("com.tinyspeck.slackmacgap".into()),
                 app_name: Some("Slack".into()),
             }),
+            pointer: None,
         });
         h.pump();
         let state = h.state();

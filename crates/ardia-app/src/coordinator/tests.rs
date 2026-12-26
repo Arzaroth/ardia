@@ -765,6 +765,7 @@ fn external_activation_follows_the_routed_window_unless_focus_is_suppressed() {
             } else {
                 LinkActivation::Token("external".into())
             },
+            pointer: None,
         });
         app.pump();
         let state = app.store.snapshot();
@@ -2722,4 +2723,47 @@ fn a_pinned_tab_keeps_its_home_over_a_blank_address_only_until_a_document_commit
         "about:blank",
         "a committed about:blank replaces the trusted address it navigated away from"
     );
+}
+
+#[test]
+fn a_link_from_another_app_opens_little_ardia_where_it_was_clicked() {
+    use crate::little_handoff::link_pointer;
+    use ardia_engine::LinkActivation;
+
+    const CLICKED: [f64; 2] = [-640.0, 200.0];
+    let link = |url: &str, pointer| EngineEvent::OpenUrls {
+        urls: vec![url.into()],
+        sender: None,
+        activation: LinkActivation::Normal,
+        pointer,
+    };
+    let handed = EngineEvent::ContinuedActivity {
+        url: "https://handed.example/".into(),
+        pointer: Some(CLICKED),
+    };
+    for (event, expected) in [
+        (
+            link("https://clicked.example/", Some(CLICKED)),
+            Some(CLICKED),
+        ),
+        (link("https://elsewhere.example/", None), None),
+        (handed, Some(CLICKED)),
+    ] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, mock) = unstarted_app("link-pointer");
+        app.start();
+        app.pump();
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("openLinksInLittleArdia", true),
+            from_sync: false,
+        })
+        .unwrap();
+        let before = app.store.snapshot().window_order.clone();
+        mock.emit(event.clone());
+        app.pump();
+        let opened = app.store.snapshot().window_order.clone();
+        let little = opened.iter().find(|id| !before.contains(id)).unwrap();
+        assert_eq!(link_pointer(little), expected, "{event:?}");
+        crate::little_handoff::forget_opening(little);
+    }
 }

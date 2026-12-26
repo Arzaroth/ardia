@@ -133,9 +133,14 @@ impl<A> Returns<A> {
     }
 }
 
+struct LinkOpen {
+    return_to: Option<LinkReturn>,
+    pointer: Option<[f64; 2]>,
+}
+
 #[derive(Default)]
 struct Pending {
-    link_opens: HashMap<WindowId, Option<LinkReturn>>,
+    link_opens: HashMap<WindowId, LinkOpen>,
     summons: HashSet<WindowId>,
 }
 
@@ -150,8 +155,13 @@ pub struct Opening {
     pub return_to: Option<LinkReturn>,
 }
 
-pub fn link_opened(window: &WindowId, return_to: Option<LinkReturn>) {
-    PENDING.with(|p| p.borrow_mut().link_opens.insert(window.clone(), return_to));
+pub fn link_opened(window: &WindowId, return_to: Option<LinkReturn>, pointer: Option<[f64; 2]>) {
+    let open = LinkOpen { return_to, pointer };
+    PENDING.with(|p| p.borrow_mut().link_opens.insert(window.clone(), open));
+}
+
+pub fn link_pointer(window: &WindowId) -> Option<[f64; 2]> {
+    PENDING.with(|p| p.borrow().link_opens.get(window)?.pointer)
 }
 
 pub fn summon_opened(window: &WindowId) {
@@ -178,7 +188,7 @@ pub fn take_opening(window: &WindowId) -> Opening {
         Opening {
             from_link: link.is_some(),
             summoned,
-            return_to: link.flatten(),
+            return_to: link.and_then(|link| link.return_to),
         }
     })
 }
@@ -383,12 +393,19 @@ mod tests {
 
     #[test]
     fn preparing_a_link_window_never_consumes_the_handoff_or_marks_a_shortcut() {
-        link_opened(&id("link"), None);
+        link_opened(&id("link"), None, Some([-640.0, 200.0]));
+        link_opened(&id("handed"), None, None);
         summon_opened(&id("shortcut"));
         assert!(opens_link_over_other_spaces(&id("link"), false));
         assert!(!opens_link_over_other_spaces(&id("link"), true));
         assert!(!opens_link_over_other_spaces(&id("shortcut"), false));
+        assert_eq!(link_pointer(&id("link")), Some([-640.0, 200.0]));
+        for other in ["shortcut", "handed"] {
+            assert_eq!(link_pointer(&id(other)), None, "{other}");
+        }
         assert!(take_opening(&id("link")).from_link);
+        assert_eq!(link_pointer(&id("link")), None);
+        forget_opening(&id("handed"));
         assert!(!opens_link_over_other_spaces(&id("link"), false));
         assert!(take_opening(&id("shortcut")).summoned);
     }
@@ -396,7 +413,7 @@ mod tests {
     #[test]
     fn a_link_or_shortcut_opening_is_taken_only_by_its_window() {
         let mail = LinkReturn::new("com.apple.mail".into());
-        link_opened(&id("w1"), Some(mail.clone()));
+        link_opened(&id("w1"), Some(mail.clone()), None);
         assert_eq!(
             take_opening(&id("w1")),
             Opening {

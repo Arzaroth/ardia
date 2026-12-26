@@ -5245,6 +5245,7 @@ mod tests {
                     "file:///C:/Users/a/page.html".to_owned()
                 ],
                 sender: None,
+                pointer: None,
             }]
         );
     }
@@ -5267,6 +5268,7 @@ mod tests {
                     activation: Default::default(),
                     urls: vec!["https://ardia.dev/".to_owned()],
                     sender: None,
+                    pointer: None,
                 },
             ]
         );
@@ -5314,6 +5316,7 @@ mod tests {
                     activation: Default::default(),
                     urls: vec!["https://c.test/".to_owned()],
                     sender: None,
+                    pointer: None,
                 },
             ]
         );
