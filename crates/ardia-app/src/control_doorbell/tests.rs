@@ -1069,6 +1069,36 @@ pub(crate) fn coordinator_with_control(
 }
 
 #[cfg(any(unix, windows))]
+pub(crate) fn admit_live(app: &AppCoordinator, id: u64, instance: bool) -> impl Sized + use<> {
+    let (peer, other) = PeerHandle::pair();
+    #[cfg(unix)]
+    app.register_live(
+        &app.control_gate(),
+        id,
+        Grant {
+            instance,
+            ..Grant::default()
+        },
+        peer,
+    )
+    .expect("live peer");
+    #[cfg(windows)]
+    app.admit_same_user_peer(id, instance, peer.into_pipe())
+        .expect("live peer");
+    other
+}
+
+#[test]
+#[cfg(windows)]
+fn a_caller_that_closed_its_pipe_is_gone_at_once() {
+    let (app, _) = coordinator_with_control(true);
+    let caller = admit_live(&app, 61, false);
+    assert!(app.control_connection_live(61));
+    drop(caller);
+    assert!(!app.control_connection_live(61));
+}
+
+#[cfg(any(unix, windows))]
 fn program_grant() -> Grant {
     Grant {
         key: Some("agent".into()),
@@ -1085,14 +1115,7 @@ fn windows_devtools_requires_both_engine_services_before_returning_a_grant() {
 
     for (issuer, revoker) in [(false, false), (true, false), (false, true), (true, true)] {
         let (app, engine) = coordinator_with_control(true);
-        app.admit_same_user_peer(
-            51,
-            false,
-            crate::ipc::socket::Pipe::from(std::os::windows::io::OwnedHandle::from(
-                tempfile::tempfile().unwrap(),
-            )),
-        )
-        .expect("a live Windows peer");
+        let _caller = admit_live(&app, 51, false);
         engine.take_calls();
         if issuer {
             engine.set_service_handler(DEVTOOLS_ENDPOINT_CALL, |_, args| {
@@ -1151,9 +1174,7 @@ fn an_abandoned_revoker_probe_never_issues_a_devtools_grant() {
     use std::sync::atomic::AtomicBool;
 
     let (app, engine) = coordinator_with_control(true);
-    let pipe = std::os::windows::io::OwnedHandle::from(tempfile::tempfile().unwrap());
-    app.admit_same_user_peer(61, false, crate::ipc::socket::Pipe::from(pipe))
-        .expect("a live Windows peer");
+    let _caller = admit_live(&app, 61, false);
     engine.set_service_handler(DEVTOOLS_REVOKE_CALL, |_, _| {
         Ok(serde_json::json!({"revoked": false, "closed": 0}))
     });
@@ -1199,22 +1220,7 @@ fn devtools_grants_end_when_the_peer_closes_or_control_turns_off() {
     };
     let mut peers = Vec::new();
     for id in 41..=44 {
-        let (peer, other) = PeerHandle::pair();
-        peers.push(other);
-        #[cfg(unix)]
-        app.register_live(
-            &app.control_gate(),
-            id,
-            Grant {
-                instance: id == 43,
-                ..Grant::default()
-            },
-            peer,
-        )
-        .expect("live peer");
-        #[cfg(windows)]
-        app.admit_same_user_peer(id, id == 43, peer.into_pipe())
-            .expect("live peer");
+        peers.push(admit_live(&app, id, id == 43));
     }
     assert_eq!(app.claim_control_token_scope(0), Some(TokenScope::Server));
     for id in [41, 42] {

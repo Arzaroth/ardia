@@ -31,6 +31,7 @@ use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::new_tab_pages::stale_home_placeholder;
 
 mod back;
+mod confirm;
 mod home;
 
 pub use back::confirm_for_back;
@@ -100,6 +101,7 @@ pub struct ConfirmRequest {
     pub confirm: String,
     pub cancel: String,
     pub destructive: bool,
+    pub keeps_open_dialog: bool,
 }
 
 impl ConfirmRequest {
@@ -2020,32 +2022,6 @@ impl AppCoordinator {
             },
             cancel,
         )
-    }
-
-    pub(crate) fn ask_confirmation(
-        &self,
-        window: Option<WindowId>,
-        question: ardia_ui::host::Confirmation,
-        cancel: &str,
-    ) -> oneshot::Receiver<bool> {
-        let (answer, reply) = oneshot::channel();
-        let id = {
-            let mut bridge = self.bridge.lock();
-            bridge.webkit.next_confirm += 1;
-            let id = bridge.webkit.next_confirm;
-            bridge.webkit.confirms.insert(id, answer);
-            id
-        };
-        self.effect(ShellEffect::Confirm(ConfirmRequest {
-            id,
-            window,
-            title: question.title,
-            message: question.message,
-            confirm: question.confirm,
-            cancel: cancel.to_owned(),
-            destructive: question.destructive,
-        }));
-        reply
     }
 
     pub fn unanswered_confirm(&self, id: u64) {

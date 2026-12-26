@@ -10,6 +10,7 @@ mod card_change;
 pub mod chrome;
 pub mod chrome_look;
 pub mod client_frame;
+pub mod close_question;
 pub mod command_home;
 pub mod commands;
 mod control_pill_hide;

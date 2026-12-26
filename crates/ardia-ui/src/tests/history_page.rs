@@ -9,6 +9,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext};
 use super::support::{Browser, active_profile as profile};
 use crate::host::UiHost;
 use crate::mock::HostCall;
+use crate::window::close_question::CloseQuestion;
 
 fn visit(browser: &Browser, cx: &mut TestAppContext, url: &str, title: &str) {
     let profile = profile(browser);
@@ -684,13 +685,13 @@ fn escape_closes_the_close_prompt_before_clearing_checked_rows(cx: &mut TestAppC
     browser.click(cx, "history-check-1");
     browser.click_with(cx, "history-check-2", Modifiers::shift());
     browser.update(cx, |view, _, cx| {
-        view.confirm_close = true;
+        view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
         cx.notify();
     });
     browser.redraw(cx);
     browser.keys(cx, "escape");
     assert!(
-        !browser.view(cx, |view| view.confirm_close),
+        !browser.view(cx, |view| view.confirm_close.is_some()),
         "the first Escape closes the prompt"
     );
     assert!(
@@ -748,13 +749,13 @@ fn escape_in_the_search_field_closes_the_close_prompt_first(cx: &mut TestAppCont
     browser.open_history_by_keyboard(cx);
     browser.redraw(cx);
     browser.update(cx, |view, _, cx| {
-        view.confirm_close = true;
+        view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
         cx.notify();
     });
     browser.redraw(cx);
     browser.keys(cx, "escape");
     assert!(
-        !browser.view(cx, |view| view.confirm_close),
+        !browser.view(cx, |view| view.confirm_close.is_some()),
         "the first Escape closes the prompt"
     );
     assert!(

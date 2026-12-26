@@ -49,6 +49,7 @@ use crate::sidebar::{floating_sidebar, tab_strip};
 use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
 use crate::window::chrome::{Chrome, ChromeUi};
+use crate::window::close_question::CloseQuestion;
 use crate::window::layout::{ChromeLayout, FloatMorph, LayoutInput, Rect, chrome_layout_morphing};
 use crate::window::motion::{DockMove, Motion, dock_move};
 use crate::window::native_views::NativeViews;
@@ -185,7 +186,7 @@ pub struct BrowserWindowView {
     pub(crate) capture: crate::window::capture::CaptureUi,
     pub(crate) sidebar_edge: crate::window::sidebar_peek::SidebarEdge,
     pub(crate) shown_profile: ProfileId,
-    pub(crate) confirm_close: bool,
+    pub(crate) confirm_close: Option<CloseQuestion>,
     pub(crate) layout: Option<ChromeLayout>,
     app_appearance: Option<ardia_state::settings::Appearance>,
     pub(crate) overlays: PaneOverlays,
@@ -614,7 +615,7 @@ impl BrowserWindowView {
             capture: crate::window::capture::CaptureUi::new(cx.focus_handle()),
             sidebar_edge,
             shown_profile: profile,
-            confirm_close: false,
+            confirm_close: None,
             layout: None,
             app_appearance: None,
             overlays: PaneOverlays::default(),
@@ -1376,12 +1377,12 @@ impl BrowserWindowView {
 
     pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let downloading = self.state.downloads.items().iter().any(|d| d.is_active());
-        if downloading && !self.confirm_close {
-            self.confirm_close = true;
+        if downloading && self.confirm_close.is_none() {
+            self.confirm_close = CloseQuestion::begin(Some(self.window_id.clone()));
             cx.notify();
             return;
         }
-        self.confirm_close = false;
+        self.confirm_close = None;
         self.host.request_window_close(self.window_id.clone());
         self.on_store(Topics::ALL, window, cx);
     }
@@ -1847,7 +1848,7 @@ impl BrowserWindowView {
                 .people
                 .update(cx, |layer, cx| layer.handle(msg, window, cx)),
             Msg::ConfirmClose(close) => {
-                self.confirm_close = false;
+                self.confirm_close = None;
                 if close {
                     self.host.request_window_close(self.window_id.clone());
                 }
@@ -1986,7 +1987,7 @@ impl BrowserWindowView {
         let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
             || self.ui.rename.is_some()
             || self.ui.menu.is_some()
-            || self.confirm_close
+            || self.confirm_close.is_some()
             || self.state.shown_peek(key).is_some()
             || self.host.extension_install(&self.window_id).is_some()
             || self.host.pin_dialog_open(&self.window_id)
@@ -3043,8 +3044,7 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        if self.confirm_close {
-            self.confirm_close = false;
+        if self.confirm_close.take().is_some() {
             cx.notify();
             return;
         }
@@ -3624,7 +3624,7 @@ impl BrowserWindowView {
     }
 
     fn menu_or_prompt_holds_keys(&self, cx: &App) -> bool {
-        self.menu_blocks_commit_focus(cx) || self.confirm_close
+        self.menu_blocks_commit_focus(cx) || self.confirm_close.is_some()
     }
 
     fn retry_page_focus_after_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3929,10 +3929,9 @@ impl BrowserWindowView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.confirm_close {
+        if self.confirm_close.take().is_none() {
             return;
         }
-        self.confirm_close = false;
         cx.stop_propagation();
         cx.notify();
     }
@@ -5717,7 +5716,7 @@ impl BrowserWindowView {
         self.overlay_state.keyboard_overlay_open = keyboard_overlay_open;
         let install = self.host.extension_install(&self.window_id);
         let pin_open = self.host.pin_dialog_open(&self.window_id);
-        let window_dialog = self.confirm_close || install.is_some() || pin_open;
+        let window_dialog = self.confirm_close.is_some() || install.is_some() || pin_open;
         pane_overlay.unresponsive &= !window_dialog;
         let modal_occludes =
             window_dialog || crate::sidebar::tab_switcher::is_open(key) || sidebar_editor_open;
@@ -5963,8 +5962,10 @@ impl BrowserWindowView {
         };
         let floating_resize = layout.resize.filter(|_| layout.peek.is_some());
         let docked_resize = layout.resize.filter(|_| layout.peek.is_none());
-        let downloads_press_away =
-            downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
+        let downloads_press_away = downloads_open
+            && !command_bar_open
+            && !catcher_occludes
+            && self.confirm_close.is_none();
         let catcher_emit = self.emit.clone();
         let catcher_closes_popover = self.ui.menu.is_none()
             && !self.overlays.history_open()
@@ -6420,7 +6421,7 @@ impl BrowserWindowView {
                 },
             )
             .when_some(
-                install.filter(|_| !self.confirm_close && !pin_open),
+                install.filter(|_| self.confirm_close.is_none() && !pin_open),
                 |this, install| {
                     this.child(
                         deferred(gpui::hot_call!(
@@ -6432,7 +6433,7 @@ impl BrowserWindowView {
                     )
                 },
             )
-            .when(pin_open && !self.confirm_close, |this| {
+            .when(pin_open && self.confirm_close.is_none(), |this| {
                 let list = self.host.extensions(&self.window_id);
                 this.child(
                     deferred(gpui::hot_call!(
@@ -6668,7 +6669,7 @@ impl BrowserWindowView {
                 crate::onboarding::tour::overlay(&chrome, &self.emit, window, cx),
                 |this, tour| this.child(deferred(tour).with_priority(MODAL_PRIORITY)),
             )
-            .when(self.confirm_close, |this| {
+            .when(self.confirm_close.is_some(), |this| {
                 this.child(
                     deferred(close_with_downloads(&chrome, page, active_downloads.max(1)))
                         .with_priority(MODAL_PRIORITY),

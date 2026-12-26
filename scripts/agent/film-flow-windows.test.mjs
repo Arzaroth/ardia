@@ -11,7 +11,7 @@ import { FILMING, checkPublishedSum, filmsMainWindow, onHostedRunner, prepareDat
 
 const recorder = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
 const adapter = readFileSync(new URL("./film-flow-windows.mjs", import.meta.url), "utf8");
-const realStepsOf = (name) => SCENARIOS[name].actions.filter(({ type }) => type === "rpc").flatMap((action) => realSteps(action) ?? []);
+const realStepsOf = (name, { asPressed } = windowsDeps()) => SCENARIOS[name].actions.filter(({ type }) => type === "rpc").flatMap(({ method, params }) => realSteps({ method, params: asPressed(params) }) ?? []);
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), "film-windows-"));

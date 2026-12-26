@@ -33,7 +33,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn apply(&mut self, effect: ShellEffect, cx: &mut App) {
+    pub(crate) fn apply(&mut self, effect: ShellEffect, cx: &mut App) {
         match effect {
             ShellEffect::OpenBrowserWindow { window, kind, host } => {
                 self.open_browser_window(window, kind, host, cx)
@@ -461,18 +461,28 @@ impl Shell {
         if !coordinator.confirm_wanted(id) {
             return coordinator.unanswered_confirm(id);
         }
-        let shown = request
-            .window
-            .as_ref()
-            .and_then(|window| coordinator.gpui_window(window))
-            .or_else(|| cx.active_window());
+        let named = request.window.as_ref();
+        let named_handle = named.and_then(|window| coordinator.gpui_window(window));
+        let shown = if request.keeps_open_dialog {
+            named_handle.filter(|_| {
+                named.is_some_and(|window| crate::host_window::is_visible(&coordinator, window))
+            })
+        } else {
+            named_handle.or_else(|| cx.active_window())
+        };
         let prompt = shown.and_then(|handle| {
             handle
                 .update(cx, |_, window, cx| {
+                    let open = window.active_prompt_id();
+                    if request.keeps_open_dialog && open.is_some() {
+                        return None;
+                    }
                     let answer = request.prompt().show(window, cx, &request.title);
-                    (handle, answer, window.active_prompt_id())
+                    let drawn = window.active_prompt_id().filter(|id| open != Some(*id));
+                    Some((handle, answer, drawn))
                 })
                 .ok()
+                .flatten()
         });
         let Some((handle, prompt, drawn)) = prompt else {
             return coordinator.unanswered_confirm(id);

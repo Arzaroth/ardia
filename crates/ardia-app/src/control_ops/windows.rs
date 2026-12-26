@@ -8,12 +8,13 @@ use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, TabId, WindowId};
 use serde_json::{Value, json};
 
-use super::kit::{bad, no_window, or_done, refused};
+use super::kit::{bad, no_window, nobody_waits, or_done, refused};
 use super::table::{Done, SocketMethod, method};
 use super::targets::{
     ANY_WINDOW, LITTLE, NORMAL, Serving, container_arg, expect, openable, profile_arg, timer,
     window_of,
 };
+use crate::close_warnings::Warning;
 use crate::control_methods::{eligible_kind, eligible_tab};
 use crate::control_scope::PerScope;
 use crate::coordinator::{AppCoordinator, ShellEffect};
@@ -28,7 +29,7 @@ const FULL_SCREEN_LIMIT: Duration = Duration::from_secs(6);
 const CLOSE_WAIT: Duration = Duration::from_secs(100);
 const POLL: Duration = Duration::from_millis(50);
 const COORDINATE: f64 = 100_000.0;
-const UNSEEN: &str = "Ardia would have to ask first, and nobody can see that question here (its window isn't on screen, or Ardia runs in the background)";
+const UNSEEN: &str = "Ardia would have to ask first, and nobody can see that question here (its window isn't on screen or already shows a dialog, or Ardia runs in the background)";
 
 static FULL_SCREEN_TURNS: PerScope<HashSet<String>> = PerScope::new();
 static CLOSING: PerScope<HashSet<String>> = PerScope::new();
@@ -335,33 +336,44 @@ fn close_in(
         .engine_window(&w)
         .is_some_and(|engine| c.bridge.lock().closing_windows.contains_key(&engine));
     if busy || !claim(&CLOSING, w.as_str()) {
-        return done(Err(refused(format!(
-            "Window {w} is already closing or asking whether to close."
-        ))));
+        return done(Err(already_asking(&w)));
     }
-    let serving = Serving::new(c, connection, method);
-    let action = Action::CloseWindow { window: w.clone() };
-    let warning = crate::close_warnings::may_warn(&action)
-        .then(|| {
-            state
-                .reduce(
-                    action.clone(),
-                    ardia_state::store::now_ms(),
-                    c.store().ids(),
-                )
-                .ok()
-                .and_then(|(next, _)| crate::close_warnings::warning_for(&state, &next, &action))
-        })
-        .flatten()
-        .filter(|_| !crate::close_warnings::warnings_paused());
     let id = w.to_string();
     let finish = move |answer: Result<Value, ControlError>| {
         release(&CLOSING, &id);
         done(answer)
     };
-    let Some(warning) = warning else {
-        let _ = crate::close_warnings::without_warnings(|| c.dispatch_action(action));
-        return watch_close(c, w, serving, Box::new(finish));
+    let serving = Serving::new(c, connection, method);
+    ask_and_close(c, w, serving, None, Box::new(finish));
+}
+
+fn already_asking(w: &WindowId) -> ControlError {
+    refused(format!(
+        "Window {w} is already closing or asking whether to close."
+    ))
+}
+
+fn ask_and_close(
+    c: &AppCoordinator,
+    w: WindowId,
+    serving: Serving,
+    agreed: Option<&Warning>,
+    finish: Done,
+) {
+    if c.is_shutting_down() {
+        return finish(Err(ControlError::new("failed", "Ardia is shutting down.")));
+    }
+    let action = Action::CloseWindow { window: w.clone() };
+    let (asking, warning) = match c.begin_warning(&action, agreed, true) {
+        Ok(Some(begun)) => begun,
+        Ok(None) => {
+            if serving.still().is_err() {
+                return finish(Err(nobody_waits(&w, false)));
+            }
+            let _ = crate::close_warnings::without_warnings(|| c.dispatch_action(action));
+            return watch_close(c, w, serving, finish);
+        }
+        Err(crate::close_warnings::AlreadyAsking) => return finish(Err(already_asking(&w))),
     };
     if c.config.background || !native::visible(c, &w) {
         return finish(Err(refused(format!("Window {w} stayed open: {UNSEEN}."))));
@@ -373,9 +385,7 @@ fn close_in(
             match futures::future::select(&mut reply, crate::platform::question_poll(POLL)).await {
                 futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
                 futures::future::Either::Right((Err(_), _)) => {
-                    if !taken_away && !serving.serving() {
-                        taken_away = ask.take_away();
-                    }
+                    taken_away |= ask.take_away();
                     break (&mut reply).await.unwrap_or_default();
                 }
                 futures::future::Either::Right((Ok(()), _)) => {
@@ -385,40 +395,31 @@ fn close_in(
                 }
             }
         };
+        drop(asking);
+        if serving
+            .coordinator()
+            .is_some_and(|c| c.store().snapshot().window(w.as_str()).is_none())
+        {
+            return finish(Ok(json!({ "ok": true })));
+        }
         if ask.had_no_sheet() {
             return finish(Err(refused(format!("Window {w} stayed open: {UNSEEN}."))));
         }
         let Ok(coordinator) = serving.still() else {
-            let why =
-                if crate::request_ticket::current().is_some_and(|ticket| ticket.left().is_zero()) {
-                    "the close request ran out of time"
-                } else {
-                    "the client left or control was turned off before anyone answered"
-                };
-            let took = if taken_away {
-                ", so Ardia took the question away"
-            } else {
-                ""
-            };
-            return finish(Err(refused(format!(
-                "Window {w} stayed open: {why}{took}."
-            ))));
+            return finish(Err(nobody_waits(&w, taken_away)));
         };
         if answer.suppressed {
-            let _ = coordinator.dispatch_action(Action::UpdateSettings {
-                patch: warning.kind.silenced(),
-                from_sync: false,
-            });
+            coordinator.silence(warning.kind);
         }
         if !answer.confirmed {
-            return finish(Err(refused(format!(
-                "Window {w} stayed open: closing it was canceled."
-            ))));
+            let why = if taken_away {
+                "Ardia couldn't tell whether the client still waits, so it took the question away"
+            } else {
+                "closing it was canceled"
+            };
+            return finish(Err(refused(format!("Window {w} stayed open: {why}."))));
         }
-        let _ = crate::close_warnings::without_warnings(|| {
-            coordinator.dispatch_action(Action::CloseWindow { window: w.clone() })
-        });
-        watch_close(&coordinator, w, serving, Box::new(finish));
+        ask_and_close(&coordinator, w, serving, Some(&warning), finish);
     });
 }
 
