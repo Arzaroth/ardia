@@ -23,6 +23,12 @@ No workflow uses a GitHub App token of its own. When the budget runs out, every 
 | Caches (`scripts/ci/prune-caches.mjs`) | every 15 minutes, or a shepherd dispatch | 1 per 100 caches, 1 per deleted cache, and 1 per pull request (up to 20, then 1 per 100 open ones) whose caches no prefix rule already deletes | 0 |
 | Land nudge (`.github/land/nudge.cjs`) | `pull_request_target` | 0 while the board is under 5 minutes old (it reads `generatedAt` from an anonymous `git fetch` of `pr-board`); when it's older, at most 1 list of recent shepherd runs and 1 shepherd dispatch per nudge, with no retries | 0 |
 
+A `Land gate` pass no longer reads every PR in full, so these figures replace the ones in its row. It spends 1 point per
+25 PRs labelled `land` and 1 per 100 open PRs back to the last pass (all of them on a scheduled or manual run's first
+pass), then 1 per 10 PRs that changed since they were last judged, 1 per PR whose unresolved threads need an author, and
+1 or more per PR with over 200 checks. A queued PR nothing changed on is read again after 10 minutes. Measured on
+2026-12-26 with 22 queued PRs: 5 points for a minute pass, 11 for a run's first one.
+
 The schedules are best-effort: GitHub drops scheduled runs on this repository, and in one 48-hour stretch the
 shepherd's 5-minute cron and the sweep's 15-minute cron ran twice each (#6553). The Land nudge backs up the shepherd
 only. Its cost is bounded by the rate of pull request events, and its `land-nudge` concurrency group collapses a
@@ -40,6 +46,13 @@ sweep runs and one waits.
   anything a label decides, such as `run-ci` on an unvouched author's pull request, which a maintainer may have added
   or taken off while the run waited in the queue.
 - Decide who the author is (`TEAM.td`, a bot) before any read, and stop there when the rules don't apply to them.
+- Count a query's points before nesting a list in a list. GitHub charges one request per parent of each connection and
+  divides by 100, so `comments(first: 1)` inside `reviewThreads(first: 100)` inside 20 PRs is 2,000 requests: it took
+  a sweep page from 2 points to 22 and used up the whole budget every half hour (#16552). `gate.FACT_FIELDS` is also the
+  shepherd's, for every PR on its board. `rateLimit(dryRun: true) { cost }` prices a query for free, and
+  `.github/land/gate.test.cjs` holds each of the gate's queries to 1 point.
+- Stop before the budget is gone: a sweep that sees fewer than 500 points left waits for the reset and leaves them to
+  the checks a PR event starts.
 - Ask GraphQL for everything at once: `cla` reads the commits, the comments, the head and the signature file
   (`object(expression: "cla-signatures:signatures/cla-v1.json")`) in one query.
 - Write only what changes: compare the bot's comment, labels and statuses before writing them.

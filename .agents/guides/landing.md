@@ -56,9 +56,11 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      PR's head. Its concurrency group is per PR, so PRs never wait for each other, and a newer event on a PR replaces
      the one still running. `sweep` runs on the 15-minute schedule and on `workflow_dispatch` (the PR shepherd
      dispatches it when a PR's verdict drifted or still waits and no sweep is active). It alone notices a check or a
-     Codex review that finished: `gate.serve()` reads every PR labelled `land` and every PR updated since its last pass
-     once a minute while one of them waits, for up to 50 minutes. `Land` does not subscribe to `workflow_run`,
-     `check_run` or `issue_comment`, which avoids a run for every finished check.
+     Codex review that finished: once a minute while a PR waits, for up to 50 minutes, `gate.serve()` lists every PR
+     labelled `land` and every PR updated since its last pass, and reads in full only those whose checks, comments,
+     threads, head or base changed, or that it last read 10 minutes ago. It pauses while the GraphQL budget is low.
+     `Land` does not subscribe to `workflow_run`, `check_run` or `issue_comment`, which avoids a run for every finished
+     check.
      The two jobs can judge one head at once, so after writing a green the gate reads the head again and replaces the
      green if a `hold`, a failure or anything else arrived meanwhile.
      A sweep that gets no answer from GitHub for 2 minutes ends, and the next one starts over. A cancelled
