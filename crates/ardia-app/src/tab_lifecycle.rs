@@ -4302,6 +4302,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_first_power_reading_adds_no_pass_to_a_tab_switch() {
+        let world = World::new(1);
+        let hub = world.follow(UNREAD);
+        world.pump();
+        let before = world.app.reconcile_runs();
+        let tab = world.hidden[0].clone();
+        world.app.dispatch_quietly(Action::ActivateTab { tab });
+        world.pump();
+        assert_eq!(world.app.reconcile_runs(), before + 1);
+        hub.refresh_with(|| SAVING);
+        assert_eq!(world.app.queued_jobs(), 1);
+        assert_eq!(world.saver(), Some(true));
+        assert_eq!(world.app.reconcile_runs(), before + 1);
+    }
+
+    #[test]
     fn a_power_reading_that_came_before_anyone_listened_is_not_lost() {
         let world = World::new(0);
         world.pump();
