@@ -3,8 +3,12 @@ use crate::closed::Removed;
 use crate::ids::DownloadId;
 
 impl Tx<'_> {
-    pub(super) fn upsert_download(&mut self, download: Box<Download>) -> Result<(), ActionError> {
+    pub(super) fn upsert_download(
+        &mut self,
+        mut download: Box<Download>,
+    ) -> Result<(), ActionError> {
         let shown = self.s.downloads.get(download.id.as_str());
+        download.keep_address_cleared(shown);
         if shown == Some(&*download) {
             return Ok(());
         }
@@ -24,7 +28,9 @@ impl Tx<'_> {
             }
             return Ok(());
         }
-        Arc::make_mut(&mut self.s.downloads).upsert(*download);
+        let list = Arc::make_mut(&mut self.s.downloads);
+        list.clear_late_address(&mut download);
+        list.upsert(*download);
         if progress {
             self.out.changes.note_download_progress();
         } else {
@@ -132,6 +138,26 @@ impl Tx<'_> {
             Arc::make_mut(&mut self.s.downloads).clear_inactive_where(chosen);
         }
         self.note_removed_downloads(cleared);
+    }
+
+    pub(super) fn clear_download_addresses(
+        &mut self,
+        engine_profile: &str,
+        since: Option<Millis>,
+        until: Option<Millis>,
+    ) -> Result<(), ActionError> {
+        let Some(folder) = crate::downloads::saved_profile_folder(engine_profile) else {
+            return Ok(());
+        };
+        let since = since.map(|ms| ms as f64);
+        let list = Arc::make_mut(&mut self.s.downloads);
+        self.out.changes.in_memory = true;
+        if let Some(until) = until {
+            list.end_clearing_addresses(&folder, since, until as f64);
+        } else if list.begin_clearing_addresses(folder, since) > 0 {
+            self.out.changes.note(Topics::DOWNLOADS, false);
+        }
+        Ok(())
     }
 
     pub(super) fn end_private_downloads(&mut self, profile: &ProfileId) {

@@ -5,6 +5,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 mod capture_fixtures;
+mod downloads;
 mod extension_tabs;
 mod leaving;
 pub mod navigation;
@@ -1527,6 +1528,9 @@ impl BrowserEngine for MockBrowserEngine {
                 tab.info.can_go_forward = false;
             }
         }
+        let dir = state.profile(profile).map(|p| p.info.path.clone());
+        drop(state);
+        self.clear_ended_downloads(&dir.unwrap_or_default(), kinds, since_ms);
         Reply::ok(())
     }
 

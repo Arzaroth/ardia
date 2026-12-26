@@ -572,6 +572,11 @@ pub enum Action {
     ClearDownloads {
         window: Option<WindowId>,
     },
+    ClearDownloadAddresses {
+        engine_profile: String,
+        since: Option<Millis>,
+        until: Option<Millis>,
+    },
     RecordVisit {
         profile: ProfileId,
         url: String,

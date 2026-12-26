@@ -878,8 +878,9 @@ reproduced.
    Chrome's history swiper would act on; spelling and speech validate again.
 4. **Fixed (R1).** Sleeping is Chrome's in-place discard (`WebContentsDiscard`), and every discard of a hosted tab,
    Chrome's own included, reaches the app (`OnTabDiscardedChanged`).
-5. **Fixed (R1).** Clear Browsing Data goes through Chrome's BrowsingDataRemover (Chrome's history, site data and
-   cache for the range); the next-launch disk wipe is gone.
+5. **Fixed (R1).** Clear Browsing Data goes through Chrome's BrowsingDataRemover (Chrome's history, download records,
+   site data and cache for the range); the next-launch disk wipe is gone. The downloads list keeps its rows without
+   their addresses.
 6. **Fixed (R3).** Command bar "Share" and "Keyboard Shortcuts" did nothing: `runCommand` had no case for either.
    Both cases moved from `appIntegration.ts` into `runCommand`, which the menus and the bar share.
 7. **Fixed (R2).** Content blocker sheet: the fake "Update Lists" is gone; every ruleset shows under its category,

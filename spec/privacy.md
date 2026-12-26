@@ -135,8 +135,17 @@ document. The Incognito rules below are the same.
     it was on (#15905, #15906).
   - Pages an extension deletes, or that are deleted in Chromium's own settings (#15907).
   - The Back list of a closed WebKit tab when a single page is deleted (#15908).
-  - The addresses in the list of downloads (#15934).
   - A page deleted on another device that this computer's own history doesn't know (#15996).
+
+### Downloads when history is cleared
+
+- Clearing history on the desktop (Clear Browsing Data or `history.clear`) also removes the addresses of the profile's
+  downloads that started in the chosen time, from Ardia's list and from Chromium's (#15934). The rows and the downloaded
+  files stay. Such a row shows no site and can't copy its link.
+- A download that is still running goes on. Its address leaves Ardia's list at once and Chromium's when it ends. If
+  Chromium can't remove a record, Ardia asks again each time it reads Chromium's list.
+- Not covered: removing single pages from the history leaves downloads as they are, and the "where from" note macOS and
+  Windows keep on a downloaded file stays with the file.
 
 ## Which crashes an instance may send
 
