@@ -1575,6 +1575,44 @@ test("YouTube PiP follows replacement lines in the video player, CC state and na
   assert.deepEqual(reports().map((m) => m.text), ["one two", "trois", "", "native"]);
 });
 
+const pictureInPictureVideo = (state, handlers = []) => {
+  const env = loadPageScript({ overrides: withSessionArtworks([]) });
+  const video = playingVideo(env);
+  Object.assign(video, { currentTime: 60 }, state);
+  env.document.pictureInPictureElement = video;
+  const asked = [];
+  const session = env.sandbox.navigator.mediaSession;
+  for (const name of handlers) session.setActionHandler(name, (details) => asked.push(details));
+  const skip = (seconds) => env.receive("media", JSON.stringify({ action: "seekPictureInPictureBy", seconds }));
+  return { video, session, asked, skip };
+};
+
+test("a click on a live stream in Picture in Picture never seeks it, by the element or by the site", () => {
+  for (const handlers of [[], ["seekto"], ["seekforward", "seekbackward"]]) {
+    for (const reported of [false, true]) {
+      const { video, session, asked, skip } = pictureInPictureVideo({ duration: reported ? 90 : Infinity }, handlers);
+      if (reported) session.setPositionState({ duration: Infinity, position: 60 });
+      for (const seconds of [10, -10]) {
+        skip(seconds);
+        assert.equal(video.currentTime, 60, `${handlers} ${reported} ${seconds}`);
+        assert.deepEqual(asked, [], `${handlers} ${reported} ${seconds}`);
+      }
+    }
+  }
+});
+
+test("a click on a recorded video in Picture in Picture still skips 10 seconds", () => {
+  const plain = pictureInPictureVideo({ duration: 120 });
+  plain.skip(10);
+  assert.equal(plain.video.currentTime, 70);
+  plain.skip(-10);
+  assert.equal(plain.video.currentTime, 60);
+  const rewindable = pictureInPictureVideo({ duration: Infinity }, ["seekforward", "seekbackward"]);
+  rewindable.session.setPositionState({ duration: 3600, position: 3000 });
+  rewindable.skip(-10);
+  assert.deepEqual(rewindable.asked.map((call) => [call.action, call.seekOffset]), [["seekbackward", 10]]);
+});
+
 test("the sidebar's volume command sets the playing element's volume and unmutes it, and refuses anything outside 0 to 1", () => {
   const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
   const video = playingVideo(env);

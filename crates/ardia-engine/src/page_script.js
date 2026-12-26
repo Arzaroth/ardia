@@ -634,9 +634,9 @@
     while (el?.shadowRoot?.pictureInPictureElement) el = el.shadowRoot.pictureInPictureElement;
     return el;
   };
-  const mediaCommandTarget = (action, inPictureInPicture, pick) => {
+  const mediaCommandTarget = (action, inPictureInPicture, pick, timeline) => {
     if (action !== "seekPictureInPictureBy") return { action, el: pick() };
-    if (!inPictureInPicture) return null;
+    if (!inPictureInPicture || (timeline || inPictureInPicture).duration === Infinity) return null;
     return { action: "seekBy", el: typeof inPictureInPicture.currentTime === "number" ? inPictureInPicture : null };
   };
   const reachableMedia = () => [...new Set([...document.querySelectorAll("video,audio"), active, pictureInPictureMedia(document)])].filter((m) => typeof m?.currentTime === "number");
@@ -770,7 +770,7 @@
       return;
     }
     if (asked === "report") return refreshNowPlaying();
-    const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
+    const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]), timeline);
     if (!target) return;
     const { action, el } = target;
     const call = (name, details) => {
