@@ -14,8 +14,10 @@ use std::sync::OnceLock;
 mod apply_records;
 mod drops;
 mod extraction;
+mod parts;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
+pub use parts::{Outline, Overview, PART_BYTES};
 
 pub type Origin = (String, u64);
 
@@ -625,6 +627,30 @@ pub trait Transport {
     ) -> Result<Listing, TransportError> {
         let ids: Vec<String> = known.keys().cloned().collect();
         self.read(scope, &ids)
+    }
+
+    fn part_bytes(&self) -> u64 {
+        PART_BYTES
+    }
+
+    fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
+        self.read(scope, known).map(Overview::whole)
+    }
+
+    fn overview_known(
+        &self,
+        scope: &str,
+        known: &IndexMap<String, FileMeta>,
+    ) -> Result<Overview, TransportError> {
+        self.read_known(scope, known).map(Overview::whole)
+    }
+
+    fn read_files(
+        &self,
+        _scope: &str,
+        _ids: &[String],
+    ) -> Result<Vec<(String, String)>, TransportError> {
+        Ok(Vec::new())
     }
 
     fn read_for_recovery_known(
@@ -1469,21 +1495,44 @@ pub fn pull_settled(state: &ScopeState) -> bool {
         && !state.files.values().any(|f| f.k == FileKind::Bad)
 }
 
-fn vv_total(vv: &BTreeMap<String, u64>) -> u128 {
-    vv.values().map(|seq| u128::from(*seq)).sum()
-}
-
-fn ingest_order(a: &(String, SyncFile, u64), b: &(String, SyncFile, u64)) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (&a.1, &b.1) {
-        (SyncFile::Snapshot(x), SyncFile::Snapshot(y)) => vv_total(&x.vv)
-            .cmp(&vv_total(&y.vv))
-            .then(x.at.cmp(&y.at))
-            .then_with(|| utf16_order(&x.device, &y.device))
-            .then_with(|| utf16_order(&a.0, &b.0)),
-        (SyncFile::Snapshot(_), SyncFile::Log(_)) => Ordering::Less,
-        (SyncFile::Log(_), SyncFile::Snapshot(_)) => Ordering::Greater,
-        (SyncFile::Log(_), SyncFile::Log(_)) => Ordering::Equal,
+fn ingest(
+    state: &mut ScopeState,
+    id: &str,
+    file: &SyncFile,
+    bytes: u64,
+    clock: &mut Clock,
+    changed: &mut IndexSet<String>,
+) {
+    let (retry, meta) = match file {
+        SyncFile::Snapshot(snapshot) => (
+            ingest_snapshot(state, snapshot, clock, changed),
+            FileMeta {
+                d: snapshot.device.clone(),
+                k: FileKind::Snapshot,
+                s: None,
+                vv: Some(snapshot.vv.clone()),
+                at: snapshot.at,
+                b: Some(bytes),
+            },
+        ),
+        SyncFile::Log(log) => (
+            ingest_log(state, log, clock, changed),
+            FileMeta {
+                d: log.device.clone(),
+                k: FileKind::Log,
+                s: Some(log.seq),
+                vv: None,
+                at: log.at,
+                b: Some(bytes),
+            },
+        ),
+    };
+    state.damaged.shift_remove(id);
+    if let Some(at) = retry {
+        state.files.shift_remove(id);
+        state.runtime.retry_at.insert(id.to_owned(), at);
+    } else {
+        state.files.insert(id.to_owned(), meta);
     }
 }
 
@@ -1500,8 +1549,8 @@ pub fn pull(
         f.k != FileKind::Bad || bounded && (0..300_000).contains(&now.saturating_sub(f.at))
     };
     state.runtime.retry_at.retain(|_, at| now < *at);
-    let listing = if state.runtime.retry_at.is_empty() && state.files.values().all(known) {
-        transport.read_known(scope, &state.files)?
+    let overview = if state.runtime.retry_at.is_empty() && state.files.values().all(known) {
+        transport.overview_known(scope, &state.files)?
     } else {
         let ids: Vec<String> = state
             .files
@@ -1511,67 +1560,22 @@ pub fn pull(
             .chain(state.runtime.retry_at.keys())
             .cloned()
             .collect();
-        transport.read(scope, &ids)?
+        transport.overview(scope, &ids)?
     };
-    let mut changed = IndexSet::new();
-    let mut unreadable: Vec<String> = listing.damaged.iter().map(|(id, _)| id.clone()).collect();
-    let mut parsed: Vec<(String, SyncFile, u64)> = Vec::new();
-    for (id, payload) in &listing.files {
-        match parse_sync_file(payload) {
-            Some(file) => parsed.push((id.clone(), file, utf16_len(payload))),
-            None => unreadable.push(id.clone()),
-        }
-    }
-    parsed.sort_by(ingest_order);
-    for (id, file, b) in &parsed {
-        match file {
-            SyncFile::Snapshot(snapshot) => {
-                if let Some(at) = ingest_snapshot(state, snapshot, clock, &mut changed) {
-                    state.files.shift_remove(id);
-                    state.runtime.retry_at.insert(id.clone(), at);
-                    continue;
-                }
-                state.files.insert(
-                    id.clone(),
-                    FileMeta {
-                        d: snapshot.device.clone(),
-                        k: FileKind::Snapshot,
-                        s: None,
-                        vv: Some(snapshot.vv.clone()),
-                        at: snapshot.at,
-                        b: Some(*b),
-                    },
-                );
-            }
-            SyncFile::Log(log) => {
-                if let Some(at) = ingest_log(state, log, clock, &mut changed) {
-                    state.files.shift_remove(id);
-                    state.runtime.retry_at.insert(id.clone(), at);
-                    continue;
-                }
-                state.files.insert(
-                    id.clone(),
-                    FileMeta {
-                        d: log.device.clone(),
-                        k: FileKind::Log,
-                        s: Some(log.seq),
-                        vv: None,
-                        at: log.at,
-                        b: Some(*b),
-                    },
-                );
-            }
-        }
-    }
-    let present: HashSet<String> = listing.present.iter().cloned().collect();
+    let parts::Merged {
+        changed,
+        read,
+        unreadable,
+        pending,
+        present,
+    } = parts::merge_all(state, clock, transport, scope, overview)?;
     state.files.retain(|id, _| present.contains(id));
     state.runtime.retry_at.retain(|id, _| present.contains(id));
-    let read: Vec<String> = parsed.iter().map(|(id, _, _)| id.clone()).collect();
     note_file_health(
         state,
         &read,
         &unreadable,
-        &listing.pending,
+        &pending,
         &present,
         now,
         options.damaged_give_up,

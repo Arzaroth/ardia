@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ardia_state::sync_engine::IndexMap;
-use ardia_state::sync_engine::scope::{FileMeta, Listing, Transport, TransportError};
+use ardia_state::sync_engine::scope::{FileMeta, Listing, Overview, Transport, TransportError};
 use parking_lot::Mutex;
 
 use crate::host::QUIT_CHECK;
@@ -195,6 +195,35 @@ impl Transport for SyncFolder {
         known: &IndexMap<String, FileMeta>,
     ) -> Result<Listing, TransportError> {
         self.listed(scope, known.keys().cloned().collect())
+    }
+
+    fn part_bytes(&self) -> u64 {
+        self.vault.part_bytes()
+    }
+
+    fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
+        let (scope, known) = (scope.to_owned(), known.to_vec());
+        self.unless_quitting(move |vault| vault.overview(&scope, &known))
+            .unwrap_or(Err(TransportError::Cancelled))
+    }
+
+    fn overview_known(
+        &self,
+        scope: &str,
+        known: &IndexMap<String, FileMeta>,
+    ) -> Result<Overview, TransportError> {
+        let known: Vec<String> = known.keys().cloned().collect();
+        self.overview(scope, &known)
+    }
+
+    fn read_files(
+        &self,
+        scope: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, TransportError> {
+        let (scope, ids) = (scope.to_owned(), ids.to_vec());
+        self.unless_quitting(move |vault| vault.read_files(&scope, &ids))
+            .unwrap_or(Err(TransportError::Cancelled))
     }
 
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {

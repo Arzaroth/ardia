@@ -1,3 +1,4 @@
+mod parts;
 pub(crate) mod rejected;
 #[cfg(unix)]
 mod unix;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ardia_fs::{beneath::Folder, file_coordination};
-use ardia_state::sync_engine::scope::FileMeta;
+use ardia_state::sync_engine::scope::{FileMeta, Outline, Overview, PART_BYTES};
 use ardia_state::sync_engine::sync_core::{SyncKeys, is_tag, vault};
 use ardia_state::sync_engine::{IndexMap, Listing, Transport, TransportError};
 
@@ -120,6 +121,7 @@ pub struct Vault {
     keys: Arc<SyncKeys>,
     ubiquity: Arc<dyn Ubiquity>,
     sealed_limit: usize,
+    part_bytes: u64,
     drive: Option<Drive>,
     rejected: Arc<Rejected>,
 }
@@ -131,6 +133,7 @@ impl Vault {
             keys,
             ubiquity,
             sealed_limit: MAX_SEALED_FILE_BYTES,
+            part_bytes: PART_BYTES,
             drive: None,
             rejected: Arc::default(),
         }
@@ -142,6 +145,7 @@ impl Vault {
             keys,
             ubiquity: Arc::new(PlainFolders),
             sealed_limit: MEDIA_LIMIT,
+            part_bytes: PART_BYTES,
             drive: Some(Drive::new(credentials)),
             rejected: Arc::default(),
         }
@@ -161,6 +165,12 @@ impl Vault {
     #[cfg(test)]
     pub fn with_sealed_limit(mut self, limit: usize) -> Self {
         self.sealed_limit = limit;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_part_bytes(mut self, bytes: u64) -> Self {
+        self.part_bytes = bytes;
         self
     }
 
@@ -247,10 +257,26 @@ impl Vault {
     where
         F: Fn(&str) -> bool,
     {
+        self.look_through(scope, is_known, u64::MAX)
+            .map(|overview| overview.listing)
+    }
+
+    fn look_through<F>(
+        &self,
+        scope: &str,
+        is_known: F,
+        most_at_once: u64,
+    ) -> Result<Overview, TransportError>
+    where
+        F: Fn(&str) -> bool,
+    {
         if let Some(drive) = &self.drive {
-            return self.read_drive_with(drive, scope, &is_known);
+            return self
+                .read_drive_with(drive, scope, &is_known)
+                .map(Overview::whole);
         }
-        let mut listing = Listing::default();
+        let mut overview = Overview::default();
+        let listing = &mut overview.listing;
         let scope_tag = self.keys.scope_tag(scope);
         let directory = self.chain_path().join(&scope_tag);
         let mut before = self.rejected.take(&directory);
@@ -260,7 +286,7 @@ impl Vault {
         });
         let (folder, mut names) = match opened {
             Ok(found) => found,
-            Err(problem) if missing(&problem) => return self.chain_checked(listing),
+            Err(problem) if missing(&problem) => return self.chain_checked(overview),
             Err(_) if !self.chain_exists() => return Err(TransportError::ChainMissing),
             Err(problem) => return Err(TransportError::Unreadable(problem.to_string())),
         };
@@ -315,53 +341,25 @@ impl Vault {
             to_read.push((id.to_owned(), name));
         }
 
-        let read_one = |id: &str, name: &str| -> FileReadOutcome {
-            #[cfg(test)]
-            if TIMED_OUT_READS.lock().contains(id) {
-                return FileReadOutcome::TimedOut;
-            }
-            let path = directory.join(name);
-            let snapshot = || Snapshot::of(&folder, name);
-            let as_read = snapshot();
-            let modified = folder.regular_modified(name).ok().flatten();
-            let data = if modified.is_none() {
-                None
-            } else {
-                match file_coordination::read(&path, || {
-                    folder.read_bounded(name, self.sealed_limit)
-                }) {
-                    Err(file_coordination::CoordinationError::TimedOut) => {
-                        return FileReadOutcome::TimedOut;
-                    }
-                    Err(_) => None,
-                    Ok(read) => read.ok().flatten(),
-                }
-            };
-            let was_read = data.is_some();
-            let opened = data.and_then(|data| self.keys.open(&data, &scope_tag, id).ok());
-            match opened.and_then(|plain| hide_legacy_passwords(plain.as_slice(), &self.keys)) {
-                Some(payload) => FileReadOutcome::Opened(id.to_owned(), payload),
-                None => {
-                    let modified = folder.regular_modified(name).ok().flatten().or(modified);
-                    let rejected = as_read.filter(|seen| was_read && snapshot() == Some(*seen));
-                    FileReadOutcome::Damaged(id.to_owned(), age_ms(modified), rejected)
-                }
-            }
-        };
-
+        let outline = self.too_much_at_once(&folder, &to_read, most_at_once);
         let outcomes: Vec<FileReadOutcome> = super::vault_parallel::map_parallel_until(
             &to_read,
             PARALLEL_DECRYPT_THRESHOLD,
             MAX_DECRYPT_WORKERS,
-            |(id, name)| read_one(id, name),
+            |(id, name)| match self.read_one(&folder, &directory, &scope_tag, id, name) {
+                FileReadOutcome::Opened(id, payload) if outline => {
+                    FileReadOutcome::Outlined(Outline::of(id, &payload))
+                }
+                outcome => outcome,
+            },
             |outcome| matches!(outcome, FileReadOutcome::TimedOut),
         );
 
-        settle_read_outcomes(&mut listing, &to_read, outcomes, |id, snapshot| {
+        settle_read_outcomes(&mut overview, &to_read, outcomes, |id, snapshot| {
             rejected.add(id, snapshot, now)
         });
-        self.rejected.keep(directory.clone(), rejected);
-        self.chain_checked(listing)
+        self.rejected.keep(directory, rejected);
+        self.chain_checked(overview)
     }
 
     fn read_drive_with<F>(
@@ -441,9 +439,9 @@ impl Vault {
         self.open_chain()?.folder_at(scope_tag)
     }
 
-    fn chain_checked(&self, listing: Listing) -> Result<Listing, TransportError> {
+    fn chain_checked<T>(&self, found: T) -> Result<T, TransportError> {
         if self.chain_exists() {
-            Ok(listing)
+            Ok(found)
         } else {
             Err(TransportError::ChainMissing)
         }
@@ -523,6 +521,31 @@ impl Transport for Vault {
         self.read_scope_with(scope, |id| known.contains_key(id))
     }
 
+    fn part_bytes(&self) -> u64 {
+        self.part_bytes
+    }
+
+    fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
+        let known: HashSet<&str> = known.iter().map(String::as_str).collect();
+        self.look_through(scope, |id| known.contains(id), self.part_bytes)
+    }
+
+    fn overview_known(
+        &self,
+        scope: &str,
+        known: &IndexMap<String, FileMeta>,
+    ) -> Result<Overview, TransportError> {
+        self.look_through(scope, |id| known.contains_key(id), self.part_bytes)
+    }
+
+    fn read_files(
+        &self,
+        scope: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, TransportError> {
+        self.read_again(scope, ids)
+    }
+
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
         self.remove_files(scope, ids)
     }
@@ -533,6 +556,7 @@ const MAX_DECRYPT_WORKERS: usize = 4;
 
 enum FileReadOutcome {
     Opened(String, String),
+    Outlined(Outline),
     Damaged(String, i64, Option<Snapshot>),
     TimedOut,
 }
@@ -542,17 +566,25 @@ pub(crate) static TIMED_OUT_READS: parking_lot::Mutex<std::collections::BTreeSet
     parking_lot::Mutex::new(std::collections::BTreeSet::new());
 
 fn settle_read_outcomes(
-    listing: &mut Listing,
+    overview: &mut Overview,
     to_read: &[(String, String)],
     outcomes: Vec<FileReadOutcome>,
     mut reject: impl FnMut(String, Snapshot),
 ) {
+    let Overview {
+        listing,
+        too_much_at_once,
+    } = overview;
     let mut classified = HashSet::with_capacity(outcomes.len());
     for outcome in outcomes {
         match outcome {
             FileReadOutcome::Opened(id, payload) => {
                 classified.insert(id.clone());
                 listing.files.push((id, payload));
+            }
+            FileReadOutcome::Outlined(file) => {
+                classified.insert(file.id().to_owned());
+                too_much_at_once.push(file);
             }
             FileReadOutcome::Damaged(id, age, snapshot) => {
                 classified.insert(id.clone());
@@ -584,7 +616,7 @@ pub fn clock_now() -> i64 {
 fn every_read_is_opened_damaged_or_pending_exactly_once() {
     let files = ["a", "b", "c"].map(|id| (id.to_owned(), String::new()));
     for code in 0..64 {
-        let mut listing = Listing::default();
+        let mut overview = Overview::default();
         let mut outcomes = Vec::new();
         let mut expected = Listing::default();
         for (index, (id, _)) in files.iter().enumerate() {
@@ -606,7 +638,8 @@ fn every_read_is_opened_damaged_or_pending_exactly_once() {
             }
         }
         outcomes.reverse();
-        settle_read_outcomes(&mut listing, &files, outcomes, |_, _| unreachable!());
+        settle_read_outcomes(&mut overview, &files, outcomes, |_, _| unreachable!());
+        let mut listing = overview.listing;
         listing.files.sort();
         listing.damaged.sort();
         assert_eq!(listing, expected);
