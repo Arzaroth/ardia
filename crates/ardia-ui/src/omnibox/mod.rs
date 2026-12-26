@@ -14,6 +14,8 @@ pub mod pulse;
 mod selection;
 mod start_rows;
 #[cfg(test)]
+mod switch_in_this_window_tests;
+#[cfg(test)]
 mod switch_to_tab_tests;
 pub mod view;
 
@@ -1096,7 +1098,7 @@ impl CommandPanel {
             &self.typed,
             index,
             &state.tabs,
-            index::tab_rows(state, &profile),
+            index::tab_rows(state, &profile, window),
             &options,
         )
     }
@@ -2076,12 +2078,22 @@ mod tests {
         let all = start_urls(&s, &b);
         assert_eq!(
             all.len(),
-            5,
-            "pin copies in each window keep their own rows: {all:?}"
+            3,
+            "a pinned tab every window has is one row: {all:?}"
         );
         assert!(all.contains(&"https://one.com".to_owned()));
         assert!(all.contains(&"https://row.com".to_owned()));
         assert!(all.contains(&"https://tile.com".to_owned()));
+        let mut moved = s.clone();
+        for tab in Arc::make_mut(&mut moved.tabs).values_mut() {
+            if tab.window_id == a && tab.url == "https://row.com" {
+                Arc::make_mut(tab).url = "https://row.com/next".into();
+            }
+        }
+        let urls = start_urls(&moved, &b);
+        assert_eq!(urls.len(), 4, "a copy on another page keeps its row");
+        assert!(urls.contains(&"https://row.com".to_owned()));
+        assert!(urls.contains(&"https://row.com/next".to_owned()));
         let set = |s: &mut BrowserState, value: serde_json::Value| {
             s.apply(
                 ardia_state::actions::Action::UpdateSettings {

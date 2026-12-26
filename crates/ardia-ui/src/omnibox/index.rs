@@ -4,6 +4,7 @@ use crate::primitives::text_input::Edit;
 use ardia_profile::expect::{self, Kind};
 use ardia_profile::gate::{Gate, Held, hold};
 use ardia_state::history::History;
+use ardia_state::tab_share::command_bar_tabs;
 use ardia_state::{BrowserState, TabId, WindowId};
 use std::sync::{Arc, OnceLock};
 
@@ -78,11 +79,10 @@ impl Build {
 pub(super) fn tab_rows<'a>(
     state: &'a BrowserState,
     profile: &'a ardia_state::ProfileId,
+    window: &'a WindowId,
 ) -> impl Iterator<Item = OpenTabRow<'a>> {
-    state
-        .tabs
-        .values()
-        .filter(move |tab| &tab.profile_id == profile && !tab.live.peek)
+    std::iter::once_with(move || command_bar_tabs(state, profile, window))
+        .flatten()
         .map(|tab| OpenTabRow {
             id: &tab.id,
             url: &tab.url,
@@ -292,7 +292,7 @@ impl CommandPanel {
             self.session.prepare(
                 &indexed.index,
                 &state.tabs,
-                tab_rows(state, &profile),
+                tab_rows(state, &profile, window),
                 Self::switch_exempt(&self.came_from, state, window),
             );
         }
