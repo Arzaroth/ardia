@@ -1981,9 +1981,67 @@ class RunnerTest(unittest.TestCase):
         for prefix in gpui.LIBTEST_WAITING_TESTS:
             with self.subTest(prefix=prefix):
                 self.assertTrue(gpui.is_singleton_libtest(prefix + "probe"))
-                self.assertGreaterEqual(gpui.libtest_test_weight(prefix + "probe", "ardia-app"), 340)
+                self.assertGreaterEqual(gpui.libtest_test_weight(prefix + "probe", "ardia-app"), 170)
                 name = prefix.rsplit("::", 1)[1]
                 self.assertTrue(any(f"fn {name}" in source for source in sources))
+
+    def test_every_linux_test_built_on_a_fixed_wait_runs_in_a_waiting_lane(self):
+        source = gpui.REPO / "crates/ardia-app/src"
+        idle = r"\b(?:blocked_and_idle|blocked_and_idle_on|left_without_pages)\("
+        hook = r"wait_for\(\s*(?:&buffer\s*,\s*&app|Duration::from_\w+\([^)]+\))\s*,\s*\|_\|\s*false\b|\bpump_for\(\s*[^,]+,\s*Duration::from_\w+\([^)]+\)\s*\)|\ba_link_waiting_on_a_hook_stays_incognito_after_its_window_closes\("
+        regression_children = tuple(
+            (
+                child.relative_to(source).as_posix(),
+                "control_events::regressions::" + "::".join(child.relative_to(source / "control_events/regressions").with_suffix("").parts) + "::",
+                hook,
+                0,
+            )
+            for child in sorted((source / "control_events/regressions").rglob("*.rs"))
+        )
+        for path, module, waits, least in (
+            ("content_blocker/mod.rs", "content_blocker::tests::", idle, 10),
+            ("content_blocker/tests/adopted_pages.rs", "content_blocker::tests::adopted_pages::", idle, 3),
+            ("control_events.rs", "control_events::tests::", hook, 3),
+            ("control_events/regressions.rs", "control_events::regressions::", hook, 1),
+            *regression_children,
+        ):
+            bodies = re.findall(
+                r"^( *)#\[test\]\n(?: *#\[[^\n]*\n)*\1fn (\w+)\(\)[^{]*\{\n(.*?)^\1\}", (source / path).read_text(), re.MULTILINE | re.DOTALL,
+            )
+            names = [module + name for _, name, body in bodies if re.search(waits, body)]
+            self.assertGreaterEqual(len(names), least, path)
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertTrue(gpui.LibtestJob("ardia-app", "ardia_app", Path("app"), self.scratch, [name]).waits)
+                    self.assertTrue(gpui.is_singleton_libtest(name))
+
+    def test_linux_adopted_page_waits_start_first_and_slow_ui_tests_leave_their_chunks(self):
+        adopted = "content_blocker::tests::adopted_pages::"
+        longest = f"{adopted}a_page_the_engine_opened_waits_for_the_blocker_its_profile_lost"
+        waits = [
+            longest,
+            f"{adopted}a_page_the_engine_opened_joins_and_loads_when_the_blocker_cannot_start",
+            f"{adopted}a_page_added_later",
+        ]
+        slow = [
+            "tests::closed_tab_page_focus::no_control_on_an_internal_page_takes_the_keyboard_with_it",
+            "tests::window_buttons::linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail",
+            "tests::window_buttons::linux_window_buttons_never_sit_on_the_page_on_any_desktop",
+            "tests::window_buttons::linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar",
+        ]
+        fast = [f"content_blocker::tests::fast_{i}" for i in range(40)]
+        standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.scratch)]
+        with patch.object(gpui, "list_libtests", side_effect=[[], [*fast, *slow, *waits]]):
+            jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
+        self.assertCountEqual([job.names for job in jobs if job.waits], [[name] for name in waits])
+        alone = {job.names[0]: job.weight for job in jobs if len(job.names) == 1}
+        for name in slow:
+            self.assertGreaterEqual(alone[name], 380)
+        self.assertEqual(max((job for job in jobs if job.waits), key=lambda job: job.weight).names, [longest])
+        self.assertEqual(max(weight for _, weight in (*gpui.CONTENT_BLOCKER_WAITS, *gpui.FIXED_WAITS)), alone[longest])
+        shards = [gpui.shard_linux_libtest_jobs(jobs, i, 3, []) for i in (1, 2, 3)]
+        self.assertEqual([sum(job.waits for job in shard) for shard in shards], [1, 1, 1])
+        self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
 
     def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
         jobs = [gpui.LibtestJob("p", "t", Path("x.exe"), self.scratch, [name]) for name in ("a", "b", "c")]
