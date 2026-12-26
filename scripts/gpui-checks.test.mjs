@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -198,16 +198,16 @@ test("the macOS app test group runs the built dispatcher once per case and keeps
 });
 
 test("the macOS attached and dialogs harnesses get the features too", () => {
-  assert.equal(onlyCall(run(["attached"]), "cargo test"), "cargo test --locked -p gpui_platform --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test attached_macos");
-  assert.equal(onlyCall(run(["dialogs"]), "cargo test"), "cargo test --locked -p ardia-app --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test macos_harnesses -- quit_question_attached");
+  assert.equal(onlyCall(run(["attached"]), "cargo test"), "cargo test --locked -p gpui_platform -p ardia-test-features --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test attached_macos");
+  assert.equal(onlyCall(run(["dialogs"]), "cargo test"), "cargo test --locked -p ardia-app -p ardia-test-features --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test macos_harnesses -- quit_question_attached");
 });
 
 test("a Mac with a Metal compiler passes no shader feature", () => {
   const expected = {
     "--crates ardia-ui clippy": "cargo clippy --locked --no-deps -p ardia-ui -p ardia-test-features --all-targets -- -D warnings",
     check: "cargo check --locked --workspace --all-targets",
-    attached: "cargo test --locked -p gpui_platform --test attached_macos",
-    dialogs: "cargo test --locked -p ardia-app --test macos_harnesses -- quit_question_attached",
+    attached: "cargo test --locked -p gpui_platform -p ardia-test-features --test attached_macos",
+    dialogs: "cargo test --locked -p ardia-app -p ardia-test-features --test macos_harnesses -- quit_question_attached",
   };
   for (const [args, command] of Object.entries(expected)) {
     const result = run(args.split(" "), { metal: true });
@@ -219,6 +219,29 @@ test("a Mac with a Metal compiler passes no shader feature", () => {
   const tests = run(["--crates", "ardia-ui", "test"], { metal: true });
   assert.equal(tests.status, 0, tests.stderr);
   for (const line of tests.cargo.filter((entry) => entry.startsWith("cargo test"))) assert.doesNotMatch(line, /--features/, line);
+});
+
+test("on a Mac outside CI every step that builds a few crates shares the workspace's features", () => {
+  for (const args of [["--crates", "ardia-ui", "clippy"], ["--crates", "ardia-ui", "test"], ["--crates", "ardia-app,ardia-test-features", "clippy", "attached", "dialogs"], ["clippy"], ["attached"], ["dialogs"]]) {
+    const { status, stderr, cargo } = run(args, { metal: true });
+    assert.equal(status, 0, stderr);
+    assert.ok(cargo.length > 0, args.join(" "));
+    for (const line of cargo) assert.match(line, / -p ardia-test-features( |$)/, args.join(" "));
+  }
+  for (const args of [["--crates", "ardia-ui", "clippy", "test"], ["attached"], ["dialogs"]]) {
+    for (const line of run(args, { metal: true, env: { CI: "1", RUNNER_TEMP: root } }).cargo) assert.doesNotMatch(line, /ardia-test-features/, line);
+  }
+});
+
+test("every target of ardia-test-features needs a feature, so selecting it compiles no crate above the one that changed", () => {
+  const folder = join(repo, "crates", "ardia-test-features");
+  const targets = readFileSync(join(folder, "Cargo.toml"), "utf8").split(/^(?=\[)/m).filter((table) => /^\[\[(example|test|bench|bin)\]\]/.test(table));
+  const named = targets.map((table) => /^name = "([^"]+)"$/m.exec(table)?.[1]);
+  for (const table of targets) assert.match(table, /^required-features = \["[\w-]+"/m, table);
+  for (const kind of ["examples", "tests", "benches", "src"]) {
+    const files = existsSync(join(folder, kind)) ? readdirSync(join(folder, kind)).map((file) => file.replace(/\.rs$/, "")) : [];
+    assert.deepEqual(files.filter((file) => !named.includes(file)), [], `Cargo.toml must name each file of ${kind}/ with required-features`);
+  }
 });
 
 test("Linux never asks for xcrun and passes no extra feature", () => {

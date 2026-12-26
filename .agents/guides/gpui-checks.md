@@ -203,7 +203,7 @@ copy of the profile that lags (never the live one) to see which interaction and 
 
 ## Native quit questions on macOS
 
-`scripts/gpui-checks.sh dialogs` runs `cargo test --locked -p ardia-app --test macos_harnesses -- quit_question_attached` on macOS.
+`scripts/gpui-checks.sh dialogs` runs `cargo test --locked -p ardia-app -p ardia-test-features --test macos_harnesses -- quit_question_attached` on macOS.
 It uses an attached GPUI application, the real AppKit quit warning and the coordinator's engine-event pump.
 It waits for the native window and its Quit and suppression controls, then ends that quit with
 `terminateUnanswered` from a native timer that also runs the shell pump. The alert must become invisible without an answer.
