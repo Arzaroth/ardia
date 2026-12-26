@@ -4035,12 +4035,18 @@ function guardsMadeTooEarly(text, elsewhere = []) {
   });
 }
 
+const gpuiRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "third_party/gpui/*.rs"], { cwd: root, encoding: "utf8" })
+  .split("\0").filter((path) => path && existsSync(join(root, path)));
+
 test("then_some never makes a value that cleans up when it is dropped (#16332)", () => {
-  const gpuiRustPaths = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "third_party/gpui/*.rs"], { cwd: root, encoding: "utf8" })
-    .split("\0").filter((path) => path && existsSync(join(root, path)));
   assert.ok(gpuiRustPaths.length > 0);
   const early = guardsMadeTooEarlyIn([...crateRustPaths, ...gpuiRustPaths].map((path) => ({ path, text: read(path) })));
   assert.deepEqual(early, [], "then_some makes its value before it checks, so a refused one still runs its cleanup: return None first");
+});
+
+test("nothing unloads a keyboard layout, because Windows shares them between programs (#17201)", () => {
+  const unloading = [...crateRustPaths, ...gpuiRustPaths].filter((path) => /\bUnloadKeyboardLayout\b/.test(withoutComments(read(path))));
+  assert.deepEqual(unloading, [], "leave the layout loaded: another test program may be typing with it");
 });
 
 test("the early guard check follows a guard into the other files of its crate", () => {
