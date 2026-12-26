@@ -134,6 +134,7 @@ mod macos {
         hosted_window_presents_pinches_over_the_page_beneath_like_its_own,
         a_gesture_delivered_during_dispatch_is_dropped_without_deadlock,
         hosted_window_scales_and_fades_the_page_beneath,
+        hosted_window_swaps_a_page_renderer_without_a_crossfade,
         hosted_window_leaves_a_full_screen_page_to_its_window,
         a_native_fullscreen_window_uses_an_opaque_backdrop,
         a_native_fullscreen_window_keeps_behind_window_effects_opaque,
@@ -2365,6 +2366,59 @@ mod macos {
     const IDENTITY: Transform3D = Transform3D([
         1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
     ]);
+
+    fn hosted_window_swaps_a_page_renderer_without_a_crossfade() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, _) = open_hosted(&platform, 116, &host_window, None);
+        let hosted_page = |id: u64, own_actions: Option<&AnyObject>| unsafe {
+            let page: Retained<AnyObject> = msg_send![page_class(), new];
+            let layer: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![&*layer, setActions: own_actions];
+            let _: () = msg_send![&*page, setLayer: &*layer];
+            let _: () = msg_send![&*page, setWantsLayer: Bool::YES];
+            let attachment = window
+                .attach_native_view(
+                    NativeViewId::for_test(id),
+                    NonNull::from(&*page).cast::<c_void>(),
+                )
+                .expect("native views attach to hosted windows");
+            (page, layer, attachment)
+        };
+        let action = |layer: &AnyObject, key: &CStr| -> *mut AnyObject {
+            unsafe {
+                let actions: *mut AnyObject = msg_send![layer, actions];
+                if actions.is_null() {
+                    return ptr::null_mut();
+                }
+                msg_send![actions, objectForKey: &*ns_string(key)]
+            }
+        };
+        let nothing: *mut AnyObject = unsafe { msg_send![class!(NSNull), null] };
+
+        let (_page, layer, attachment) = hosted_page(116, None);
+        assert!(
+            ptr::eq(action(&layer, c"sublayers"), nothing),
+            "a hosted page shows its next renderer without Core Animation's crossfade"
+        );
+        drop(attachment);
+
+        let own: Retained<AnyObject> = unsafe {
+            msg_send![
+                class!(NSDictionary),
+                dictionaryWithObject: nothing,
+                forKey: &*ns_string(c"opacity")
+            ]
+        };
+        let (_page, layer, attachment) = hosted_page(117, Some(&own));
+        assert!(ptr::eq(action(&layer, c"opacity"), nothing));
+        assert!(
+            action(&layer, c"sublayers").is_null(),
+            "a page that sets its own layer actions keeps them"
+        );
+        drop(attachment);
+        drop(window);
+    }
 
     fn hosted_window_scales_and_fades_the_page_beneath() {
         let platform = MacPlatform::new_attached();

@@ -269,6 +269,27 @@ fn layer_is_top_down(view: &NSView) -> bool {
     }
 }
 
+fn show_sublayer_changes_at_once(view: &NSView) {
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    let Some(layer) = layer else {
+        return;
+    };
+    unsafe {
+        let delegate: *mut AnyObject = msg_send![&*layer, delegate];
+        let actions: *mut AnyObject = msg_send![&*layer, actions];
+        if !delegate.is_null() || !actions.is_null() {
+            return;
+        }
+        let nothing: Retained<AnyObject> = msg_send![class!(NSNull), null];
+        let actions: Retained<AnyObject> = msg_send![
+            class!(NSDictionary),
+            dictionaryWithObject: &*nothing,
+            forKey: objc2_foundation::ns_string!("sublayers")
+        ];
+        let _: () = msg_send![&*layer, setActions: &*actions];
+    }
+}
+
 fn clear_view_warp(view: &NSView) {
     let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
     let container = unsafe { view.superview() };
@@ -1009,6 +1030,7 @@ fn register_attachment(
     warming: bool,
 ) -> Box<dyn Any> {
     clear_view_warp(&view);
+    show_sublayer_changes_at_once(&view);
     let attached = AttachedView {
         id,
         view,
