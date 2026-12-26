@@ -294,6 +294,7 @@ pub struct Bridge {
     pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
     pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
+    pub(crate) offered_plain_clicks: HashSet<EngineTabId>,
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) little_downloads:
         HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,

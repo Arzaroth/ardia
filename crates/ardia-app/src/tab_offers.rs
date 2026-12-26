@@ -109,6 +109,7 @@ impl AppCoordinator {
         self.note_offered_link_click(&offer);
         match engine.adopt_offer(engine_window, &offer.id) {
             Ok(tab) => {
+                self.note_offered_plain_click(tab, offer.click);
                 let mut bridge = self.bridge.lock();
                 bridge.adopting_offers.insert(tab);
                 if new_tab_page {

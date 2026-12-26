@@ -78,6 +78,7 @@ class DictValue {
   std::optional<int> FindInt(std::string_view key) const { auto* v=Find(key); return v && v->is_int() ? std::optional<int>(static_cast<int>(v->GetDouble())):std::nullopt; }
   std::optional<bool> FindBool(std::string_view key) const { auto* v=Find(key); return v && v->is_bool() ? std::optional<bool>(v->GetBool()):std::nullopt; }
   const ListValue* FindList(std::string_view key) const;
+  bool contains(std::string_view key) const { return Find(key) != nullptr; }
   const DictValue* FindDict(std::string_view key) const { auto* v=Find(key); return v && v->is_dict() ? &v->GetDict():nullptr; }
   void Merge(DictValue v) { for (auto& [key,value] : v.data_) data_.insert_or_assign(key,std::move(value)); }
   DictValue Clone() const { DictValue v; for (const auto& [k,x]:data_) v.Set(k,x.Clone()); return v; }

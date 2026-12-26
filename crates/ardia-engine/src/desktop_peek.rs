@@ -9,10 +9,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub(super) fn send_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
-        if self.backend() != EngineBackend::Windows {
-            self.shared.note_unsupported_op();
-            return Err(EngineError::Unsupported(OTHER_SITES));
-        }
         let payload = {
             let state = self.shared.state.lock();
             let keys: Vec<&str> = pages

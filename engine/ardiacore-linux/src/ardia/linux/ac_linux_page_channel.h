@@ -83,6 +83,8 @@ class LinuxPageChannel : public content::WebContentsObserver,
   void RefreshPageConfig();
   LinuxLinkTabMatch MatchLinkTab(std::string_view first_url, std::string_view current_url, bool hidden, int tries,
                                  bool in_place);
+  uint64_t PlainClick() const;
+  static bool TakePlainClick(uint64_t click);
   void Post(const std::string& kind, const std::string& json) override;
   void NotePageScript(const blink::DocumentToken& document, int32_t script_id) override;
   base::CallbackListSubscription AddPageVideoListener(base::RepeatingClosure listener);

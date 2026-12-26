@@ -2172,12 +2172,7 @@ impl AppCoordinator {
         disposition: &str,
         url: &str,
     ) -> bool {
-        let keys = crate::new_tab_links::click_keys(
-            &crate::peek_links::last_mouse_up(),
-            self.clock_now(),
-            crate::peek_links::peek_test_hooks(),
-        )
-        .filter(|_| self.opened_by_click(tab, disposition));
+        let keys = self.keys_behind_link_tab(tab, disposition);
         crate::new_tab_links::route(
             &self.store.snapshot(),
             window,
@@ -2307,7 +2302,9 @@ impl AppCoordinator {
                 .engine()
                 .is_some_and(|engine| engine.tab_info(tab).is_ok());
         if !open {
-            self.bridge.lock().link_clicks.remove(&tab);
+            let mut bridge = self.bridge.lock();
+            bridge.link_clicks.remove(&tab);
+            bridge.offered_plain_clicks.remove(&tab);
         }
         open
     }

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{EngineTabId, PageMessage};
+use ardia_engine::{EngineTabId, OfferClick, PageMessage};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
@@ -337,7 +337,8 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_offered_link_click(&self, offer: &ardia_engine::TabOffer) {
-        let Some(opener) = offer.opener.filter(|_| offer.from_click) else {
+        let clicked = offer.click != OfferClick::None;
+        let Some(opener) = offer.opener.filter(|_| clicked) else {
             return;
         };
         self.bridge
@@ -419,6 +420,7 @@ impl AppCoordinator {
             notes.forget_blank(tab);
         }
         bridge.link_clicks.remove(&tab);
+        bridge.offered_plain_clicks.remove(&tab);
         bridge.link_waits.remove(&tab);
     }
 
@@ -429,6 +431,26 @@ impl AppCoordinator {
 
     pub(crate) fn opened_by_click(&self, tab: EngineTabId, disposition: &str) -> bool {
         !waits_for_click(disposition) || self.link_click(tab) != LinkClick::Unmatched
+    }
+
+    pub(crate) fn note_offered_plain_click(&self, tab: EngineTabId, click: OfferClick) {
+        if click == OfferClick::PlainMouse {
+            self.bridge.lock().offered_plain_clicks.insert(tab);
+        }
+    }
+
+    pub(crate) fn keys_behind_link_tab(&self, tab: EngineTabId, disposition: &str) -> Option<u8> {
+        if !self.opened_by_click(tab, disposition) {
+            return None;
+        }
+        if self.bridge.lock().offered_plain_clicks.contains(&tab) {
+            return Some(0);
+        }
+        crate::new_tab_links::click_keys(
+            &crate::peek_links::last_mouse_up(),
+            self.clock_now(),
+            crate::peek_links::peek_test_hooks(),
+        )
     }
 
     pub(crate) fn opened_by_plain_mouse_click(&self, tab: EngineTabId) -> bool {

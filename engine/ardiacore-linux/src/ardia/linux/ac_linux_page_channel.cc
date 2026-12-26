@@ -31,6 +31,7 @@
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/input/web_gesture_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/aura/client/drag_drop_client.h"
 #include "ui/aura/client/screen_position_client.h"
@@ -298,6 +299,14 @@ LinuxLinkTabMatch LinuxPageChannel::MatchLinkTab(std::string_view first_url, std
   attempt.in_place = in_place;
   attempt.now = now;
   return MatchLinuxLinkTab(new_tab_links_, attempt);
+}
+
+uint64_t LinuxPageChannel::PlainClick() const {
+  return Gate().PlainClick(surface_, Now());
+}
+
+bool LinuxPageChannel::TakePlainClick(uint64_t click) {
+  return Gate().TakePlainClick(click);
 }
 
 void LinuxPageChannel::ForgetDocument() {
@@ -570,6 +579,8 @@ void LinuxPageChannel::OnInputEvent(const content::RenderWidgetHost& widget, con
                                     input::InputEventSource source) {
   const auto type = event.GetType();
   if (!shell_ && ActivatingInput(type)) activating_input_at_ = Now();
+  if (!shell_ && (type == blink::WebInputEvent::Type::kRawKeyDown || type == blink::WebInputEvent::Type::kKeyDown))
+    Gate().NoteKey(static_cast<const blink::WebKeyboardEvent&>(event).windows_key_code);
   if (UserActivity(type) && Activity().Note(Now()) && ActivityListener())
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, ActivityListener());
   if (shell_ && blink::WebInputEvent::IsMouseEventType(type)) {
