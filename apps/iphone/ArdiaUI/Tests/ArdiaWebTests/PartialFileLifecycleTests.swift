@@ -191,6 +191,7 @@ import WebKit
     Self.sequences(Sim(privateGroup: privateGroup), [], into: &all)
     for (index, sequence) in all.enumerated() {
       try await Self.run(sequence, privateGroup: privateGroup, downloads: downloads, source: source, folder: base.appending(path: "run-\(index % 2)", directoryHint: .isDirectory))
+      await Task.yield()
     }
     #expect(all.count == (privateGroup ? 3_024 : 5_128))
   }
