@@ -166,7 +166,7 @@ execution environment.
   lockfile per UTC day by default. Setting `cache_window_hours` switches `main` to a fixed UTC window on both
   GitHub-hosted and non-Clippy Blacksmith runners (the window must divide 24; daily keys end in `YYYYMMDD` and
   shorter windows append their zero-padded starting hour, such as `-08` for 08:00 through 09:59 UTC). In `gpui.yml`,
-  `macos-lint` (`gpui-macos-clippy-v3` on Blacksmith, `components: clippy`) and `macos` (`gpui-macos-v3` on
+  `macos-lint` (`gpui-macos-clippy-v3` on Blacksmith, `components: clippy`) and `macos` (`gpui-macos-v4` on
   Blacksmith) both rotate on the Rust source tree. A two-hour window left Clippy rechecking `ardia-state` and
   everything above it on most pull requests, which kept the job over 60 seconds. `macos-lint` sets
   `CARGO_INCREMENTAL=1`: Cargo ignored `profile.dev.package.<crate>.incremental` on the runner, so its caches held no
@@ -192,6 +192,12 @@ execution environment.
   Keep the state of the test builds as well as the libraries. It is most of the 3 GB test cache, but without it an
   `ardia-state` edit took 105 to 116 seconds to build on 8 vCPUs instead of 39 to 41, and restoring the older 1 GB cache was only
   about 15 seconds faster (#16548).
+- `macos` compiles its tests incrementally too. On 6 vCPUs, three real pull request diffs rebuilt in 60, 62 and 33 seconds
+  instead of 100, 106 and 120 (#17133). `stage-macos-incremental` keeps the state of the slowest crates
+  (`MACOS_INCREMENTAL_UNITS`) in `target/macos-incremental` and fails when the build left none.
+  A cold build of only other crates, such as `ardia-doctor`, stages nothing and saves no cache. It adds 2.2 GB to the compressed
+  cache, about 11 seconds to download and unpack. Cargo names incremental units differently, so a cache built without it matches no
+  workspace crate: change the cache prefix with the setting. The bundle builds without it, and `prune-bundle` drops the state.
 - Pull requests restore the Windows test cache that `main` saved, so a push to `main` that changes shared or Windows code
   runs every Windows test when `main` last saved that cache 30 minutes ago or more (`windows-cache` in
   `gpui.yml`, `--refresh-windows` in `gpui-plan.py`). The age comes from the `gpui-windows-cache-saved` artifact, uploaded after the save. Before that, most pushes skipped Windows. Pull request builds took
@@ -228,7 +234,7 @@ execution environment.
 - `scripts/agent/run` on CI restores the Cargo cache the GPUI workflow saved on `main`: `macos` and `ubuntu` runs are on
   Blacksmith, where that cache lives. `--ci` without `--runner` picks Ubuntu unless the command, or a script it runs,
   needs a Mac (#13427), and prints which and why. `scripts/ci/agent-check-node.sh` skips Node and ast-grep only for a plain
-  `cargo` command that can't start them; anything it can't read gets both. The Mac run sets the same `RUSTFLAGS` as `GPUI macOS (native)`, or nothing in it
+  `cargo` command that can't start them; anything it can't read gets both. The Mac run sets the same `RUSTFLAGS` and `CARGO_INCREMENTAL` as `GPUI macOS (native)`, or nothing in it
   would match. The Ubuntu one links with lld where the GPUI job uses mold, so it still rebuilds. `macos-26` and
   `macos-15` runs build from scratch. Windows runs skip Cargo cache restore because `gpui-windows-v5` lives on Blacksmith in `-tar-v1` / `-tar-zstd-v2` format.
 

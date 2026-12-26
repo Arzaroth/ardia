@@ -954,7 +954,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_PROFILE_DEV_CODEGEN_UNITS: "128"
@@ -1011,7 +1011,7 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-macos-v3
+          cache_prefix: gpui-macos-v4
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || '' }}
           metal: "if-needed"
@@ -1095,6 +1095,9 @@ jobs:
             && needs.plan.outputs.macos_unify_crates_csv || '' }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
         run: |
+          if [[ -d target/macos-incremental ]]; then
+            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/macos-incremental target/debug/incremental
+          fi
           . scripts/lib/releases.sh
           MACOSX_DEPLOYMENT_TARGET="$(app_version_setting ARDIA_MIN_MACOS)"
           export MACOSX_DEPLOYMENT_TARGET
@@ -1138,14 +1141,17 @@ jobs:
         with:
           path: ~/.cache/gpui-film-tools
           key: ${{ steps.brew-cache.outputs.cache-primary-key }}
-      - &save-macos-cache
-        uses: ./.github/actions/rust-cache-save
+      - id: incremental
+        name: Keep the incremental state of the slowest crates
+        if: steps.env.outputs.save == 'true'
+        run: python3 -I scripts/ci/gpui-tests.py stage-macos-incremental
+      - uses: ./.github/actions/rust-cache-save
         with:
           metal_stamp: ${{ steps.env.outputs.metal_stamp }}
           xcode_build: ${{ steps.env.outputs.xcode_build }}
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           lock: ${{ steps.env.outputs.lock }}
-          save: ${{ steps.env.outputs.save }}
+          save: ${{ steps.env.outputs.save == 'true' && steps.incremental.outputs.staged == 'true' }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           crates: ${{ env.GPUI_CRATES }}
       - id: bundle-day
@@ -1186,6 +1192,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         env:
+          CARGO_INCREMENTAL: "0"
           MATCHED: ${{ steps.bundle-cache.outputs.cache-matched-key }}
         run: |
           if [[ -z "$MATCHED" ]]; then
@@ -1262,7 +1269,15 @@ jobs:
       - name: Prune superseded Clippy artifacts
         if: steps.env.outputs.save == 'true'
         run: python3 -I scripts/ci/gpui-tests.py prune-lint
-      - *save-macos-cache
+      - uses: ./.github/actions/rust-cache-save
+        with:
+          metal_stamp: ${{ steps.env.outputs.metal_stamp }}
+          xcode_build: ${{ steps.env.outputs.xcode_build }}
+          key_prefix: ${{ steps.env.outputs.key_prefix }}
+          lock: ${{ steps.env.outputs.lock }}
+          save: ${{ steps.env.outputs.save }}
+          main_scope: ${{ steps.env.outputs.main_scope }}
+          crates: ${{ env.GPUI_CRATES }}
 
   bundle:
     name: GPUI macOS bundle
@@ -1287,7 +1302,7 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-bundle-macos-v2
-          fallback_cache_prefix: gpui-macos-v3
+          fallback_cache_prefix: gpui-macos-v4
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           metal: "if-needed"
           restore_times: "false"

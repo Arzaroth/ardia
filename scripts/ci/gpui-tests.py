@@ -380,6 +380,10 @@ CLIPPY_INCREMENTAL_UNITS = (
     ("ardia_app-", 2), ("ardia_ui-", 1), ("integration-", 2), ("macos_harnesses-", 1),
     ("ardia_engine-", 2), ("ardia_state-", 1), ("ardia_webkit-", 2),
 )
+MACOS_INCREMENTAL_UNITS = (
+    ("ardia_app-", 2), ("ardia_ui-", 2), ("ardia_state-", 2), ("ardia_engine-", 2), ("ardia_webkit-", 2),
+    ("integration-", 2), ("macos_harnesses-", 1),
+)
 WINDOWS_INCREMENTAL_UNITS = (
     ("ardia_app-", 2), ("ardia_ui-", 2), ("ardia_state-", 2), ("ardia_engine-", 2), ("integration-", 1),
 )
@@ -956,6 +960,11 @@ def sticky_children(directory):
                 yield path
 
 
+def require_incremental(build):
+    if not any(sticky_children(target_root() / "debug" / "incremental")):
+        raise ValueError(f"{build} left no incremental state to cache; set CARGO_INCREMENTAL=1, because Cargo ignores per-package overrides on CI")
+
+
 def stage_incremental(name, units, profile="debug", cutoff=0):
     root = target_root()
     entries = list(sticky_children(root / profile / "incremental"))
@@ -966,6 +975,7 @@ def stage_incremental(name, units, profile="debug", cutoff=0):
         for path in sorted(candidates, key=lambda path: path.stat().st_mtime_ns, reverse=True)[:count]:
             saved.mkdir(exist_ok=True)
             path.rename(saved / path.name)
+    return saved.is_dir()
 
 
 def prune_orphaned_build_units(profile, cutoff):
@@ -1282,6 +1292,7 @@ def prune_bundle(messages):
         raise ValueError("missing built Ardia executable")
     prune_stale_artifacts(active, complete_graph=True)
     prune_compiler_outputs(debug, active, test_artifacts=active, macos=True)
+    shutil.rmtree(target_root() / "macos-incremental", ignore_errors=True)
 
 
 def prune_release(messages, target_dir, profile):
@@ -4172,6 +4183,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("prune-lint")
+    subparsers.add_parser("stage-macos-incremental")
     subparsers.add_parser("stage-windows-incremental").add_argument("profile")
     sticky_cmd = subparsers.add_parser("prune-sticky")
     sticky_cmd.add_argument("root", type=Path)
@@ -4263,9 +4275,16 @@ def main():
 def dispatch(args):
     if args.command == "prune-lint":
         prune_stale_artifacts(set(), cutoff=time.time() - 86400)
-        if not any(sticky_children(target_root() / "debug" / "incremental")):
-            raise ValueError("Clippy left no incremental state to cache; set CARGO_INCREMENTAL=1, because Cargo ignores per-package overrides on CI")
+        require_incremental("Clippy")
         stage_incremental("clippy-incremental", CLIPPY_INCREMENTAL_UNITS)
+    elif args.command == "stage-macos-incremental":
+        require_incremental("The macOS test build")
+        staged = stage_incremental("macos-incremental", MACOS_INCREMENTAL_UNITS)
+        if not staged:
+            print("==> built none of the slowest crates, so this run saves no Cargo cache", flush=True)
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with open(output, "a") as file:
+                file.write(f"staged={str(staged).lower()}\n")
     elif args.command == "stage-windows-incremental":
         stage_incremental("windows-incremental", WINDOWS_INCREMENTAL_UNITS, args.profile, time.time() - 2 * 86400)
     elif args.command == "prune-sticky":

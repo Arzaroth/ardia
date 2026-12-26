@@ -6414,6 +6414,31 @@ class WindowsArchiveTest(unittest.TestCase):
         self.assertNotEqual(empty.returncode, 0)
         self.assertIn("CARGO_INCREMENTAL=1", empty.stdout + empty.stderr)
 
+    def test_macos_incremental_state_keeps_the_newest_sessions_of_the_slowest_crates(self):
+        command = [sys.executable, "-I", str(gpui.REPO / "scripts/ci/gpui-tests.py"), "stage-macos-incremental"]
+        output = self.put("github-output", b"")
+        env = {**os.environ, "CARGO_TARGET_DIR": str(self.target.parent), "GITHUB_OUTPUT": str(output)}
+        saved = self.target.parent / "macos-incremental"
+        shutil.rmtree(self.target / "incremental", ignore_errors=True)
+        empty = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("CARGO_INCREMENTAL=1", empty.stdout + empty.stderr)
+        self.assertEqual(output.read_text(), "")
+        self.put("target/debug/incremental/ardia_doctor-0/session/query-cache.bin")
+        self.put("target/macos-incremental/ardia_app-9/session/query-cache.bin")
+        doctor = subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        self.assertIn("saves no Cargo cache", doctor.stdout)
+        self.assertFalse(saved.exists())
+        self.assertEqual(output.read_text(), "staged=false\n")
+        for crate, count in (("ardia_app", 3), ("ardia_ui", 1), ("macos_harnesses", 2), ("gpui", 1)):
+            for index in range(count):
+                entry = self.put(f"target/debug/incremental/{crate}-{index}/session/query-cache.bin")
+                os.utime(entry.parent.parent, (index + 1, index + 1))
+        subprocess.run(command, env=env, check=True)
+        self.assertEqual(output.read_text(), "staged=false\nstaged=true\n")
+        self.assertEqual({path.name for path in saved.iterdir()}, {"ardia_app-1", "ardia_app-2", "ardia_ui-0", "macos_harnesses-1"})
+        self.assertTrue((saved / "ardia_ui-0/session/query-cache.bin").is_file())
+
     def test_windows_incremental_state_keeps_the_newest_sessions_of_the_slowest_crates(self):
         profile, now = "x86_64-pc-windows-msvc/ci-package", time.time()
         for crate, ages in (("ardia_app", (3, 2, 1)), ("ardia_ui", (1, 3 * 86400)), ("gpui", (1,))):
@@ -6698,7 +6723,9 @@ class WindowsArchiveTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gpui.prune_bundle(self.put("bundle.jsonl", incomplete.encode()))
                 self.assertTrue(all(path.exists() for path in stale))
+            native_state = self.put("target/macos-incremental/ardia_app-1/session/query-cache.bin")
             gpui.prune_bundle(self.put("bundle.jsonl", messages.encode()))
+            self.assertFalse(native_state.exists())
             self.assertFalse([path for path in stale if path.exists()])
             records = [row for row in map(json.loads, cargo(build).splitlines()) if row["reason"] == "compiler-artifact"]
             self.assertEqual([row["target"]["name"] for row in records if not row["fresh"]], [])

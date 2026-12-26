@@ -46,7 +46,7 @@ jobs:
       contents: read
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: ${{ inputs.runner == 'ubuntu' && '1' || '0' }}
+      CARGO_INCREMENTAL: ${{ (inputs.runner == 'ubuntu' || inputs.runner == 'macos') && '1' || '0' }}
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -134,7 +134,7 @@ jobs:
       - id: cargo-cache
         if: inputs.runner == 'macos'
         env:
-          PREFIX: gpui-macos-v3
+          PREFIX: gpui-macos-v4
           XCODE: ${{ steps.xcode.outputs.build }}
         run: |
           channel=""
@@ -223,6 +223,9 @@ jobs:
           python-version: "3.12"
       - name: Reuse Cargo artifacts for unchanged sources
         run: |
+          if [[ -d target/macos-incremental ]]; then
+            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/macos-incremental target/debug/incremental
+          fi
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
           "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
