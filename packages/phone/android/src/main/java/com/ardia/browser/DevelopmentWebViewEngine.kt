@@ -249,6 +249,8 @@ class DevelopmentWebViewEngine(
 
     override fun existing(id: String): Page? = roster.page(id)
 
+    fun loadBehind(id: String, url: String): Boolean = roster.page(id)?.also { it.load(url) }?.also { roster.prime(id) } != null
+
     private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
 
     private val mediaSettle: Runnable = Runnable { mediaSettler.settle() }

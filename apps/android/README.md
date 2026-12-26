@@ -98,6 +98,13 @@ after a call is over, because WebView doesn't report when a page stops capturing
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
 
+## Retrying a download
+
+Retry opens the address in a background tab. `DownloadRetries` remembers which failed download the tab is for. Once the
+tab asks for the file it closes again and leaves the Archive, unless it showed a page before. The failed row goes when the
+retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
+but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
+
 ## Download addresses
 
 Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only

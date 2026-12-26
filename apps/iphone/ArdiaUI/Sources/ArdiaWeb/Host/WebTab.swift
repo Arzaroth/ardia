@@ -28,6 +28,8 @@ public final class WebTab: NSObject {
   private var screenProbe: Task<Void, Never>?
   private var findWatch: Task<Void, Never>?
   var desktopSiteHost: String?
+  var retry: DownloadRetry?
+  private var processEnds = 0
   private var pendingURL: URL?
   private var insets = UIEdgeInsets.zero
   private var heldInsets: UIEdgeInsets?
@@ -1104,12 +1106,15 @@ extension WebTab: WKNavigationDelegate {
     guard navigationResponse.isForMainFrame else { return .download }
     let canView = navigationResponse.canShowMIMEType
     let name = DownloadName.shown(suggested: navigationResponse.response.suggestedFilename, url: navigationResponse.response.url)
+    let earlierEnds = processEnds
     let answer = await ask(.download(fileName: name, canView: canView), host: navigationResponse.response.url?.host() ?? state.barHost)
     guard webView === self.webView else { return .cancel }
     switch answer {
     case .accepted: return .download
     case .viewed: return canView ? .allow : .cancel
-    default: return .cancel
+    default:
+      if processEnds == earlierEnds { session?.retryAnswered(self, starts: false) }
+      return .cancel
     }
   }
 
@@ -1201,6 +1206,7 @@ extension WebTab: WKNavigationDelegate {
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard webView === self.webView else { return }
+    processEnds += 1
     historyRepair?.next = nil
     endHistoryRepair()
     if state.media != nil {
@@ -1218,6 +1224,7 @@ extension WebTab: WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
     session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost)
+    session?.retryAnswered(self, starts: true)
   }
 
   public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
@@ -1227,6 +1234,7 @@ extension WebTab: WKNavigationDelegate {
       return true
     }
     session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost, confirm: navigationResponse.isForMainFrame ? nil : confirm)
+    session?.retryAnswered(self, starts: true)
   }
 
   public func webView(
