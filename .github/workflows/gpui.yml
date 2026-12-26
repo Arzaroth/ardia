@@ -746,6 +746,7 @@ jobs:
             /crates/ardia-app/tests/
             /crates/ardia-app/assets/
             /crates/ardia-webkit/assets/
+            /crates/ardia-webkit/tests/
             /crates/ardia-engine/tests/page_script.test.mjs
             /crates/ardia-mobile-sync/tests/vectors/
             /crates/ardia-state/tests/fixtures/

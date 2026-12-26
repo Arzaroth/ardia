@@ -224,6 +224,23 @@ mod tests {
     }
 
     #[test]
+    fn the_notification_script_gives_one_answer_everywhere() {
+        let tests =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/notify_page.test.mjs");
+        let ran = std::process::Command::new("node")
+            .arg("--test")
+            .arg(&tests)
+            .output()
+            .expect("node runs the notification script tests");
+        assert!(
+            ran.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[test]
     fn scripts_are_bundled() {
         for script in [
             WORLD_SCRIPT.as_str(),
