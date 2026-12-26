@@ -9,7 +9,7 @@
   };
   let muted = false;
   const mutedByUs = new WeakSet();
-  const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "loadedmetadata", "loadeddata", "seeked", "ratechange"];
+  const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "loadedmetadata", "loadeddata", "seeked", "ratechange", "durationchange"];
   const detached = new Set();
   const listened = new WeakSet();
   const heard = new WeakSet();
@@ -18,6 +18,7 @@
   let lastPipVideo = null;
   let pageActions = [];
   let pagePosition = null;
+  let pageEndless = false;
   const handlers = Object.create(null);
   const allMedia = () => {
     const list = Array.from(document.querySelectorAll("video, audio"));
@@ -56,6 +57,7 @@
     pagePosition.at = now;
     pagePosition.playing = playingNow;
   };
+  const durationOf = (m) => (pageEndless ? Infinity : pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m.duration);
   const positionOf = (m, state) => {
     if (!pagePosition) return isFinite(m.currentTime) ? m.currentTime : 0;
     advancePosition(state);
@@ -135,6 +137,7 @@
         playbackState: state,
         position: positionOf(m, state),
         duration: isFinite(duration) ? duration : null,
+        endless: durationOf(m) === Infinity,
         playbackRate: pagePosition ? pagePosition.playbackRate : m.playbackRate || 1,
         timestamp: Date.now(),
         hasVideo: m.tagName === "VIDEO" && m.videoWidth > 0,
@@ -173,6 +176,7 @@
   const onMedia = (e) => {
     const m = e.target;
     if (!(m instanceof HTMLMediaElement)) return;
+    if (e.type === "durationchange") return schedule();
     if (!m.isConnected) track(m);
     lastMedia = m;
     if (e.type === "play" || e.type === "playing") {
@@ -221,6 +225,7 @@
       pageActions = Array.isArray(data.actions) ? knownActions.filter((a) => data.actions.includes(a)) : [];
       const p = data.position;
       const finite = (n) => typeof n === "number" && isFinite(n);
+      pageEndless = !!p && p.endless === true;
       if (!p || !finite(p.position) || !finite(p.duration)) pagePosition = null;
       else {
         const sample = finite(p.id) ? p.id : null;
@@ -786,7 +791,7 @@
       else if (action === "toggle") isPlaying ? call("pause") || (m && m.pause()) : call("play") || (m && m.play());
       else if (action === "next") call("nexttrack");
       else if (action === "previous") call("previoustrack");
-      else if (action === "seekBy") {
+      else if (action === "seekBy" && !pageEndless && !(m && durationOf(m) === Infinity)) {
         const handled = seconds >= 0 ? call("seekforward", { seekOffset: seconds }) : call("seekbackward", { seekOffset: -seconds });
         if (!handled && m) {
           const state = isPlaying ? "playing" : "paused";

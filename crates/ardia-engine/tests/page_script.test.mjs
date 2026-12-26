@@ -1632,6 +1632,73 @@ test("the sidebar's volume command sets the playing element's volume and unmutes
   assert.equal(video.muted, true, "0 never unmutes");
 });
 
+const skippedVideo = (state, handlers = []) => {
+  const env = loadPageScript({ overrides: withSessionArtworks([]) });
+  const video = playingVideo(env);
+  Object.assign(video, { currentTime: 60 }, state);
+  const asked = [];
+  const session = env.sandbox.navigator.mediaSession;
+  for (const name of handlers) session.setActionHandler(name, (details) => asked.push(details));
+  const skip = (seconds) => env.receive("media", JSON.stringify({ action: "seekBy", seconds }));
+  return { video, session, asked, skip };
+};
+
+test("the 15 second buttons never seek a live stream, by the element or by the site", () => {
+  for (const handlers of [[], ["seekto"], ["seekforward", "seekbackward"]]) {
+    for (const reported of [false, true]) {
+      const { video, session, asked, skip } = skippedVideo({ duration: reported ? 90 : Infinity }, handlers);
+      if (reported) session.setPositionState({ duration: Infinity, position: 60 });
+      skip(15);
+      skip(-15);
+      assert.equal(video.currentTime, 60, `${handlers} ${reported}`);
+      assert.deepEqual(asked, [], `${handlers} ${reported}`);
+    }
+  }
+});
+
+test("the page tells the player whether its media is endless", () => {
+  const env = loadPageScript({ overrides: withSessionArtworks([]) });
+  const video = playingVideo(env);
+  assert.equal(nowPlayingReports(env).at(-1).endless, false);
+  const session = env.sandbox.navigator.mediaSession;
+  for (const [duration, timeline, endless] of [[Infinity, null, true], [Infinity, 3600, false], [90, Infinity, true], [NaN, null, false]]) {
+    video.duration = duration;
+    session.setPositionState(timeline ? { duration: timeline, position: 30 } : undefined);
+    env.receive("media", JSON.stringify({ action: "report" }));
+    env.flushTimers();
+    assert.equal(nowPlayingReports(env).at(-1).endless, endless, `${duration} ${timeline}`);
+  }
+  const state = { duration: 120, position: 30 };
+  session.setPositionState(state);
+  state.duration = Infinity;
+  env.receive("media", JSON.stringify({ action: "report" }));
+  env.flushTimers();
+  assert.equal(nowPlayingReports(env).at(-1).endless, false, "what the site changes later without telling the browser doesn't count");
+});
+
+test("a live stream that ends and gets a length is reported at once, so its buttons work again", () => {
+  const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+  const video = playingVideo(env);
+  video.duration = Infinity;
+  fireMedia(env, video, "durationchange");
+  assert.deepEqual([latestNowPlaying(env).endless, latestNowPlaying(env).duration], [true, null]);
+  video.duration = 3600;
+  fireMedia(env, video, "durationchange");
+  assert.deepEqual([latestNowPlaying(env).endless, latestNowPlaying(env).duration], [false, 3600]);
+});
+
+test("the 15 second buttons still skip a recorded video and a live one with a rewindable timeline", () => {
+  const plain = skippedVideo({ duration: 120 });
+  plain.skip(15);
+  assert.equal(plain.video.currentTime, 75);
+  plain.skip(-15);
+  assert.equal(plain.video.currentTime, 60);
+  const rewindable = skippedVideo({ duration: Infinity }, ["seekforward", "seekbackward"]);
+  rewindable.session.setPositionState({ duration: 3600, position: 3000 });
+  rewindable.skip(-15);
+  assert.deepEqual(rewindable.asked.map((call) => [call.action, call.seekOffset]), [["seekbackward", 15]]);
+});
+
 const latestNowPlaying = (env) => env.messages.findLast((m) => m.kind === "nowPlaying")?.data;
 
 const fireMedia = (env, media, type) => {
