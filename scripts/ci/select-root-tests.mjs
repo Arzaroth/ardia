@@ -19,15 +19,27 @@ const RUN_BY_ANOTHER_WORKFLOW = [
   /^needs Clang and llvm-profdata$/,
   /^needs lsof and (?:flock|lockf|a user who can be refused)$/,
   /^needs origin\/main$/,
+  / is a fallback the helper always searches$/,
 ];
+const RUN_BY_HAND = /\bARDIA_TEST_REAL_\w+/;
+const COMPARES_WITH_MAC = /process\.platform\s*[!=]==\s*"darwin"/;
+const SAME_ON_LINUX = new Set([
+  "scripts/ci/promises.test.mjs",
+  "scripts/ci/workflow-paths.test.mjs",
+  "scripts/linux/release-assets.test.mjs",
+]);
+const MAC_WORKFLOW = ".github/workflows/macos-scripts.yml";
+const MAC_SOURCE_PATTERN = /^(?:scripts|engine\/ardiacore|packages\/ardiacore|\.agents\/skills)\/(?!.*\.(?:md|json|tsv|patch)$)/s;
 const RUN_BY_NO_JOB_YET = [
   /^no v\* tags in this clone$/,
   /^needs cargo and this workspace's dependencies already fetched$/,
   /^pnpm isn't installed$/,
   /^needs lld-link$/,
+  /with cargo and a filled registry cache$/,
 ];
 const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SMALL_SUBSET_FILE_LIMIT = 20;
+const FILE_TIMEOUT_MS = 6 * 60_000;
 const HEAVY_WEIGHT_THRESHOLD = 150;
 const SHARD_ONE_BASE_PENALTY = 12;
 const SHARD_ONE_DOCS_PENALTY = 36;
@@ -301,11 +313,11 @@ export function namedPaths(testFile, source) {
   return named;
 }
 
-export function namesFile(named, file) {
+export function namesFile(named, file, folderDepth = 2) {
   if (named.has(file)) return true;
   for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
     const folder = file.slice(0, end);
-    if (folder.includes("/") && named.has(folder)) return true;
+    if (folder.split("/").length >= folderDepth && named.has(folder)) return true;
   }
   return false;
 }
@@ -321,6 +333,39 @@ export function scopedTestFiles({ globs, allGlobs, changedFiles, expand, namedPa
     if (changedFiles.some((file) => namesFile(named, file))) files.add(testFile);
   }
   return [...files].sort();
+}
+
+export function needsMac(testFile, source) {
+  return COMPARES_WITH_MAC.test(source) && !SAME_ON_LINUX.has(testFile);
+}
+
+const macNames = new Map();
+
+function macNamedPaths(testFile, source) {
+  const known = macNames.get(testFile);
+  if (known?.source === source) return known.named;
+  const named = namedPaths(testFile, source.replaceAll(".claude/skills/", ".agents/skills/"));
+  macNames.set(testFile, { source, named });
+  return named;
+}
+
+export function macTestFiles({ changedFiles, sources }) {
+  const tests = [...sources].filter(([testFile, source]) => needsMac(testFile, source));
+  const all = !changedFiles || changedFiles.includes(MAC_WORKFLOW);
+  const read = (changedFiles ?? []).filter((file) => MAC_SOURCE_PATTERN.test(file) && !TEST_FILE_PATTERN.test(file));
+  return tests.filter(([testFile, source]) => {
+    if (all || changedFiles.includes(testFile)) return true;
+    const named = macNamedPaths(testFile, source);
+    if (changedFiles.some((file) => named.has(file))) return true;
+    const script = testFile.replace(/\.test\.[cm]?[jt]s$/, "");
+    return read.some((file) => file === script || file.startsWith(`${script}.`) || file.startsWith(`${script}-`) || namesFile(named, file, 3));
+  }).map(([testFile]) => testFile).sort();
+}
+
+function selectedMacTests() {
+  const files = expandFromGitTree(readRootTestGlobs());
+  if (!files) throw new Error("git couldn't list this checkout's files");
+  return macTestFiles({ changedFiles: readChangedFiles(), sources: new Map(files.map((file) => [file, readFileSync(file, "utf8")])) });
 }
 
 function namedPathsOnDisk(testFile) {
@@ -426,6 +471,10 @@ export function skipExpected(reason, platform = process.platform) {
   return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
 }
 
+export function macSkipLeftOut(file, source, reason, platform = process.platform) {
+  return platform !== "darwin" && NEEDS_A_MAC.test(reason) && !RUN_BY_HAND.test(reason) && !needsMac(file, source);
+}
+
 export function knownIssueNotices(output, issues) {
   let catalog = issues;
   if (catalog === undefined) {
@@ -438,6 +487,18 @@ export function knownIssueNotices(output, issues) {
   if (!catalog || typeof catalog !== "object") return [];
   return Object.entries(catalog).flatMap(([issue, entry]) => (entry?.output ?? []).filter((text) => output.includes(text))
     .map((text) => `::notice::KNOWN ISSUE #${issue}: ${text} has failed before, see https://github.com/ardia-browser/ardia/issues/${issue}`));
+}
+
+function stopWithChildren(child) {
+  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).stdout ?? "";
+  const rows = table.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const family = [child.pid];
+  for (const parent of family) family.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
+  for (const pid of [...family, -child.pid]) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
 }
 
 function runTestFile(file) {
@@ -453,17 +514,28 @@ function runTestFile(file) {
       file,
     ], {
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
+    let timedOut = false;
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
+    const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      chunks.push(Buffer.from(`\n${file} didn't finish within ${limit / 1000} s, so it was stopped\n`));
+      stopWithChildren(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, limit);
     child.on("close", (code, signal) => {
+      clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
       const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
       rmSync(reports, { recursive: true, force: true });
-      const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason)) : [];
+      const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, readFileSync(file, "utf8"), reason)) : [];
       resolve({
         file,
-        code: (code ?? 1) || Number(surprises.length > 0),
+        code: (code ?? 1) || Number(timedOut || surprises.length > 0),
         signal,
         durationMs: Date.now() - started,
         output,
@@ -492,7 +564,7 @@ async function runPool(files, concurrency) {
         for (const notice of knownIssueNotices(outcome.output)) console.error(notice);
       }
       for (const { name, reason } of outcome.skips) console.log(`  SKIP ${name}: ${reason || "no reason given"}`);
-      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, or list the reason in scripts/ci/select-root-tests.mjs`);
+      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, list the reason in scripts/ci/select-root-tests.mjs, or, for a test only a Mac runs, compare process.platform with "darwin" in the file so macos-scripts.yml finds it`);
     }
   });
   await Promise.all(workers);
@@ -513,6 +585,24 @@ function runPlan() {
   console.log(`Planned root tests: full=${full} files=${files ? files.length : "all"} shards=${JSON.stringify(shards)}`);
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, `repo_shards=${JSON.stringify(shards)}\n`);
+  }
+}
+
+function runMacPlan() {
+  const files = selectedMacTests();
+  console.log(`Mac tests this change needs: ${files.length ? files.join(", ") : "none"}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `mac=${files.length > 0}\n`);
+}
+
+async function runMacTests() {
+  if (process.platform !== "darwin") throw new Error("--run-mac needs a Mac");
+  const files = selectedMacTests().sort((a, b) => fileWeight(b) - fileWeight(a));
+  if (!files.length) throw new Error("no Mac tests were selected, though the plan started this job");
+  const failed = (await runPool(files, availableParallelism())).filter((outcome) => outcome.code !== 0);
+  console.log(`${files.length - failed.length} of ${files.length} test files passed`);
+  if (failed.length) {
+    console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
+    process.exit(1);
   }
 }
 
@@ -559,8 +649,12 @@ if (isMain) {
     runPlan();
   } else if (process.argv.includes("--run")) {
     await runTests();
+  } else if (process.argv.includes("--plan-mac")) {
+    runMacPlan();
+  } else if (process.argv.includes("--run-mac")) {
+    await runMacTests();
   } else {
-    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run>");
+    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run|--plan-mac|--run-mac>");
     process.exit(64);
   }
 }

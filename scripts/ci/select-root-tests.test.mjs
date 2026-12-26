@@ -4,8 +4,9 @@ import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, globToRegExp, namedPaths, knownIssueNotices, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
+import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, globToRegExp, namedPaths, knownIssueNotices, macSkipLeftOut, macTestFiles, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import { isAlive } from "../lib/pid.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -455,6 +456,33 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs a browser. Download failed (the Linux workflow installs them)", "linux"), false);
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
+  assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
+});
+
+test("a test file that hangs is stopped and named", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-hang-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
+  assert.match(stderr, /hangs\.test\.mjs didn't finish within 1\.5 s, so it was stopped/);
+  assert.match(stderr, /Failed files: hangs\.test\.mjs/);
+  assert.equal(isAlive(Number(readFileSync(join(cwd, "pid"), "utf8"))), false, "the hung test itself is stopped too");
+});
+
+test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-left-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "leaves.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 60 & echo $! >pid"], { stdio: "inherit" }); });');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "2500" }, encoding: "utf8", timeout: 30_000 });
+  const left = Number(readFileSync(join(cwd, "pid"), "utf8"));
+  t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
+  assert.equal(status, 1, stderr);
+  assert.match(stderr, /leaves\.test\.mjs didn't finish within 2\.5 s, so it was stopped/);
+  assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too");
 });
 
 test("a root test failure with an open issue names that issue", () => {
@@ -491,4 +519,50 @@ test("every root test Checks skips is run unconditionally by Conventions", () =>
   for (const file of CONVENTIONS_OWNED_TESTS) {
     assert.ok(conventions.includes(file), `${file} is run by conventions.yml`);
   }
+});
+
+const macSources = () => new Map(rootTests().map((file) => [file, readFileSync(file, "utf8")]).filter(([file, source]) => needsMac(file, source)));
+
+test("a pull request runs the Mac-only tests it changes or whose scripts it changes, and starts no Mac otherwise", () => {
+  const sources = macSources();
+  const picked = (...changedFiles) => macTestFiles({ changedFiles, sources });
+  for (const file of ["scripts/lib/pid.test.mjs", "scripts/lib/app-pid.sh", "scripts/agent/config_matrix/live.py"]) {
+    assert.deepEqual(picked(file), ["scripts/lib/pid.test.mjs"], file);
+  }
+  assert.ok(picked(".agents/skills/release/scripts/feed.sh").includes("scripts/release/feed-sh.test.mjs"));
+  assert.ok(picked("scripts/dev-hot").includes("scripts/dev-hot.test.mjs"));
+  assert.ok(picked("packages/core-rs/scripts/build-xcframework.sh").includes("scripts/lib/cargo-path.test.mjs"), "a file named outside the script folders counts too");
+  assert.ok(picked("packages/ardiacore/prebuilt-engines.tsv").includes("packages/ardiacore/tests/engine-match.test.mjs"));
+  assert.ok(picked("engine/ardiacore/src/ardia/core/ac_video_upscaling.mm").includes("packages/ardiacore/tests/video-upscaling.test.mjs"));
+  for (const file of ["scripts/release/README.md", "crates/ardia-ui/src/lib.rs", "scripts/ci/promises.test.mjs", "scripts/lib/new.test.mjs"]) assert.deepEqual(picked(file), [], file);
+  const all = picked(".github/workflows/macos-scripts.yml");
+  assert.ok(all.length > 25);
+  assert.deepEqual(macTestFiles({ changedFiles: null, sources }), all, "an unreadable diff runs them all");
+  for (const file of ["quick-gate", "stable-gate"]) assert.ok(all.includes(`scripts/benchmarks/desktop/${file}.test.mjs`), `perf-gate.yml runs ${file} only by hand`);
+});
+
+test("a Mac-only skip in a file the Mac job can't find fails the Linux run", () => {
+  const found = `test("t", { skip: process.platform !== ${JSON.stringify("darwin")} && "needs codesign" }, () => {});`;
+  assert.equal(macSkipLeftOut("a.test.mjs", found, "needs codesign", "linux"), false);
+  assert.equal(macSkipLeftOut("a.test.mjs", 'import { onMac } from "./mac.mjs";', "needs codesign", "linux"), true);
+  assert.equal(macSkipLeftOut("scripts/ci/promises.test.mjs", found, "needs codesign", "linux"), true);
+  assert.equal(macSkipLeftOut("a.test.mjs", "", "needs a build Mac, where ARDIA_TEST_REAL_CARGO=1 starts cargo", "linux"), false);
+  assert.equal(macSkipLeftOut("a.test.mjs", "", "needs codesign", "darwin"), false);
+});
+
+test("the Mac job starts on every file that selects a test, and plans from the sources Checks plans from", () => {
+  const read = (name) => YAML.parse(readFileSync(`.github/workflows/${name}`, "utf8"));
+  const { on, jobs } = read("macos-scripts.yml");
+  const triggers = on.pull_request.paths.map(globToRegExp);
+  const sources = macSources();
+  const missed = trackedFiles().filter((file) => !triggers.some((trigger) => trigger.test(file)) && macTestFiles({ changedFiles: [file], sources }).length);
+  assert.deepEqual(missed, []);
+  for (const glob of allGlobs) {
+    const added = glob.replace("**/", "new/").replace("*", "new");
+    assert.ok(triggers.some((trigger) => trigger.test(added)), `a Mac-only test added at ${added} starts the workflow`);
+  }
+  assert.equal(jobs.plan.steps[0].with["sparse-checkout"], read("checks.yml").jobs.changes.steps[0].with["sparse-checkout"]);
+  assert.equal(jobs.plan["runs-on"], "ubuntu-24.04");
+  assert.equal(jobs.test.if, "${{ !cancelled() && needs.plan.outputs.mac == 'true' }}");
+  for (const id of ["plan", "test"]) assert.equal(jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["fetch-depth"], 2, `${id} compares the merge with its base`);
 });

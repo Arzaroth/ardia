@@ -53,6 +53,10 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   update both coverage checks in `release.yml`. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
   the median per-file timings in several full runs. Each shard computes the whole partition independently, so the
   shard 1 allowance uses fixed weights for four workers per runner, independent of local CPU availability.
+- **Mac-only root tests**: `macos-scripts.yml` runs them on a Mac when a pull request changes the test, its script, a
+  file the test names or a folder it names at least three levels deep. `select-root-tests.mjs` finds the tests by their
+  `process.platform` comparison with `"darwin"`, so there is no list to update. Files it reads any other way run only
+  before a release.
 - **Skipped root tests**: the root test job prints a `SKIP` line for every test that skips, and fails on one whose
   reason isn't about needing a Mac or listed in `scripts/ci/select-root-tests.mjs`. Always give a skip a reason. Get Chromium from
   `scripts/lib/test-chromium.mjs` and a built uBlock Origin from `patchedUblock` in `scripts/lib/ublock-pinned.mjs`.
