@@ -5,7 +5,7 @@ use ardia_state::model::PageEngine;
 use ardia_state::splits::{SplitSide, SplitView};
 use ardia_state::tabs::Tab;
 use ardia_state::windows::{BrowserWindow, WindowKind};
-use ardia_state::{Action, BrowserState, TabId};
+use ardia_state::{Action, BrowserState, TabId, WindowId};
 use ardia_ui::{HostCommand, UiHost};
 
 use crate::coordinator::AppCoordinator;
@@ -46,6 +46,12 @@ fn action_for(
         _ => None,
     };
     action.filter(|action| *action != LinkAction::Split || split_has_room(state, window))
+}
+
+fn beside(state: &BrowserState, tab: &TabId) -> Option<(WindowId, TabId)> {
+    let window = &state.tab(tab.as_str())?.window_id;
+    let front = state.active_tab(window.as_str())?.id.clone();
+    Some((window.clone(), front))
 }
 
 fn split_has_room(state: &BrowserState, window: &BrowserWindow) -> bool {
@@ -100,12 +106,27 @@ fn popup_route(
 
 impl AppCoordinator {
     pub fn open_webkit_link(&self, tab: &TabId, url: &str, click: LinkClick) -> bool {
-        let Some(action) = action_for(&self.store().snapshot(), tab, url, click) else {
+        let state = self.store().snapshot();
+        let Some(action) = action_for(&state, tab, url, click) else {
             return false;
         };
         spend_mouse_up();
+        let clicked_beside = beside(&state, tab);
         let (tab, url) = (tab.clone(), url.to_owned());
-        self.post(move |app| app.open_link(tab, action, url, None));
+        self.post(move |app| {
+            let now_beside = beside(&app.store().snapshot(), &tab);
+            match now_beside {
+                Some((window, front))
+                    if action == LinkAction::Split
+                        && front != tab
+                        && clicked_beside.is_some_and(|(_, clicked)| clicked != front) =>
+                {
+                    log::debug!("{front} came in front of {tab}, so its split link opens in it");
+                    app.send(HostCommand::Navigate(window, tab, url));
+                }
+                _ => app.open_link(tab, action, url, None),
+            }
+        });
         true
     }
 
@@ -525,5 +546,91 @@ mod tests {
         assert_eq!(little[0].url, OTHER);
         assert_eq!(little[0].profile_id, opener.tab.profile_id);
         assert_eq!(little[0].page.made_by, Some(PageEngine::Webkit));
+    }
+
+    struct Clicked {
+        app: std::sync::Arc<AppCoordinator>,
+        window: WindowId,
+        tab: TabId,
+    }
+
+    const LINK: &str = "https://page.example/split";
+
+    impl Clicked {
+        fn new(launch: &str) -> Self {
+            let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+                launch,
+            )));
+            let engine = std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+            let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+            app.set_waker(|| {});
+            app.start();
+            let window = app.store().snapshot().window_order[0].clone();
+            let tab = Self::open(&app, &window, "https://page.example/");
+            let clicked = Self { app, window, tab };
+            clicked.settle();
+            clicked
+        }
+
+        fn open(app: &AppCoordinator, window: &WindowId, url: &str) -> TabId {
+            app.store()
+                .dispatch(Action::NewTab {
+                    window: window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some(url.into()),
+                        ..ardia_state::actions::NewTab::default()
+                    },
+                })
+                .expect("a tab")
+                .tab
+                .expect("its id")
+        }
+
+        fn settle(&self) {
+            for _ in 0..12 {
+                self.app.poll_parked();
+                if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        }
+
+        fn split_click(&self) {
+            let click = LinkClick {
+                keys: KEY_OPTION | KEY_SHIFT,
+                main_frame: true,
+            };
+            assert!(self.app.open_webkit_link(&self.tab, LINK, click));
+        }
+
+        fn url(&self) -> String {
+            let state = self.app.store().snapshot();
+            state.tab(self.tab.as_str()).expect("the tab").url.clone()
+        }
+    }
+
+    #[test]
+    fn a_webkit_split_link_never_opens_beside_a_tab_that_came_in_front_after_the_click() {
+        let clicked = Clicked::new("webkit-split-moved");
+        clicked.split_click();
+        let other = Clicked::open(&clicked.app, &clicked.window, OTHER);
+        clicked.settle();
+        let state = clicked.app.store().snapshot();
+        assert!(state.split_of(other.as_str()).is_none(), "beside the other");
+        assert!(state.split_of(clicked.tab.as_str()).is_none());
+        assert_eq!(clicked.url(), LINK, "the link isn't lost");
+        let front = state.active_tab(clicked.window.as_str()).map(|t| &t.id);
+        assert_eq!(front, Some(&other), "and the person stays where they went");
+    }
+
+    #[test]
+    fn a_webkit_split_link_opens_beside_its_tab_when_nothing_moved() {
+        let clicked = Clicked::new("webkit-split-still");
+        clicked.split_click();
+        clicked.settle();
+        let state = clicked.app.store().snapshot();
+        let split = state.split_of(clicked.tab.as_str()).expect("a split");
+        assert_eq!(split.tab_ids().len(), 2);
+        assert_eq!(clicked.url(), "https://page.example/");
     }
 }
