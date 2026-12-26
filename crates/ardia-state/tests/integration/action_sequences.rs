@@ -1732,6 +1732,37 @@ fn splitting_beside_a_sleeping_pin_open_elsewhere_keeps_the_page_it_was_on() {
 }
 
 #[test]
+fn a_page_loading_in_one_window_keeps_the_page_its_pin_waits_for_in_another() {
+    use Op::*;
+    replay(&[
+        Pin(0, 1),
+        Navigate(0),
+        Close(vec![0], false),
+        SplitPane(0, 0),
+        NewTab(0, false, None, false),
+        RemovePane(0),
+        Duplicate(0),
+        Reopen(None),
+        TearOff(vec![131]),
+        DropPinnedRows(vec![38], None),
+        SplitBeside(179, 0),
+        PinnedUrl(221, true),
+        NewTab(0, false, None, false),
+        NewTab(0, false, None, false),
+        ReplaceSplitPane(0, 49, 138),
+        NewTab(0, false, None, false),
+        ReplaceSplitPane(0, 0, 102),
+        SplitPane(0, 0),
+        Duplicate(0),
+        Close(vec![33], false),
+        NewTab(0, false, None, false),
+        Pin(6, 1),
+        Reopen(None),
+        Commit(13, false),
+    ]);
+}
+
+#[test]
 fn forgetting_a_tab_after_duplicating_a_pinned_automatic_group_keeps_pins_on_top() {
     use Op::*;
     replay(&[
