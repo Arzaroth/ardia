@@ -98,6 +98,18 @@ no-raw-alpha-const crates/ardia-ui/src/content/peek_overlay.rs::LEAST_SHOWN_OPAC
 padded-resizing-box crates/ardia-ui/src/content/pane_handle.rs::pane_handle the top padding places the capsule inside its strip; fitting it into the strip is #11860
 padded-resizing-box crates/ardia-ui/src/bookmarks_bar/menus.rs::render_panels the folder list is never shorter than three rows, which hold both row insets
 active-window-from-main-window-alone third_party/gpui/gpui_macos/src/window.rs::open a new sheet hangs off the main window, and automatic tabbing joins the main window's tab group
+file-change-by-times-alone crates/ardia-mobile-sync/src/folder.rs::list lists the folder for the phone; nothing here decides whether a file changed
+file-change-by-times-alone crates/ardia-sync/src/lib.rs::stalled_migration_stop_and_away_folder_keep_key_and_handle_unchecked_sync_json a test that checks a 1 TB file is left alone
+file-change-by-times-alone crates/ardia-sync/src/folder_news.rs::at also compares vault::held, the inode, and on Windows the file's ID since #16798
+file-change-by-times-alone crates/ardia-app/src/plugins/v3/host/fs.rs::stat tells a plugin a file's size and times; it compares nothing
+file-change-by-times-alone crates/ardia-app/src/user_scripts/path_tree/portable.rs::stamp_of only for systems without file IDs, and unix tests
+file-change-by-times-alone crates/ardia-mobile-store/src/legacy/files.rs::family_stamp also compares the inode and the contents
+file-change-by-times-alone crates/ardia-state/src/downloads.rs::with_id takes the file's device and inode, or its ID on Windows, from the caller
+file-change-by-times-alone crates/ardia-sync/src/store/migrate.rs::unread_identity an old state file too big to read; only decides whether moving it is tried again
+file-change-by-times-alone crates/ardia-app/src/favicons/cleanup.rs::prune_disk removes the oldest icons to stay under a size
+file-change-by-times-alone crates/ardia-app/src/favicons.rs::read_cached a cached icon's age and size limit
+file-change-by-times-alone crates/ardia-telemetry/src/native_crash.rs::read_since crash reports newer than a moment, up to a size
+file-change-by-times-alone crates/ardia-telemetry/src/native_crash/dump_scan.rs::dump_in when a dump was made, and whether it is empty
 idle-wakeup crates/ardia-app/src/plugins/official/fetch.rs::download active plugin transfer cancellation and stall watchdog
 idle-wakeup crates/ardia-app/src/plugins/v3/host/fs.rs::print_file active print command with a deadline and plugin cancellation
 idle-wakeup crates/ardia-app/src/control_ops/logpoints.rs::held_for opening an inspection session until OPENING_WAIT

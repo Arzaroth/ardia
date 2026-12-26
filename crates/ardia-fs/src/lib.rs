@@ -11,6 +11,7 @@ pub use beneath_windows as beneath;
 pub mod beneath;
 pub mod durable;
 pub mod file_coordination;
+pub mod file_id;
 pub mod fs_modes;
 pub mod opened_file;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]

@@ -995,6 +995,13 @@ fn seen_content_reports_unchanged_only_for_a_repeated_identity() {
     fs::write(&file, b"one two").unwrap();
     assert!(!seen.unchanged(&file, identity()));
     assert!(seen.unchanged(&file, identity()));
+    let other = folder.join("two.nns");
+    fs::write(&other, b"two one").unwrap();
+    ardia_fs::file_id::give_the_same_times([&file, &other]);
+    assert!(!seen.unchanged(&file, identity()));
+    assert!(seen.unchanged(&file, identity()));
+    fs::rename(&other, &file).unwrap();
+    assert!(!seen.unchanged(&file, identity()), "a replaced file");
     seen.forget(&folder);
     assert!(!seen.unchanged(&file, identity()));
     fs::remove_file(&file).unwrap();
