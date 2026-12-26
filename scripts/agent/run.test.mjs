@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -188,13 +189,20 @@ test("on battery the command goes to CI: a snapshot of the working tree is pushe
   assert.doesNotMatch(readFileSync(ghLog, "utf8"), /actions\/runs\/5150 --jq \.status/, "the wait read the shared CI status cache, not GitHub");
 });
 
-test("a spent rate limit delays the CI run until it resets, and never past --timeout", () => {
-  const [limits, starts, now, clockBin] = ["gh-limits", "gh-starts", "fake-now", "clock-bin"].map((name) => join(scratch, name));
+function fakeClock() {
+  const clockBin = mkdtempSync(join(scratch, "clock-bin-"));
+  const now = join(clockBin, "now");
   const began = 1_800_000_000;
-  mkdirSync(clockBin);
+  writeFileSync(now, `${began}\n`);
   writeFileSync(join(clockBin, "date"), `#!/bin/bash\n[ "$*" = "+%s" ] && exec cat "${now}"\nexec /bin/date "$@"\n`);
   writeFileSync(join(clockBin, "sleep"), `#!/bin/bash\necho $(($(cat "${now}") + $1)) > "${now}"\n`);
   for (const name of ["date", "sleep"]) chmodSync(join(clockBin, name), 0o755);
+  return { began, now, clockBin };
+}
+
+test("a spent rate limit delays the CI run until it resets, and never past --timeout", () => {
+  const [limits, starts] = ["gh-limits", "gh-starts"].map((name) => join(scratch, name));
+  const { began, now, clockBin } = fakeClock();
   const start = (resets, ...options) => {
     writeFileSync(limits, resets.map((reset) => `${began + reset}\n`).join(""));
     writeFileSync(starts, "");
@@ -755,7 +763,8 @@ test("a Linux run never goes to another Mac, and the guards' opt-in doesn't keep
   assert.match(logTail(ghLog, ghBefore), /dispatches/);
 });
 
-function runWithPushWrapper(failCount, errorText) {
+function runWithPushWrapper(failCount, errorText, stalledAt) {
+  const { began, clockBin } = fakeClock();
   const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   const wrapBin = mkdtempSync(join(scratch, "git-wrap-"));
   const pushLog = join(wrapBin, "pushes.log");
@@ -763,10 +772,11 @@ function runWithPushWrapper(failCount, errorText) {
     join(wrapBin, "git"),
     `#!/bin/bash
 if [ "$1" = "push" ] && [[ " $* " != *" --delete "* ]]; then
-  echo "$*" >> "${pushLog}"
+  date +%s >> "${pushLog}"
   n=$(wc -l < "${pushLog}" | tr -d ' ')
   if [ "$n" -le "${failCount}" ]; then
-    echo "${errorText}" >&2
+    ${stalledAt ? `exec "${realGit}" -c "url.${stalledAt}.insteadOf=${origin}" "$@"` : ""}
+    printf '%s\\n' '${errorText.replaceAll("'", "'\\''")}' >&2
     exit 1
   fi
 fi
@@ -778,16 +788,17 @@ exec "${realGit}" "$@"
   const result = spawnSync(runScript, ["--ci", "--", "true"], {
     cwd: repo,
     env: env({
-      PATH: `${wrapBin}:${bin}:${process.env.PATH}`,
+      PATH: `${wrapBin}:${clockBin}:${bin}:${process.env.PATH}`,
       FAKE_GH_SIGNED_IN: "1",
       FAKE_GH_CONCLUSION: "success",
+      AC_RUN_PUSH_STALL: "1",
     }),
     encoding: "utf8",
     timeout: 60_000,
   });
-  const pushes = existsSync(pushLog) ? readFileSync(pushLog, "utf8").trim().split("\n").filter(Boolean).length : 0;
+  const pushedAt = existsSync(pushLog) ? readFileSync(pushLog, "utf8").trim().split("\n").filter(Boolean).map((at) => Number(at) - began) : [];
   const dispatched = (existsSync(ghLog) ? readFileSync(ghLog, "utf8").slice(ghBefore) : "").includes("dispatches");
-  return { result, pushes, dispatched };
+  return { result, pushes: pushedAt.length, pushedAt, dispatched };
 }
 
 function nestedChecksRun(args, extra) {
@@ -886,8 +897,62 @@ test("agent-check push succeeds on the first try, retries once on a failure, and
   assert.equal(twoFailures.result.status, 75, twoFailures.result.stderr);
   assert.equal(twoFailures.pushes, 2);
   assert.equal(twoFailures.dispatched, false);
-  assert.match(twoFailures.result.stderr, /after two tries.*fatal: remote hung up unexpectedly/);
+  assert.match(twoFailures.result.stderr, /after 2 tries.*fatal: remote hung up unexpectedly/);
 });
+
+const unresolved = "fatal: unable to access 'https://github.com/ardia-browser/ardia.git/': Could not resolve host: github.com";
+
+test("a push to CI waits out a network drop, with growing pauses", { skip: !canLock && "needs lockf or flock" }, () => {
+  const { result, pushedAt, dispatched } = runWithPushWrapper(4, unresolved);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(pushedAt, [0, 2, 6, 14, 30]);
+  assert.equal(dispatched, true);
+  assert.match(result.stderr, /couldn't reach origin \(fatal: .*Could not resolve host: github\.com\); trying again in 2s/);
+});
+
+test("a push to CI gives up after 3 minutes without a network", { skip: !canLock && "needs lockf or flock" }, () => {
+  const { result, pushedAt, dispatched } = runWithPushWrapper(1000, unresolved);
+  assert.equal(result.status, 75, result.stderr);
+  assert.deepEqual(pushedAt, [0, 2, 6, 14, 30, 60, 90, 120, 150, 180]);
+  assert.equal(dispatched, false);
+  assert.match(result.stderr, /after 10 tries; CI can't take it\. git said: .*Could not resolve host/);
+});
+
+test("a push to CI that gets no answer is stopped and tried again", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const silent = createServer(() => {});
+  t.after(() => silent.close());
+  await new Promise((listening) => silent.listen(0, "127.0.0.1", listening));
+  const { result, pushedAt, dispatched } = runWithPushWrapper(1, "", `http://127.0.0.1:${silent.address().port}/a.git`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(pushedAt, [0, 2]);
+  assert.equal(dispatched, true);
+  assert.match(result.stderr, /couldn't reach origin \(.*too slow/i);
+});
+
+for (const [kind, waits, errors] of [
+  ["a dropped connection or a GitHub outage", true, [
+    "ssh: connect to host github.com port 22: Operation timed out\nfatal: Could not read from remote repository.",
+    "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: the remote end hung up unexpectedly",
+    "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 503",
+    " ! [remote rejected] abc -> agent-check/x (Internal Server Error)",
+  ]],
+  ["a refused login or a rejected push", false, [
+    "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/a/b.git/'",
+    "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nfatal: the remote end hung up unexpectedly",
+    "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+    " ! [remote rejected] abc -> agent-check/x (pre-receive hook declined)",
+    "error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413\nfatal: the remote end hung up unexpectedly",
+  ]],
+]) {
+  test(`a push to CI ${waits ? "waits after" : "never waits after"} ${kind}`, { skip: !canLock && "needs lockf or flock" }, () => {
+    for (const error of errors) {
+      const { result, pushedAt, dispatched } = runWithPushWrapper(waits ? 2 : 1000, error);
+      assert.equal(result.status, waits ? 0 : 75, `${error}\n${result.stderr}`);
+      assert.deepEqual(pushedAt, waits ? [0, 2, 6] : [0, 0], error);
+      assert.equal(dispatched, waits, error);
+    }
+  });
+}
 
 test("empty, multiline, whitespace, or flag-like --crates values are rejected by both gpui-checks.sh and agent/run", { skip: !canLock && "needs lockf or flock" }, () => {
   writeFileSync(join(repo, "crates", "ardia-ui", "src", "lib.rs"), "pub fn ui() {}\npub fn guard_check() {}\n");
