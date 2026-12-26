@@ -2,10 +2,9 @@
   "source": "crates/ardia-app/src/window_frames/platform.rs",
   "stubs": {
     "place": "desktop-only:saved-frame-does-it-in-ardia-ui",
-    "place_utility": "tracked:#13548",
-    "remember_utility_frame": "tracked:#13548",
+    "place_utility": "desktop-only:appkit-window-handle",
     "rescale_utility": "tracked:#13548",
-    "utility_native": "tracked:#13548",
+    "utility_native": "desktop-only:appkit-window-handle",
     "watch": "tracked:#13548"
   }
 }
