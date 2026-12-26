@@ -246,7 +246,9 @@ function fakeGithub({
         const open = issues.filter((issue) => issue.state === "open");
         if (assignee === "*") return { data: open.filter((issue) => issue.assignees.length) };
         if (assignee) return { data: open.filter((issue) => assignedTo(issue, assignee)) };
-        return { data: open.filter((issue) => issue.user && issue.user.login === creator) };
+        const openPulls = pulls.filter((item) => item.state === "open").map((item) => ({ ...item, pull_request: {} }));
+        const byCreator = (item) => item.user && item.user.login.toLowerCase() === creator.toLowerCase();
+        return { data: [...open, ...openPulls].filter(byCreator) };
       }),
       addAssignees: record("issues.addAssignees", ({ issue_number, assignees }) => {
         const issue = issueByNumber(issue_number);
@@ -1731,7 +1733,49 @@ test("an outsider's push reads the pull request once and their open pull request
   const pull = fresh(63, "stranger", { association: "CONTRIBUTOR", labels: [vouch.READY], bugFix: OK_STATUS });
   const github = fakeGithub({ pulls: [pull], issues: [BUG] });
   await event(github, "synchronize", pull);
-  assert.deepEqual(github.calls.map((call) => call.name), ["graphql.VouchRulePull", "pulls.list"]);
+  assert.deepEqual(github.calls.map((call) => call.name), ["graphql.VouchRulePull", "issues.listForRepo"]);
+});
+
+test("an author's open pull requests are listed by author, once per event, never by scanning the whole repository", async () => {
+  const { pulls, github } = stranglerFixture();
+  await event(github, "opened", pulls[3]);
+  assert.deepEqual(github.named("pulls.list"), []);
+  assert.deepEqual(github.named("issues.listForRepo").map((call) => call.params), [
+    { owner: "acme", repo: "ardia", creator: "stranger", state: "open", per_page: 100 },
+  ]);
+});
+
+test("an author's open issues and other people's pull requests never count toward the open pull request limit", async () => {
+  const pull = fresh(66, "stranger");
+  const issues = [BUG, ...[201, 202, 203].map((number) => pr(number, "stranger", { created_at: OLD }))];
+  const others = [1, 2, 3].map((number) => pr(number, "someone", { created_at: OLD }));
+  const github = fakeGithub({ pulls: [...others, pull], issues });
+  await event(github, "opened", pull);
+  assert.ok(!ruleWrites(github).some((write) => write.includes(OVER_LIMIT)));
+});
+
+test("the open pull request limit ignores the letter case of the author's login", async () => {
+  const old = [1, 2, 3].map((number) => pr(number, "Stranger", { created_at: `2026-11-0${number}T00:00:00Z` }));
+  const pull = fresh(67, "stranger");
+  const github = fakeGithub({ pulls: [...old, pull], issues: [BUG] });
+  await event(github, "opened", pull);
+  assert.ok(ruleWrites(github).some((write) => write[0] === "add" && write[1] === 67 && write.includes(OVER_LIMIT)));
+});
+
+test("a pull request whose author's account is gone lists nobody's pull requests", async () => {
+  const pull = fresh(68, null);
+  const github = fakeGithub({ pulls: [pull, fresh(69, null)], issues: [BUG] });
+  await event(github, "edited", pull);
+  assert.deepEqual([...github.named("pulls.list"), ...github.named("issues.listForRepo")], []);
+  assert.deepEqual(ruleWrites(github), [["add", 68, READY], ["status", "sha68", "success"]]);
+});
+
+test("the sweep reads every author's open pull requests from its one full list", async () => {
+  const { github } = stranglerFixture();
+  await invoke("run", { github, eventName: "schedule" });
+  assert.equal(github.named("pulls.list").length, 1);
+  assert.ok(github.named("issues.listForRepo").every((call) => call.params.creator !== "stranger"));
+  assert.ok(ruleWrites(github).some((write) => write[0] === "add" && write[1] === 74 && write.includes(OVER_LIMIT)));
 });
 
 test("a team pull request's opened event reads no rules for itself and never waits on mergeable", async () => {
