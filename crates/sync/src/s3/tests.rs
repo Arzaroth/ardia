@@ -601,3 +601,52 @@ fn local_files_stay_out_of_a_bucket() {
         Received::Waiting
     ));
 }
+
+#[test]
+fn turning_on_never_starts_beside_bucket_data_that_was_not_shown() {
+    let chains = |bucket: &Bucket| {
+        let objects = bucket.objects.lock();
+        objects.keys().filter(|key| key.ends_with("/chain")).count()
+    };
+    for (case, data_shown, refused) in [
+        ("holds data", false, Some("recovery phrase")),
+        ("is down", false, Some("")),
+        ("is empty", false, None),
+        ("holds a deleted sync", false, None),
+        ("was shown with data", true, None),
+    ] {
+        let (bucket, endpoint) = serve();
+        let other = Vault::remote(
+            Arc::new(SyncKeys::new(&[7; 32])),
+            Box::new(store(&endpoint)),
+        );
+        if case != "is empty" {
+            other.create_chain().unwrap();
+        }
+        if case == "holds a deleted sync" {
+            other.delete_chain().unwrap();
+        }
+        let machine = crate::tests::mac(case);
+        let location = machine.engine.choose_s3(&form(&endpoint)).unwrap();
+        bucket
+            .failing_lists
+            .store(case == "is down", Ordering::SeqCst);
+        let before = chains(&bucket);
+        let answer = if data_shown {
+            machine.engine.turn_on(&location)
+        } else {
+            machine.engine.turn_on_in_empty(&location)
+        };
+        match refused {
+            None => assert_eq!(answer, Ok(()), "{case}"),
+            Some(why) => {
+                let said = answer.expect_err(case).text();
+                assert!(said.contains(why), "{case}: {said}");
+            }
+        }
+        let started = refused.is_none();
+        assert_eq!(chains(&bucket), before + usize::from(started), "{case}");
+        assert_eq!(machine.engine.enabled(), started, "{case}");
+        assert_eq!(machine.engine.recovery_words().is_some(), started, "{case}");
+    }
+}
