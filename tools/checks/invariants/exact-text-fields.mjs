@@ -10,7 +10,9 @@ test("a field for an address, a code, a filter or Find on Page is made with Text
     .filter((path) => !/\/tests\//.test(path))
     .flatMap((path) => [...production(read(path)).matchAll(/TextInput::(new|exact)\(\s*("[^"]*"|[^,]+),/g)].map(([, how, placeholder]) => ({ path, how, placeholder })));
   assert.ok(made.length > 30, `only ${made.length} text fields were found`);
-  const loose = made.filter(({ how, placeholder }) => how === "new" && TAKES_EXACT_TEXT.test(placeholder));
+  const loose = made.filter(({ path, how, placeholder }) =>
+    how === "new" && (TAKES_EXACT_TEXT.test(placeholder) || path.endsWith("/sync_sheets/storage.rs"))
+  );
   assert.deepEqual(loose, [], "make these with TextInput::exact");
   assert.ok(made.some(({ how }) => how === "exact"));
 });
