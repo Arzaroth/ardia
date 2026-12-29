@@ -216,7 +216,7 @@ fn inputs(
     let style = crate::primitives::text_input::text_field_style(&view.look);
     let mut make = |label: &'static str, placeholder: &'static str, secure: bool| {
         let input = cx.new(|cx| {
-            TextInput::new(placeholder, cx)
+            TextInput::exact(placeholder, cx)
                 .tab_to_next()
                 .labelled(label)
         });
