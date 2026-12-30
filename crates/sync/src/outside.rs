@@ -79,6 +79,8 @@ impl super::SyncEngine {
                 .is_some()
             {
                 "your sync data in Google Drive"
+            } else if folder.as_deref().and_then(s3_location_id).is_some() {
+                "your sync data in the S3 bucket"
             } else {
                 "the sync folder"
             };
