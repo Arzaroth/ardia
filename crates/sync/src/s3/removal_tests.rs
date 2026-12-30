@@ -74,6 +74,25 @@ fn removing_sync_data_empties_the_bucket_and_forgets_its_keys() {
 }
 
 #[test]
+fn a_missing_sync_key_leaves_the_bucket_and_connection_intact() {
+    let (bucket, endpoint) = serve();
+    let dir = tmp();
+    let engine = open(dir.path(), "s3-missing-key", &Arc::default());
+    let id = sync_to(&engine, &endpoint);
+    let device = engine.doc.lock().device_id.clone().unwrap();
+    FileKeyStore::new(dir.path()).delete(&device);
+    let before = bucket.objects.lock().clone();
+    assert!(!before.is_empty());
+    let error = engine.stop_checked(true).unwrap_err();
+    assert!(engine.enabled() && keys_left(dir.path(), &id));
+    assert_eq!(*bucket.objects.lock(), before);
+    assert!(
+        error.contains("S3 bucket") && error.contains("recovery phrase"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_removal_the_bucket_refuses_keeps_the_keys_and_finishes_at_the_next_launch() {
     let (bucket, endpoint) = serve();
     let (dir, locked) = (tmp(), Arc::default());
