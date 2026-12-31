@@ -8,13 +8,15 @@ Keep your profiles, tabs, bookmarks and settings the same on every computer, wit
 
 ## How it works
 
-Ardia has no sync server and no account. Instead, it writes encrypted files into a folder you choose, and whatever already syncs that folder carries them to your other devices.
+Ardia has no sync server and no account. It writes encrypted files to a shared folder or, on desktop, directly to an S3-compatible bucket.
+
+If you use a folder, the service that syncs it carries the files to your other devices.
 
 - On the Mac, the folder is **iCloud Drive › Ardia Sync** by default.
 - On Linux, you choose a folder that a service like Syncthing, Nextcloud or Dropbox keeps in sync.
 - On Windows, you choose a folder, for example one in OneDrive.
 
-You can also use Dropbox, a network drive or any other folder that syncs between your computers. Or skip the folder and sync through an S3-compatible bucket, such as Cloudflare R2, Backblaze B2 or MinIO: in **Settings › General › Sync**, click **More › Use S3 Storage…** before you turn sync on.
+You can also use Dropbox, a network drive or any other folder that syncs between your computers.
 
 Everything is locked with a key that only your devices hold. Your 24-word **recovery phrase** is that key in words: anyone who joins needs it, and you'll need it to recover your data.
 
@@ -25,9 +27,13 @@ Everything is locked with a key that only your devices hold. Your 24-word **reco
 
 Go to **Settings › General › Sync**.
 
+For S3 storage, such as Cloudflare R2, Backblaze B2 or MinIO, click **More › Use S3 Storage…**. Enter the endpoint, region, bucket and optional folder in the bucket. Enter your access key ID and secret access key, then click **Connect**.
+
 ### Turn it on [!toc]
 
-Click **Turn On**. On the Mac, iCloud Drive needs to be on; if it isn't, click **Open iCloud Settings**, or **Choose…** to pick another folder. On Linux and Windows, Ardia asks you where the sync folder goes.
+Click **Turn On**.
+
+If you're syncing through a folder, Ardia asks you to choose one on Linux and Windows. On the Mac, click **Open iCloud Settings** if iCloud Drive is off, or **Choose…** to pick another folder.
 
 ### Save your Recovery Kit [!toc]
 
@@ -51,7 +57,12 @@ Scan the code with your phone's camera to copy the words, then enter them on the
 
 ### On the new computer [!toc]
 
-Open **Settings › General › Sync** and make sure it uses the same sync folder (choose it if needed). Then click **Enter Recovery Phrase…** and enter the 24 words.
+Open **Settings › General › Sync** and choose the same storage as on the first computer.
+
+- For a shared folder, choose the same sync folder.
+- For S3, click **More › Use S3 Storage…** and use the same endpoint, region, bucket and folder. Enter your access keys on this computer too, then click **Connect**.
+
+Click **Enter Recovery Phrase…** and enter the 24 words.
 :::
 
 Once connected, **Profiles on your other devices** lists profiles this computer doesn't have yet. Click **Add to This Mac** (or **Add All**) to bring them over.
@@ -86,21 +97,21 @@ Click **Advanced…** for:
 
 - **Save Recovery Kit…** and **Copy Recovery Code**
 - **Sync Now**
-- **Show Sync Folder in Finder** (or your file manager)
+- **Show Sync Folder in Finder** (or your file manager) if you use a shared folder
 - **Stop Syncing…**
 
 When you stop syncing, everything on this computer stays as it is. Ardia also asks whether to **Keep Sync Data** in the folder, or **Delete My Sync Data**, which stops sync on all your other devices too. If you sync through a bucket that keeps old versions of files, the encrypted old versions stay there until you delete them or the bucket's lifecycle rules do.
 
 ## Privacy
 
-- Your data is encrypted on your device before it's written to the folder. The storage service only ever holds sealed files it can't read.
+- Your data is encrypted on your device before it's written to the folder or bucket. The storage service only ever holds sealed files it can't read.
 - The key stays on your devices (in your Keychain on the Mac).
-- Ardia sends nothing to us for sync. It only reads and writes files in the folder you picked.
-- Whoever runs the folder's service (Apple for iCloud Drive, for example) stores those sealed files under its own privacy policy.
+- Ardia sends nothing to us for sync. It only reads and writes files in the folder or bucket you picked.
+- Your storage provider (Apple for iCloud Drive, for example) stores those sealed files under its own privacy policy.
 
 ## Sync with your phone
 
-The iPhone and Android apps join the same sync. On Android, another app has to copy the sync folder to your phone and back. See [Ardia on your phone](./phone.md) for how to pair each one.
+The iPhone and Android apps can sync through a shared folder. They can't connect directly to an S3 bucket. On Android, another app has to copy the sync folder to your phone and back. See [Ardia on your phone](./phone.md) for how to pair each one.
 
 ## If something goes wrong
 
