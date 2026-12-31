@@ -202,11 +202,10 @@ impl Published {
 }
 
 pub(super) fn oversized_by_kind(doc: &SyncDoc, scopes: &Scopes) -> BTreeMap<&'static str, u64> {
-    if doc
+    if !doc
         .folder
         .as_deref()
-        .and_then(state::sync_api::google_drive_account)
-        .is_none()
+        .is_some_and(state::sync_api::is_remote_location)
     {
         return BTreeMap::new();
     }
