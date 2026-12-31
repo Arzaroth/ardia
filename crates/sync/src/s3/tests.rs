@@ -369,6 +369,39 @@ fn the_form_accepts_only_safe_endpoints_and_names() {
 }
 
 #[test]
+fn oversized_records_are_reported_for_both_remote_stores() {
+    use state::sync::SyncDoc;
+    use state::sync_api::{google_drive_location, s3_location};
+    use state::sync_engine::{ScopeState, SyncRecord, format_hlc};
+
+    let mut scope = ScopeState::default();
+    let stamp = format_hlc(1, 0, "local");
+    scope.put_record(
+        "tabs:local",
+        SyncRecord {
+            h: stamp.clone(),
+            v: serde_json::json!([]),
+            o: ("local".into(), 1),
+        },
+    );
+    scope.skipped_oversized.insert("tabs:local".into(), stamp);
+    let scopes = crate::Scopes::from([(crate::APP_SCOPE.into(), scope)]);
+    for (folder, count) in [
+        (google_drive_location("account"), Some(1)),
+        (s3_location("bucket"), Some(1)),
+        ("local".into(), None),
+    ] {
+        let doc = SyncDoc {
+            enabled: true,
+            folder: Some(folder.clone()),
+            ..SyncDoc::default()
+        };
+        let skipped = crate::summary::oversized_by_kind(&doc, &scopes);
+        assert_eq!(skipped.get("tab list").copied(), count, "{folder}");
+    }
+}
+
+#[test]
 fn records_round_trip_through_a_bucket_and_the_chain_cleans_up() {
     let (bucket, endpoint) = serve();
     let keys = Arc::new(SyncKeys::new(&[7; 32]));
