@@ -29,6 +29,7 @@ pub(super) struct Bucket {
     pub(super) ignoring_prefixes: AtomicBool,
     pub(super) uploading_late: AtomicBool,
     pub(super) on_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    leave_on_delete: Mutex<Option<Arc<Access>>>,
     requests: Mutex<Vec<String>>,
 }
 
@@ -161,6 +162,9 @@ fn answer(
                 objects.insert(format!("{key}-late"), b"sealed".to_vec());
             }
             objects.remove(&key);
+            if let Some(access) = bucket.leave_on_delete.lock().take() {
+                access.leave();
+            }
             (204, Vec::new())
         }
         "GET" => {
@@ -399,6 +403,41 @@ fn records_round_trip_through_a_bucket_and_the_chain_cleans_up() {
     assert_eq!(store(&endpoint).chains().unwrap().len(), 1);
     vault.delete_chain().unwrap();
     assert!(bucket.objects.lock().is_empty());
+}
+
+#[test]
+fn quitting_before_a_bucket_write_leaves_the_marker_alone() {
+    let (bucket, endpoint) = serve();
+    let vault = Vault::remote(
+        Arc::new(SyncKeys::new(&[7; 32])),
+        Box::new(store(&endpoint)),
+    );
+    vault.create_chain().unwrap();
+    let before = bucket.objects.lock().clone();
+    let access = Access::default();
+    access.leave();
+    let result = vault.write_while(&access, "app", "{}");
+    assert_eq!(*bucket.objects.lock(), before);
+    assert!(matches!(result, Err(TransportError::Cancelled)));
+}
+
+#[test]
+fn quitting_during_a_bucket_delete_stops_before_the_next_one() {
+    let (bucket, endpoint) = serve();
+    let vault = Vault::remote(
+        Arc::new(SyncKeys::new(&[7; 32])),
+        Box::new(store(&endpoint)),
+    );
+    vault.create_chain().unwrap();
+    let ids = [
+        vault.write("app", "{}").unwrap(),
+        vault.write("app", "{}").unwrap(),
+    ];
+    let access = Arc::new(Access::default());
+    *bucket.leave_on_delete.lock() = Some(access.clone());
+    let result = vault.remove_while(&access, "app", &ids);
+    assert_eq!(vault.read("app", &[]).unwrap().present.len(), 1);
+    assert!(matches!(result, Err(TransportError::Cancelled)));
 }
 
 #[test]
