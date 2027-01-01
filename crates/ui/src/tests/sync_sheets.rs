@@ -205,6 +205,31 @@ fn the_phrase_sheet_counts_words_and_shows_errors(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cached_s3_inputs_follow_appearance_changes(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    run(cx, handle, "menu:useS3");
+    run(cx, handle, "close");
+    handle.with_view(cx, |view, _, cx| {
+        let inputs = view.sync.s3.inputs.as_ref().unwrap();
+        let mut style = *inputs.endpoint.read(cx).style();
+        style.caret = Hsla::default();
+        style.selection = Hsla::default();
+        view.sync.set_style(style, cx);
+        for input in [
+            &inputs.endpoint,
+            &inputs.region,
+            &inputs.bucket,
+            &inputs.prefix,
+            &inputs.access_key_id,
+            &inputs.secret_access_key,
+        ] {
+            assert_eq!(input.read(cx).style(), &style);
+        }
+    });
+}
+
+#[gpui::test]
 fn the_s3_sheet_checks_the_bucket_and_closes_once_it_answers(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     host.queue_sync_answer(SyncAnswer::Folder(Some(folder())));
