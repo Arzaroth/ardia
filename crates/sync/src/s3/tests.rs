@@ -572,8 +572,11 @@ fn s3_files(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.contains("s3-"))
+        .filter(|name| name.contains("s3-") && name != "sync-s3-cleanup")
         .collect();
+    if let Ok(pending) = std::fs::read_dir(dir.join("sync-s3-cleanup")) {
+        names.extend(pending.map(|entry| entry.unwrap().file_name().into_string().unwrap()));
+    }
     names.sort();
     names
 }
