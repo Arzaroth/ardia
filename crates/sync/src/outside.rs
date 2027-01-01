@@ -296,14 +296,16 @@ impl EngineOutside {
             }
         };
         let active = match self.active_s3() {
-            Some(id) => S3Settings::load(&self.data_dir, &id),
-            None => Ok(None),
+            None => None,
+            Some(id) => match S3Settings::load(&self.data_dir, &id) {
+                Ok(Some(active)) => Some(active),
+                _ => {
+                    log::warn!("[sync] deleting S3 sync data waits for the current S3 settings");
+                    return EffectOutcome::Later;
+                }
+            },
         };
-        let Ok(active) = active else {
-            log::warn!("[sync] deleting S3 sync data waits for the current S3 settings");
-            return EffectOutcome::Later;
-        };
-        if active.is_some_and(|active| active.same_place(&settings)) {
+        if active.is_some_and(|active| active.may_share_bucket(&settings)) {
             let Some(active) = self.keys.keys() else {
                 return EffectOutcome::Later;
             };

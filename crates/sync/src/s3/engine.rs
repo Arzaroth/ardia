@@ -34,10 +34,81 @@ impl SyncEngine {
         Ok(())
     }
 
+    pub(crate) fn save_s3_choice(&self, location: &str) -> std::io::Result<()> {
+        let path = self.data_dir.join("sync-s3-choice");
+        let id = s3_location_id(location).unwrap_or_default();
+        ::fs::durable::replace_durably(
+            &path,
+            id.as_bytes(),
+            ::fs::durable::Options::PLAIN.private(),
+        )
+    }
+
+    fn mark_s3_cleanup(&self, id: &str) -> std::io::Result<()> {
+        let dir = self.data_dir.join("sync-s3-cleanup");
+        std::fs::create_dir_all(&dir)?;
+        ::fs::durable::replace_durably(&dir.join(id), &[], ::fs::durable::Options::PLAIN.private())
+    }
+
+    pub(crate) fn finish_s3_choice(&self, location: &str) {
+        if let Some(id) = s3_location_id(location) {
+            let _ = std::fs::remove_file(self.data_dir.join("sync-s3-cleanup").join(id));
+        }
+    }
+
+    pub(crate) fn prepare_s3(&self) {
+        let _changing = self.location_change.lock();
+        let choice = self.data_dir.join("sync-s3-choice");
+        let oversized = self.inner.lock().writer.saves_nothing_before_a_setup();
+        if oversized {
+            match std::fs::read_to_string(&choice) {
+                Ok(id) if state::sync_engine::sync_core::is_tag(&id) => {
+                    self.doc.lock().folder = Some(s3_location(&id));
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return,
+                _ => {}
+            }
+        } else if self.inner.lock().writer.problem().is_some() {
+            return;
+        } else if choice.exists() {
+            let _ = std::fs::remove_file(choice);
+        }
+        let Ok(entries) = std::fs::read_dir(self.data_dir.join("sync-s3-cleanup")) else {
+            return;
+        };
+        let active = self.doc.lock().folder.clone();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(id) = name.to_str()
+                && state::sync_engine::sync_core::is_tag(id)
+            {
+                if active.as_deref().and_then(s3_location_id) != Some(id) {
+                    self.discard_s3(id);
+                } else if !oversized {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
     pub(crate) fn discard_s3(&self, id: &str) {
-        self.key_store.delete(&secret_account(id));
-        if let Err(problem) = S3Settings::forget(&self.data_dir, id) {
-            log::warn!("[sync] the unused S3 settings couldn't be removed: {problem}");
+        if !state::sync_engine::sync_core::is_tag(id) {
+            return;
+        }
+        let pending = self.data_dir.join("sync-s3-cleanup").join(id);
+        let account = secret_account(id);
+        if self.key_store.reachable(&account) {
+            self.key_store.delete(&account);
+        }
+        if self.key_store.reachable(&account)
+            && matches!(self.key_store.lookup(&account), Ok(None))
+            && S3Settings::forget(&self.data_dir, id).is_ok()
+        {
+            let _ = std::fs::remove_file(pending);
+        } else if !pending.exists()
+            && let Err(problem) = self.mark_s3_cleanup(id)
+        {
+            log::warn!("[sync] S3 cleanup couldn't be saved: {problem}");
         }
     }
 
@@ -56,10 +127,13 @@ impl SyncEngine {
         S3::new(settings.clone(), form.secret_access_key.0.clone()).check()?;
         let id = state::sync_engine::sync_core::new_file_id()
             .map_err(|e| S3Refusal::new(e.code(), &[]))?;
+        self.mark_s3_cleanup(&id)
+            .map_err(|error| S3Refusal::new(error.to_string(), &[]))?;
         if !self
             .key_store
             .save(form.secret_access_key.0.as_bytes(), &secret_account(&id))
         {
+            self.discard_s3(&id);
             return Err(S3Refusal::new(SECRET_STORE, &[]));
         }
         let chosen = s3_location(&id);
@@ -79,6 +153,9 @@ impl SyncEngine {
         if let Err(problem) = saved {
             self.discard_s3(&id);
             return Err(S3Refusal::new(problem, &[]));
+        }
+        if !self.inner.lock().writer.saves_nothing_before_a_setup() {
+            self.finish_s3_choice(&chosen);
         }
         telemetry::counts::count("sync_s3_connected");
         Ok(chosen)

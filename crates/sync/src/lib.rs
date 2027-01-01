@@ -726,6 +726,7 @@ impl SyncEngine {
     }
 
     pub fn prepare(&self) {
+        self.prepare_s3();
         {
             let inner = self.inner.lock();
             inner
@@ -1938,6 +1939,14 @@ impl SyncEngine {
     }
 
     fn begin(&self, folder: &str, device: &str, joining: bool) -> Result<(), String> {
+        let _changing = self.location_change.lock();
+        let selected = self.doc.lock().folder.clone();
+        if (s3_location_id(folder).is_some()
+            || selected.as_deref().and_then(s3_location_id).is_some())
+            && selected.as_deref() != Some(folder)
+        {
+            return Err("The sync location changed during setup. Try again.".to_owned());
+        }
         let keys = self
             .keys
             .keys()
@@ -2005,6 +2014,10 @@ impl SyncEngine {
                     return Err(problem.to_string());
                 }
             }
+            if recovering {
+                self.finish_s3_choice(folder);
+                let _ = std::fs::remove_file(self.data_dir.join("sync-s3-choice"));
+            }
             *doc.lock() = fresh;
             scopes.clear();
             *clock = Some(Clock::new(device, None));
@@ -2016,6 +2029,7 @@ impl SyncEngine {
                 log::warn!("[sync] the new sync mark couldn't be saved: {problem}");
             }
         }
+        drop(_changing);
         self.memory.lock().clear();
         self.publish(None);
         self.schedule(Duration::ZERO);
@@ -2041,19 +2055,16 @@ impl SyncEngine {
             std::fs::create_dir_all(folder).map_err(|e| e.to_string())
         };
         let created = ready.and_then(|_| {
-            self.vault(folder)
-                .ok_or_else(|| "locked".to_owned())?
-                .create_chain()
-                .map_err(|e| e.to_string())
+            let vault = self.vault(folder).ok_or_else(|| "locked".to_owned())?;
+            vault.create_chain().map_err(|e| e.to_string())?;
+            Ok(vault)
         });
-        if let Err(problem) = created {
+        let vault = created.map_err(|problem| {
             self.forget(&device);
-            return Err(TurnOnError::Folder(problem));
-        }
+            TurnOnError::Folder(problem)
+        })?;
         if let Err(problem) = self.begin(folder, &device, false) {
-            if let Some(vault) = self.vault(folder)
-                && let Err(left) = vault.delete_chain()
-            {
+            if let Err(left) = vault.delete_chain() {
                 log::warn!("[sync] the new sync data couldn't be removed: {left}");
             }
             self.forget(&device);

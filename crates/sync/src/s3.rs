@@ -149,17 +149,14 @@ impl S3Settings {
         }
     }
 
-    pub fn same_place(&self, other: &Self) -> bool {
-        (&self.endpoint, &self.bucket, &self.prefix)
-            == (&other.endpoint, &other.bucket, &other.prefix)
+    pub fn may_share_bucket(&self, other: &Self) -> bool {
+        self.bucket == other.bucket && self.prefix == other.prefix
     }
 
     pub fn save(&self, data_dir: &Path, id: &str) -> Result<(), String> {
         let path = Self::path(data_dir, id).ok_or("invalid S3 location")?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        let partial = path.with_extension("json.partial");
-        std::fs::write(&partial, bytes)
-            .and_then(|_| std::fs::rename(&partial, &path))
+        ::fs::durable::replace_durably(&path, &bytes, ::fs::durable::Options::PLAIN.private())
             .map_err(|e| e.to_string())
     }
 

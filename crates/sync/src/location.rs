@@ -54,6 +54,12 @@ impl SyncEngine {
             if doc.enabled || doc.folder != *previous {
                 return Err(commits::no_longer_applies());
             }
+            if s3_location_id(path).is_some()
+                || previous.as_deref().and_then(s3_location_id).is_some()
+            {
+                self.save_s3_choice(path)
+                    .map_err(|error| CommitError::Io(error.to_string()))?;
+            }
             doc.folder = Some(path.to_owned());
         }
         self.forget_remote(previous.as_deref());
