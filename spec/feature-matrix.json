@@ -220,6 +220,15 @@
       "iphone": "shared",
       "android": "shared"
     },
+    "s3-sync": {
+      "title": "Sync through an S3-compatible bucket",
+      "core": "sync",
+      "macos": "shared",
+      "windows": "shared",
+      "linux": "shared",
+      "iphone": "desktop-only:mobile-sync-uses-a-shared-folder",
+      "android": "desktop-only:mobile-sync-uses-a-shared-folder"
+    },
     "secure-dns": {
       "title": "Secure DNS for Chromium tabs",
       "core": "platform-native",

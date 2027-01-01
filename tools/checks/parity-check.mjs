@@ -41,6 +41,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
+  "mobile-sync-uses-a-shared-folder",
   "phones-pause-a-closed-picture-in-picture",
 ]);
 
