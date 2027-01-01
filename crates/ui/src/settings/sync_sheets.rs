@@ -162,6 +162,11 @@ impl SyncUi {
         if let Some(input) = &self.phrase_input {
             input.update(cx, |input, cx| input.set_style(style, cx));
         }
+        if let Some(inputs) = &self.s3.inputs {
+            for (_, _, _, input) in inputs.fields() {
+                input.update(cx, |input, cx| input.set_style(style, cx));
+            }
+        }
     }
 }
 

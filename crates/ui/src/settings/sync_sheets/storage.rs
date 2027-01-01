@@ -53,7 +53,7 @@ pub struct S3Inputs {
 }
 
 impl S3Inputs {
-    fn fields(&self) -> [(S3Field, &'static str, &'static str, &Entity<TextInput>); 6] {
+    pub(super) fn fields(&self) -> [(S3Field, &'static str, &'static str, &Entity<TextInput>); 6] {
         [
             (
                 S3Field::Endpoint,
