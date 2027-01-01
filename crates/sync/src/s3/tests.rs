@@ -29,6 +29,7 @@ pub(super) struct Bucket {
     pub(super) ignoring_prefixes: AtomicBool,
     pub(super) uploading_late: AtomicBool,
     pub(super) on_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    on_put: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     leave_on_delete: Mutex<Option<Arc<Access>>>,
     requests: Mutex<Vec<String>>,
 }
@@ -139,6 +140,12 @@ fn answer(
         .filter_map(|pair| pair.split_once('='))
         .map(|(name, value)| (decode(name), decode(value)))
         .collect();
+    if method == "PUT" {
+        let hook = bucket.on_put.lock().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
     let mut objects = bucket.objects.lock();
     match method {
         "PUT" => {
@@ -724,4 +731,91 @@ fn turning_on_never_starts_beside_bucket_data_that_was_not_shown() {
         assert_eq!(machine.engine.enabled(), started, "{case}");
         assert_eq!(machine.engine.recovery_words().is_some(), started, "{case}");
     }
+}
+
+#[test]
+fn changing_location_during_chain_creation_cannot_enable_the_old_bucket() {
+    let (bucket, endpoint) = serve();
+    let machine = crate::tests::mac("S3 setup");
+    let engine = machine.engine.clone();
+    let location = engine.choose_s3(&form(&endpoint)).unwrap();
+    *bucket.on_put.lock() = Some(Box::new(move || engine.set_folder("/other")));
+    assert!(machine.engine.turn_on(&location).is_err());
+    assert!(!machine.engine.enabled());
+    assert_eq!(machine.engine.doc.lock().folder.as_deref(), Some("/other"));
+    assert!(bucket.objects.lock().is_empty());
+}
+
+#[test]
+fn saving_settings_needs_a_durable_directory_entry() {
+    let dir = crate::tests::tmp();
+    let id = state::sync_engine::sync_core::new_file_id().unwrap();
+    let path = S3Settings::path(dir.path(), &id).unwrap();
+    let _fail = ::fs::durable::refuse_folder_sync_after_writing(&path);
+    assert!(S3Settings::default().save(dir.path(), &id).is_err());
+}
+
+#[test]
+fn redirects_and_clock_errors_do_not_blame_credentials() {
+    for (status, code, word) in [
+        (301, "PermanentRedirect", "endpoint"),
+        (403, "RequestTimeTooSkewed", "clock"),
+    ] {
+        let reply = Reply {
+            status: StatusCode::from_u16(status).unwrap(),
+            body: error(status, code).1,
+        };
+        let refusal = S3Refusal::from(failure(&reply));
+        assert!(refusal.message.contains(word), "{}", refusal.message);
+        assert!(!refusal.fields.contains(&S3Field::SecretAccessKey));
+    }
+}
+
+#[test]
+fn slow_listings_let_each_scope_read_and_move_past_damage() {
+    let (_, endpoint) = serve();
+    let machine = crate::tests::mac("S3 slow");
+    let location = machine.engine.choose_s3(&form(&endpoint)).unwrap();
+    let id = state::sync_api::s3_location_id(&location).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..7 {
+        let mut s3 = machine.engine.s3_store(id);
+        s3.at = Instant::now() + READ_RESERVE;
+        for scope in ["app", "first", "last"] {
+            s3.begin_read();
+            let files = ["bad", "good"].map(|name| (name.to_owned(), Vec::new()));
+            for (file, _) in s3.prioritize(scope, files.into()) {
+                if s3.admit_read(scope, &file, 42) {
+                    seen.insert((scope, file));
+                }
+            }
+            s3.finish_read(scope);
+        }
+    }
+    assert_eq!(seen.len(), 6);
+}
+
+#[test]
+fn reads_share_a_byte_limit_across_scopes() {
+    let s3 = store("http://localhost");
+    s3.begin_read();
+    assert!(s3.admit_read("app", "a", SEALED_LIMIT as u64));
+    s3.finish_read("app");
+    s3.begin_read();
+    assert!(!s3.admit_read("profile", "b", 1));
+}
+
+#[test]
+fn transfer_allowance_covers_large_objects_and_is_bounded_per_cycle() {
+    let mut budget = Budget::default();
+    let mib = 1024 * 1024;
+    assert_eq!(budget.allowance(0), Duration::ZERO);
+    let extra = budget.allowance(16 * mib);
+    assert_eq!(extra, Duration::from_secs(16));
+    budget.spent(Duration::from_secs(3), extra);
+    assert_eq!(budget.extra(), Duration::from_secs(3));
+    let rest = budget.allowance(SEALED_LIMIT);
+    assert_eq!(rest, Duration::from_secs(61));
+    budget.spent(Duration::from_secs(75), rest);
+    assert_eq!(budget.allowance(mib), Duration::ZERO);
 }

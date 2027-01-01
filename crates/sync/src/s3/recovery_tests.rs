@@ -46,6 +46,9 @@ fn sync_can_be_set_up_on_s3_over_a_state_too_big_to_load() {
     let first = stuck.choose_s3(&form(&endpoint)).unwrap();
     let second = stuck.choose_s3(&form(&endpoint)).unwrap();
     assert!(!keys_left(data.path(), &first) && keys_left(data.path(), &second));
+    drop(stuck);
+    let stuck = engine(data.path(), fs.clone());
+    assert_eq!(stuck.doc.lock().folder.as_ref(), Some(&second));
     stuck.turn_on(&second).unwrap();
     stuck.run_cycle_now(false, false);
     assert_eq!(stuck.status().state, SyncState::Updated);

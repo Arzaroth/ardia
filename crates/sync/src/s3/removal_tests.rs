@@ -189,6 +189,20 @@ fn unreadable_settings_pause_a_removal_instead_of_finishing_it() {
 
 #[test]
 fn a_pending_removal_waits_until_it_can_read_the_location_in_use() {
+    check_active_settings("unreadable");
+}
+
+#[test]
+fn a_missing_active_settings_file_delays_removal() {
+    check_active_settings("missing");
+}
+
+#[test]
+fn a_bucket_rejoined_through_an_alias_keeps_its_data() {
+    check_active_settings("alias");
+}
+
+fn check_active_settings(case: &str) {
     let (bucket, endpoint) = serve();
     let (dir, locked) = (tmp(), Arc::default());
     let engine = open(dir.path(), "s3-active-1", &locked);
@@ -217,11 +231,21 @@ fn a_pending_removal_waits_until_it_can_read_the_location_in_use() {
     saved.close();
     drop(saved);
     let before = bucket.objects.lock().clone();
-    let restore = block_settings(dir.path(), &active);
+    match case {
+        "missing" => S3Settings::forget(dir.path(), &active).unwrap(),
+        "alias" => {
+            let mut alias = settings;
+            alias.endpoint = alias.endpoint.replace("127.0.0.1", "localhost");
+            alias.save(dir.path(), &active).unwrap();
+        }
+        _ => drop(block_settings(dir.path(), &active)),
+    }
     let again = open(dir.path(), "s3-active-2", &locked);
     again.shutdown();
     assert_eq!(*bucket.objects.lock(), before);
-    restore();
+    if case != "alias" {
+        assert!(keys_left(dir.path(), &earlier));
+    }
 }
 
 #[test]
@@ -276,4 +300,24 @@ fn a_secret_the_keyring_keeps_after_a_move_goes_at_the_next_launch() {
     locked.store(false, Ordering::SeqCst);
     let _again = open(dir.path(), "s3-move-2", &locked);
     assert!(!keys_left(dir.path(), id));
+}
+
+#[test]
+fn failed_discard_keeps_ownership_until_the_keyring_unlocks() {
+    let (_, endpoint) = serve();
+    let (dir, locked) = (tmp(), Arc::new(AtomicBool::new(false)));
+    let engine = open(dir.path(), "discard", &locked);
+    let id = state::sync_engine::sync_core::new_file_id().unwrap();
+    let settings = S3Settings::from_form(&form(&endpoint)).unwrap();
+    settings.save(dir.path(), &id).unwrap();
+    let keys = FileKeyStore::new(dir.path());
+    assert!(keys.save(b"temporary", &secret_account(&id)));
+    locked.store(true, Ordering::SeqCst);
+    engine.discard_s3(&id);
+    assert!(keys_left(dir.path(), &id));
+    engine.shutdown();
+    locked.store(false, Ordering::SeqCst);
+    let again = open(dir.path(), "retry", &locked);
+    assert!(!keys_left(dir.path(), &id));
+    again.shutdown();
 }
