@@ -23,9 +23,12 @@ The location is `ardia-s3:<id>`. Endpoint, region, bucket, folder and access key
 (Keychain, Secret Service or the sealed Windows store). Choosing another location or turning sync off
 deletes both. The bucket holder sees what a cloud folder's host sees: opaque names, sizes and times.
 
-A cycle spends at most 24 seconds on the bucket and starts no download in the last 13. Files it didn't
-get to stay pending, and the next cycle carries on from there, so joining a large sync over a slow
-connection takes a few cycles. Removing sync data deletes the records, up to 16 at a time, then the
+A cycle has 24 seconds plus up to one extra second per MiB transferred, capped at 64 extra seconds.
+Downloads share a 64 MiB limit. In the last 13 seconds, only a scope deferred from an earlier cycle
+can start a download, and only its first one. Waiting scopes take turns, starting after the last file
+they tried so a damaged record can't block the rest.
+
+Removing sync data deletes the records, up to 16 at a time, then the
 marker, then anything another computer uploaded in the meantime. An upload that finishes after that stays
 in the bucket, encrypted. In a bucket that keeps old versions, a removal hides the files and the versions
 stay until the bucket's owner or a lifecycle rule deletes them.
@@ -34,7 +37,14 @@ While the keyring is locked, S3 sync is offline and says so; it never counts as 
 Turning sync off saves a `ForgetS3` step after `DeleteChain`. If the bucket can't be reached or the
 keyring is locked, both wait and run again later, at the latest when Ardia next starts, and the keys
 stay until the data is gone. Choosing another location saves the same step for the old one. A waiting removal leaves the data alone if this computer has joined it
-again since, at the same endpoint, bucket and folder with the same phrase.
+again since with the same bucket, folder and phrase. This also protects connections through another
+address for the same server. It can leave encrypted data on a different provider with the same bucket
+name, folder and phrase.
+
+Before saving a new secret, Ardia records its location ID in `sync-s3-cleanup/`. If setup fails or
+the keyring is locked during cleanup, the next launch retries until it confirms the secret is gone.
+When the old sync state is too large to load, `sync-s3-choice` keeps the selected ID across restarts
+until the new setup is saved.
 
 | Logical path | Object key | Content |
 | --- | --- | --- |
