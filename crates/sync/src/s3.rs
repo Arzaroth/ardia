@@ -1,5 +1,6 @@
 mod engine;
 mod listing;
+mod problem;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
@@ -25,6 +26,8 @@ use super::remote::{Entry, HTTP, RemoteError, RemoteStore};
 use super::vault::access::Access;
 use super::vault_parallel::map_parallel_until;
 use listing::{Page, error_code, parse_page};
+pub(super) use problem::Problem;
+use problem::failure;
 use sign::{EMPTY_PAYLOAD_SHA256, Request, Signer, canonical_query, sha256_hex, uri_encode};
 
 pub(super) const SEALED_LIMIT: usize = 64 * 1024 * 1024;
@@ -35,56 +38,6 @@ const DELETE_WORKERS: usize = 16;
 const ROOT: &str = "ardia-sync-v1/";
 const MARKER: &str = "chain";
 const MAX_PAGES: usize = 10_000;
-
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub(super) enum Problem {
-    #[error("Your S3 storage is unavailable. Check your connection and try again.")]
-    Unavailable,
-    #[error("Your S3 storage refused these keys. Check the access key and secret.")]
-    Access,
-    #[error(
-        "Ardia can’t read the keys for your S3 storage. Unlock your system keyring, or turn sync off and set up S3 storage again."
-    )]
-    NoKeys,
-    #[error("That S3 bucket doesn’t exist.")]
-    NoBucket,
-    #[error("Your S3 storage expects a different region.")]
-    WrongRegion,
-    #[error("Your S3 storage is limiting sync requests.")]
-    Limited,
-    #[error("Your S3 storage returned an incomplete sync response.")]
-    Invalid,
-    #[error("This sync file is too large for S3 sync.")]
-    TooLarge,
-}
-
-impl From<Problem> for S3Refusal {
-    fn from(value: Problem) -> Self {
-        let fields: &[S3Field] = match value {
-            Problem::Access => &[S3Field::AccessKeyId, S3Field::SecretAccessKey],
-            Problem::NoBucket => &[S3Field::Bucket],
-            Problem::WrongRegion => &[S3Field::Region],
-            Problem::Unavailable
-            | Problem::NoKeys
-            | Problem::Limited
-            | Problem::Invalid
-            | Problem::TooLarge => &[],
-        };
-        Self::new(value.to_string(), fields)
-    }
-}
-
-impl From<Problem> for std::io::Error {
-    fn from(value: Problem) -> Self {
-        Self::other(value)
-    }
-}
-
-impl From<Problem> for TransportError {
-    fn from(value: Problem) -> Self {
-        Self::Unreadable(value.to_string())
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -505,26 +458,6 @@ impl S3 {
             });
         }
         Ok(found)
-    }
-}
-
-fn failure(reply: &Reply) -> Problem {
-    let code = error_code(&String::from_utf8_lossy(&reply.body));
-    match (reply.status, code.as_deref()) {
-        (_, Some("NoSuchBucket")) => Problem::NoBucket,
-        (
-            _,
-            Some(
-                "AuthorizationHeaderMalformed"
-                | "InvalidRegion"
-                | "IllegalLocationConstraintException",
-            ),
-        ) => Problem::WrongRegion,
-        (_, Some("SlowDown"))
-        | (StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE, _) => Problem::Limited,
-        (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _) => Problem::Access,
-        (status, _) if status.is_server_error() => Problem::Unavailable,
-        _ => Problem::Invalid,
     }
 }
 
