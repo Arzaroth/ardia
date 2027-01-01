@@ -14,6 +14,10 @@ pub(crate) enum Problem {
     NoBucket,
     #[error("Your S3 storage expects a different region.")]
     WrongRegion,
+    #[error("Check the S3 endpoint for this bucket’s region.")]
+    WrongEndpoint,
+    #[error("Check your computer’s clock and try connecting to S3 again.")]
+    ClockSkew,
     #[error("Your S3 storage is limiting sync requests.")]
     Limited,
     #[error("Your S3 storage returned an incomplete sync response.")]
@@ -28,7 +32,9 @@ impl From<Problem> for S3Refusal {
             Problem::Access => &[S3Field::AccessKeyId, S3Field::SecretAccessKey],
             Problem::NoBucket => &[S3Field::Bucket],
             Problem::WrongRegion => &[S3Field::Region],
-            Problem::Unavailable
+            Problem::WrongEndpoint => &[S3Field::Endpoint],
+            Problem::ClockSkew
+            | Problem::Unavailable
             | Problem::NoKeys
             | Problem::Limited
             | Problem::Invalid
@@ -53,6 +59,8 @@ impl From<Problem> for TransportError {
 pub(super) fn failure(reply: &Reply) -> Problem {
     let code = error_code(&String::from_utf8_lossy(&reply.body));
     match (reply.status, code.as_deref()) {
+        (_, Some("PermanentRedirect")) => Problem::WrongEndpoint,
+        (_, Some("RequestTimeTooSkewed")) => Problem::ClockSkew,
         (_, Some("NoSuchBucket")) => Problem::NoBucket,
         (
             _,
