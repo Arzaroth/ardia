@@ -7,7 +7,11 @@ use crate::{COMPUTER, SECRET_STORE, SyncEngine};
 impl SyncEngine {
     pub(crate) fn s3_store(&self, id: &str) -> S3 {
         match Saved::find(&self.data_dir, self.key_store.as_ref(), id) {
-            Saved::Ready(settings, secret) => S3::new(settings, secret),
+            Saved::Ready(settings, secret) => {
+                let mut store = S3::new(settings, secret);
+                store.progress = self.s3_progress.clone();
+                store
+            }
             Saved::Unreadable | Saved::Gone => S3::without_keys(),
         }
     }

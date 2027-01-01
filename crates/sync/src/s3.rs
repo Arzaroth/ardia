@@ -1,3 +1,4 @@
+mod budget;
 mod engine;
 mod listing;
 mod problem;
@@ -11,8 +12,10 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use state::sync_api::{S3Field, S3Form, S3Refusal};
@@ -25,6 +28,8 @@ use super::keys::KeyStore;
 use super::remote::{Entry, HTTP, RemoteError, RemoteStore};
 use super::vault::access::Access;
 use super::vault_parallel::map_parallel_until;
+use budget::Budget;
+pub(crate) use budget::Progress;
 use listing::{Page, error_code, parse_page};
 pub(super) use problem::Problem;
 use problem::failure;
@@ -219,6 +224,8 @@ pub(super) struct S3 {
     settings: S3Settings,
     secret: Option<Zeroizing<String>>,
     at: Instant,
+    progress: Arc<Mutex<Progress>>,
+    budget: Mutex<Budget>,
 }
 
 impl S3 {
@@ -226,6 +233,8 @@ impl S3 {
         Self {
             settings,
             secret: Some(secret),
+            progress: Arc::default(),
+            budget: Mutex::default(),
             at: Instant::now() + CYCLE_LIMIT,
         }
     }
@@ -234,6 +243,8 @@ impl S3 {
         Self {
             settings: S3Settings::default(),
             secret: None,
+            progress: Arc::default(),
+            budget: Mutex::default(),
             at: Instant::now(),
         }
     }
@@ -327,10 +338,20 @@ impl S3 {
         cap: usize,
     ) -> Result<Reply, Problem> {
         let secret = self.secret.as_ref().ok_or(Problem::NoKeys)?;
-        let remaining = self
-            .at
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(12));
+        let transfer = match (&method, key) {
+            (&Method::GET, Some(_)) => cap,
+            (&Method::PUT, _) => body.len(),
+            _ => 0,
+        };
+        let started = Instant::now();
+        let (remaining, allowance) = {
+            let budget = self.budget.lock();
+            let remaining = (self.at + budget.extra()).saturating_duration_since(started);
+            (
+                remaining.min(Duration::from_secs(12)),
+                budget.allowance(transfer),
+            )
+        };
         if remaining.is_zero() {
             return Err(Problem::Unavailable);
         }
@@ -382,7 +403,7 @@ impl S3 {
         let (runtime, client) = HTTP.as_ref().ok_or(Problem::Unavailable)?;
         let mut request = client
             .request(method, url)
-            .timeout(remaining)
+            .timeout(remaining + allowance)
             .header("authorization", authorization);
         for (name, value) in headers.iter().filter(|(name, _)| name != "host") {
             request = request.header(name.as_str(), value.as_str());
@@ -392,7 +413,7 @@ impl S3 {
                 .header("content-type", "application/octet-stream")
                 .body(body);
         }
-        runtime.block_on(async move {
+        let result = runtime.block_on(async move {
             let mut answer = request.send().await.map_err(|_| Problem::Unavailable)?;
             let status = answer.status();
             let cap = if status.is_success() { cap } else { 32 * 1024 };
@@ -407,7 +428,9 @@ impl S3 {
                 body.extend_from_slice(&chunk);
             }
             Ok(Reply { status, body })
-        })
+        });
+        self.budget.lock().spent(started.elapsed(), allowance);
+        result
     }
 
     fn head(&self, key: &str) -> Result<bool, Problem> {
@@ -567,7 +590,25 @@ impl RemoteStore for S3 {
         Ok(self.remove(&row.id)?)
     }
 
-    fn admit_read(&self, _scope: &str, _id: &str, _size: u64) -> bool {
-        self.at.saturating_duration_since(Instant::now()) > READ_RESERVE
+    fn begin_read(&self) {
+        self.budget.lock().begin(&mut self.progress.lock());
+    }
+
+    fn prioritize(
+        &self,
+        scope: &str,
+        entries: BTreeMap<String, Vec<Entry>>,
+    ) -> Vec<(String, Vec<Entry>)> {
+        self.progress.lock().prioritize(scope, entries)
+    }
+
+    fn admit_read(&self, scope: &str, id: &str, size: u64) -> bool {
+        let mut budget = self.budget.lock();
+        let left = (self.at + budget.extra()).saturating_duration_since(Instant::now());
+        budget.admit(&mut self.progress.lock(), scope, id, size, left)
+    }
+
+    fn finish_read(&self, scope: &str) {
+        self.budget.lock().finish(scope);
     }
 }
